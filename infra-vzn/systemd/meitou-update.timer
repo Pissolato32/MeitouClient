@@ -1,0 +1,12 @@
+[Unit]
+Description=Verificar novas versoes Meitou a cada 30 minutos
+
+[Timer]
+OnCalendar=*-*-* 07..23:15,45:00
+OnCalendar=*-*-* 00..01:15,45:00
+AccuracySec=1min
+Persistent=false
+Unit=meitou-update.service
+
+[Install]
+WantedBy=timers.target

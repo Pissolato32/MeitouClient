@@ -1,0 +1,11 @@
+[Unit]
+Description=Backup diario Meitou ARM64
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+AccuracySec=1min
+Persistent=false
+Unit=meitou-backup.service
+
+[Install]
+WantedBy=timers.target

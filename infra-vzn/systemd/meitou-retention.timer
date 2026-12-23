@@ -1,0 +1,11 @@
+[Unit]
+Description=Retencao diaria Meitou ARM64
+
+[Timer]
+OnCalendar=*-*-* 07:05:00
+AccuracySec=1min
+Persistent=false
+Unit=meitou-retention.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,17 @@
+[Unit]
+Description=Backup online Meitou ARM64
+After=docker.service
+Requires=docker.service
+RequiresMountsFor=/mnt/dados/meitou-arm64 /mnt/dados/backups/meitou
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/mnt/dados/meitou-arm64
+ExecStart=/bin/bash /mnt/dados/meitou-arm64/backup-meitou.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min
+UMask=0077
+StandardOutput=journal
+StandardError=journal

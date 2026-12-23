@@ -1,0 +1,15 @@
+[Unit]
+Description=Politica de retencao Meitou ARM64
+After=docker.service
+Requires=docker.service
+RequiresMountsFor=/mnt/dados/meitou-arm64
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/mnt/dados/meitou-arm64
+ExecStart=/usr/bin/python3 /mnt/dados/meitou-arm64/meitou-retention.py --apply
+Nice=10
+IOSchedulingClass=idle
+StandardOutput=journal
+StandardError=journal

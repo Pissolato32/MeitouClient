@@ -1,0 +1,14 @@
+[Unit]
+Description=Atualizacao automatica Meitou ARM64
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/mnt/dados/meitou-arm64
+EnvironmentFile=/etc/meitou-monitor.env
+ExecStart=/bin/bash /mnt/dados/meitou-arm64/check-meitou-update.sh
+TimeoutStartSec=infinity
+StandardOutput=journal
+StandardError=journal
