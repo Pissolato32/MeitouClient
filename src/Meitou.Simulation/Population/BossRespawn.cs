@@ -567,6 +567,9 @@ internal sealed class BossRespawn(PopulationSystem population, PopulationData da
         {
             if (p.State == PlatoonState.Loaded || RoleIn(p.TemplateId, recordId) is null || !HomePlatoon(world, p)) continue;
 
+            // An obsolete town platoon cannot house a returning boss.
+            if (population.HomeRefused(p)) continue;
+
             if (p.Regenerate) p.AwaitsLeave = false;
             return true;
         }
