@@ -233,6 +233,8 @@ with socket.create_connection(("127.0.0.1",port),timeout=8) as s:
         if i==-1: raise PermissionError("RCON auth rejected")
         if i==11 and t==2: break
     else: raise RuntimeError("Missing RCON auth response")
+    if command.strip().lower().split()[:1] == ["save"]:
+        s.settimeout(120)
     send(s,12,2,command)
     if command=="stop":
         print("Authenticated stop sent.")
@@ -491,61 +493,89 @@ try:
                 sys.exit(75)
     check_space()
 
-    meminfo = Path("/proc/meminfo").read_text()
-    available_kib = next(
-        int(line.split()[1])
-        for line in meminfo.splitlines()
-        if line.startswith("MemAvailable:")
-    )
-    available_gib = available_kib / 1048576
-    print(f"RAM preflight: {available_gib:.2f} GiB available", flush=True)
-    check_global_timeout("ram_preflight")
-    required_build_gib = build_min_gib(args.build_memory, SIZE)
-    print(f"Build RAM required: {required_build_gib:.2f} GiB", flush=True)
-    if available_gib < required_build_gib:
-        print("Insufficient RAM for build. Update deferred.", flush=True)
-        notify_update_defer(args.version, f"RAM insuficiente: {available_gib:.2f} GiB")
-        sys.exit(75)
-
-    work = BASE / f"update-{args.version}-{stamp}"
-    work.mkdir(mode=0o755)
-    source, package, context = (work / "source", work / "package", work / "docker-context")
-    package.mkdir()
-    context.mkdir()
     tag = "v" + args.version
-    print(f"Building ARM64 release {tag} in {work}. No production container is changed during build.", flush=True)
-    subprocess.run(["git", "clone", "--depth", "1", "--branch", tag, "--recurse-submodules",
-                    "https://github.com/VlcekM/MeitouClient.git", str(source)], check=True)
-    commit = subprocess.check_output(["git", "-C", str(source), "rev-parse", "--short=9", "HEAD"], text=True).strip()
-    print(f"Source commit: {commit}", flush=True)
-    project = source / "src/Meitou.Game/Meitou.Game.csproj"
-    if not project.is_file():
-        sys.exit("Upstream layout changed: Meitou.Game project not found.")
-    docker("pull", "--platform", "linux/arm64", args.sdk)
-    publish_cmd = ("nice -n 10 dotnet publish "
-        "src/Meitou.Game/Meitou.Game.csproj -c Release -r linux-arm64 "
-        "--self-contained true "
-        f"-p:Version={args.version} -p:BuildGitTag={tag} -p:BuildGitCommit={commit} "
-        "-m:4 -o /out")
-    publish_run = (["run", "--rm", "--platform", "linux/arm64",
-       "--user", f"{os.getuid()}:{os.getgid()}",
-       "-e", "HOME=/tmp",
-       "-e", "DOTNET_CLI_HOME=/tmp",
-       "-e", "NUGET_PACKAGES=/tmp/nuget-packages",
-       "--cpus", args.build_cpus, "--cpu-shares", "256",
-       "--memory", args.build_memory, "--memory-swap", args.build_memory,
-       "-v", f"{source}:/src", "-v", f"{package}:/out", "-w", "/src",
-       "--entrypoint", "/bin/sh", args.sdk,
-       "-c", publish_cmd])
-    docker(*publish_run)
-    if not any(package.iterdir()):
-        sys.exit("Build produced an empty package.")
-    shutil.copytree(package, context / "package", symlinks=True)
-    for f in ("Dockerfile", "entrypoint.sh"):
-        shutil.copy2(source / "server" / f, context / f)
-    for f in ("LICENSE", "LICENSE-EXCEPTION.md", "THIRD_PARTY_NOTICES.md"):
-        shutil.copy2(source / f, context / "package" / f)
-    docker("build", "--platform", "linux/arm64", "--progress=plain", "-t", image, str(context))
+    upstream = "https://github.com/VlcekM/MeitouClient.git"
+    refs = subprocess.check_output(
+        ["git", "ls-remote", upstream, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"],
+        text=True)
+    resolved = dict(line.split()[::-1] for line in refs.splitlines())
+    expected_commit = resolved.get(f"refs/tags/{tag}^{{}}", resolved.get(f"refs/tags/{tag}"))
+    if not expected_commit or not re.fullmatch(r"[0-9a-f]{40}", expected_commit):
+        sys.exit("Official release tag could not be resolved.")
+    labels = {
+        "org.opencontainers.image.source": upstream,
+        "org.opencontainers.image.revision": expected_commit,
+        "org.opencontainers.image.version": args.version,
+        "br.vzn.build": "official-release-v1",
+    }
+    try:
+        cached = image_inspect(image)
+    except subprocess.CalledProcessError:
+        cached = None
+    reusable = bool(cached and cached.get("Os") == "linux"
+                    and cached.get("Architecture") == "arm64"
+                    and all((cached.get("Config", {}).get("Labels") or {}).get(k) == v
+                            for k, v in labels.items()))
+    if reusable:
+        print(f"Reusing verified ARM64 image: {cached['Id']}", flush=True)
+    else:
+        meminfo = Path("/proc/meminfo").read_text()
+        available_kib = next(
+            int(line.split()[1])
+            for line in meminfo.splitlines()
+            if line.startswith("MemAvailable:")
+        )
+        available_gib = available_kib / 1048576
+        print(f"RAM preflight: {available_gib:.2f} GiB available", flush=True)
+        check_global_timeout("ram_preflight")
+        required_build_gib = build_min_gib(args.build_memory, SIZE)
+        print(f"Build RAM required: {required_build_gib:.2f} GiB", flush=True)
+        if available_gib < required_build_gib:
+            print("Insufficient RAM for build. Update deferred.", flush=True)
+            notify_update_defer(args.version, f"RAM insuficiente: {available_gib:.2f} GiB")
+            sys.exit(75)
+
+        work = BASE / f"update-{args.version}-{stamp}"
+        work.mkdir(mode=0o755)
+        source, package, context = (work / "source", work / "package", work / "docker-context")
+        package.mkdir()
+        context.mkdir()
+        print(f"Building ARM64 release {tag} in {work}. No production container is changed during build.", flush=True)
+        subprocess.run(["git", "clone", "--depth", "1", "--branch", tag, "--recurse-submodules",
+                        "https://github.com/VlcekM/MeitouClient.git", str(source)], check=True)
+        commit = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
+        if commit != expected_commit:
+            sys.exit("Official tag changed during clone; refusing build.")
+        print(f"Source commit: {commit}", flush=True)
+        project = source / "src/Meitou.Game/Meitou.Game.csproj"
+        if not project.is_file():
+            sys.exit("Upstream layout changed: Meitou.Game project not found.")
+        docker("pull", "--platform", "linux/arm64", args.sdk)
+        publish_cmd = ("nice -n 10 dotnet publish "
+            "src/Meitou.Game/Meitou.Game.csproj -c Release -r linux-arm64 "
+            "--self-contained true "
+            f"-p:Version={args.version} -p:BuildGitTag={tag} -p:BuildGitCommit={commit} "
+            "-m:4 -o /out")
+        publish_run = (["run", "--rm", "--platform", "linux/arm64",
+           "--user", f"{os.getuid()}:{os.getgid()}",
+           "-e", "HOME=/tmp",
+           "-e", "DOTNET_CLI_HOME=/tmp",
+           "-e", "NUGET_PACKAGES=/tmp/nuget-packages",
+           "--cpus", args.build_cpus, "--cpu-shares", "256",
+           "--memory", args.build_memory, "--memory-swap", args.build_memory,
+           "-v", f"{source}:/src", "-v", f"{package}:/out", "-w", "/src",
+           "--entrypoint", "/bin/sh", args.sdk,
+           "-c", publish_cmd])
+        docker(*publish_run)
+        if not any(package.iterdir()):
+            sys.exit("Build produced an empty package.")
+        shutil.copytree(package, context / "package", symlinks=True)
+        for f in ("Dockerfile", "entrypoint.sh"):
+            shutil.copy2(source / "server" / f, context / f)
+        for f in ("LICENSE", "LICENSE-EXCEPTION.md", "THIRD_PARTY_NOTICES.md"):
+            shutil.copy2(source / f, context / "package" / f)
+        docker("build", "--platform", "linux/arm64", "--progress=plain", "-t", image,
+               *[arg for key, value in labels.items() for arg in ("--label", f"{key}={value}")], str(context))
     built = image_inspect(image)
     if built["Os"] != "linux" or built["Architecture"] != "arm64":
         sys.exit("Build is not linux/arm64. Existing server untouched.")
