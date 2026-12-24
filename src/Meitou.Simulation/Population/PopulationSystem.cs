@@ -1574,14 +1574,43 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     {
         if (!OffscreenOverrides || BehindLoadingScreen(world)) return;
 
+        bool recover = world.Settings.Server?.BossTownRecovery == true &&
+            world.BossRespawnHours > 0 && !world.NoTakeovers;
+
         _overrides.Answers(States, _data.Sites);
         foreach (var site in _data.Sites)
         {
-            if (site.Town.OverrideTown.Count == 0 || _overrides.IsSettled(site.Index) || !Switchable(world, site.Index)) continue;
+            if ((site.Town.OverrideTown.Count == 0 &&
+                (!recover || site.Replacement is null)) ||
+                _overrides.IsSettled(site.Index) ||
+                !Switchable(world, site.Index))
+                continue;
 
             var best = Winner(world, site);
-            if (best is null || _overrides.Revisits(site.Index, best.Id)) _overrides.Settle(site.Index);
-            else SwitchOffscreen(world, site, best);
+
+            if (best is not null)
+            {
+                if (_overrides.Revisits(site.Index, best.Id))
+                    _overrides.Settle(site.Index);
+                else
+                    SwitchOffscreen(world, site, best);
+
+                continue;
+            }
+
+            if (recover &&
+                _overrides.TryBossRecovery(
+                    site, States,
+                    id => _bosses.CanRecoverHome(world, site, id),
+                    out var recovery) &&
+                !_overrides.Revisits(site.Index, recovery?.Id ?? ""))
+            {
+                SwitchOffscreen(world, site, recovery);
+            }
+            else
+            {
+                _overrides.Settle(site.Index);
+            }
         }
     }
 

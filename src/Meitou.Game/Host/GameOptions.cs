@@ -119,6 +119,8 @@ sealed class GameOptions
     /// </summary>
     public float BossRespawn { get; set; }
 
+    public bool BossTownRecovery { get; set; }
+
     /// <summary>
     /// Server pursuit radius in metres for bosses and guards at home. Zero disables the limit.
     /// </summary>
@@ -803,6 +805,7 @@ sealed class GameOptions
           --per-player-vendor-cats   with --server: each player faction trades with its own share of a trader's purse (docs/simulation.md)
           --boss-attack-slots <n>   with --server: simultaneous melee attackers per NPC boss, 1-5 (default 1)
           --boss-respawn <hours>     with --server: a unique character dead or held for that many game hours is made again (default 0: never)
+          --boss-town-recovery      restore invalid town overrides after boss respawn (default off)
           --boss-leash <metres>     with --server: pursuit radius for bosses and guards at home, 0-500 (default 500, 0 disables)
           --boss-guards <factor>     with --server: a living unique character's guard squads at home are made this many times as large, 1-10 (default 1)
           --boss-guard-respawn <hours> with --server: boss guards under that size for that many game hours are made again (default 0: never)
@@ -1217,6 +1220,9 @@ sealed class GameOptions
             case "--boss-respawn":
                 g.BossRespawn = ParseBossRespawn(Next());
                 break;
+            case "--boss-town-recovery":
+                g.BossTownRecovery = true;
+                break;
             case "--boss-leash":
                 g.BossLeash = float.Parse(Next(), CultureInfo.InvariantCulture);
                 if (g.BossLeash is >= 0 and <= Simulation.ServerScaling.MaxBossLeash) break;
@@ -1575,6 +1581,7 @@ sealed class GameOptions
             PerPlayerVendorCats = PerPlayerVendorCats,
             BossAttackSlots = BossAttackSlots,
             BossRespawnHours = BossRespawn,
+            BossTownRecovery = BossTownRecovery,
             NestRespawnHours = NestRespawn,
             LootRespawnHours = LootRespawn,
             UniqueRespawnHours = UniqueRespawn,
