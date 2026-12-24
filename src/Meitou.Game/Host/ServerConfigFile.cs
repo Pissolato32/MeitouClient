@@ -47,7 +47,7 @@ static class ServerConfigFile
         ("--nav-prebake-radius", true), ("--ragdoll-proxy", true), ("--animation-proxy", true), ("--sim-threads", true),
         ("--pin-cores", true), ("--huge-pages", true), ("--vendor-respawn", false),
         ("--daily-restock", false), ("--per-player-vendor-cats", false),
-        ("--boss-attack-slots", true), ("--boss-respawn", true), ("--boss-leash", true), ("--boss-guards", true),
+        ("--boss-attack-slots", true), ("--boss-respawn", true), ("--boss-town-recovery", false), ("--boss-leash", true), ("--boss-guards", true),
         ("--boss-guard-respawn", true), ("--nest-respawn", true), ("--loot-respawn", true),
         ("--unique-respawn", true), ("--bar-recruit-respawn", true), ("--npc-redress", true),
         ("--reclaim-notice", true), ("--no-landlords", false), ("--no-road-building", false), ("--no-meitou-chat-highlight", false),

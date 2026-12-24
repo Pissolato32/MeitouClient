@@ -113,6 +113,12 @@ public sealed record ServerScaling
     public float BossRespawnHours { get; init; }
 
     /// <summary>
+    /// Allows recovery of invalid town overrides after a home unique returns.
+    /// Disabled by default.
+    /// </summary>
+    public bool BossTownRecovery { get; init; }
+
+    /// <summary>
     /// The most <see cref="BossRespawnHours"/> may be (engine choice: 100 game days).
     /// </summary>
     public const float MaxBossRespawnHours = 2400;

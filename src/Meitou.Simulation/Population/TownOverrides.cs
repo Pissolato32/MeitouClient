@@ -76,6 +76,80 @@ sealed class TownOverrides(GameDatabase db)
         return new Entry(town, states);
     }
 
+    /// <summary>
+    /// Conservative recovery of a direct town override whose sole
+    /// condition was the absence of a returning home unique.
+    /// Other valid overrides take priority over the original town.
+    /// </summary>
+    internal bool TryBossRecovery(
+        TownSite site,
+        IWorldStates states,
+        Func<string, bool> canRecover,
+        out TownData? version)
+    {
+        version = null;
+
+        if (site.Replacement is not { } current)
+            return false;
+
+        if (!site.Record.OverrideTown.Any(x => x.Id == current.Id))
+            return false;
+
+        if (current.WorldState.Count != 1)
+            return false;
+
+        var gate = current.WorldState[0];
+
+        if (gate.V0 != 0)
+            return false;
+
+        if (db.Find(gate.Id) is not
+            { Type: FcsRecordType.WorldEventState } record)
+            return false;
+
+        var state = WorldEventStateData.From(db, record);
+
+        if (state.NpcIs.Count != 1 ||
+            state.NpcIs[0].State != 1 ||
+            state.NpcIsNot.Count != 0 ||
+            state.PlayerAlly.Count != 0 ||
+            state.PlayerEnemy.Count != 0 ||
+            state.PlayerInvolvement ||
+            state.Variables.Count != 0 ||
+            state.VariablesNeverHold)
+            return false;
+
+        if (IWorldStates.Passes(states, db, gate.Id, gate.V0))
+            return false;
+
+        if (!canRecover(state.NpcIs[0].Character))
+            return false;
+
+        int weight = 0;
+
+        foreach (var entry in EntriesOf(
+            site.Record.Id, site.Record.OverrideTown))
+        {
+            if (entry.Town.Id == current.Id ||
+                entry.States.Length <= weight)
+                continue;
+
+            if (!entry.States.All(w =>
+                IWorldStates.Passes(states, db, w.Id, w.V0)))
+                continue;
+
+            version = entry.Town;
+            weight = entry.States.Length;
+        }
+
+        if (version is null &&
+            !site.Record.WorldState.All(w =>
+                IWorldStates.Passes(states, db, w.Id, w.V0)))
+            return false;
+
+        return true;
+    }
+
     #endregion
 
     #region Answers

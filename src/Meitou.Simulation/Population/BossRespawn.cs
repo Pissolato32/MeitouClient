@@ -160,6 +160,30 @@ internal sealed class BossRespawn(PopulationSystem population, PopulationData da
 
     #endregion
 
+    /// <summary>
+    /// Whether a returned, unclaimed unique belongs to the original town.
+    /// </summary>
+    internal bool CanRecoverHome(
+        World world, TownSite site, string recordId)
+    {
+        if (!Returns(recordId) ||
+            !world.Uniques.IsAlive(recordId) ||
+            world.Uniques.IsClaimed(recordId))
+            return false;
+
+        if (site.Record.Faction is not { } fid ||
+            data.FactionIndex(fid) is not (>= 0 and var factionIndex))
+            return false;
+
+        if (data.IsPlayerFaction(world, factionIndex))
+            return false;
+
+        var faction = data.FactionRecord(factionIndex);
+
+        return MayName(site.Record, faction, recordId) &&
+            TownTemplateFor(site.Record, faction, recordId) is not null;
+    }
+
     #region Posts
 
     /// <summary>
