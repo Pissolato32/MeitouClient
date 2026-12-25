@@ -51,7 +51,7 @@ static class ServerConfigFile
         ("--npc-price-ceiling", true), ("--market-order-expiry", true), ("--hide-unfunded-buy-orders", false),
         ("--suspend-abandoned-shops", false),
         ("--town-property-upkeep", true), ("--town-house-buyback", true),
-        ("--boss-attack-slots", true), ("--boss-respawn", true), ("--boss-leash", true), ("--boss-guards", true),
+        ("--boss-attack-slots", true), ("--boss-respawn", true), ("--boss-town-recovery", false), ("--boss-leash", true), ("--boss-guards", true),
         ("--boss-guard-respawn", true), ("--nest-respawn", true), ("--relocate-nests", false), ("--loot-respawn", true),
         ("--unique-respawn", true), ("--bar-recruit-respawn", true), ("--npc-redress", true), ("--boss-regear", true),
         ("--town-guard-respawn", true),

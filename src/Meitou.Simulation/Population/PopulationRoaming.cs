@@ -1436,7 +1436,7 @@ public sealed partial class PopulationSystem
     /// replacement (<see cref="HomeFits(Platoon)"/>), or one stored this session from an older version of its town (<see cref="Outdated"/>). A
     /// mod's guest (<see cref="Platoon.Guest"/>) never.
     /// </summary>
-    bool HomeRefused(Platoon p)
+    internal bool HomeRefused(Platoon p)
     {
         if (p.Guest || (uint)p.Origin >= (uint)_data.Sites.Count) return false;
         if (p.Saved is not null) return !HomeFits(p);

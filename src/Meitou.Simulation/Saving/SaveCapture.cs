@@ -842,8 +842,21 @@ public static partial class SaveCapture
             var replacement = data.Sites[site].Replacement;
             if (replacement is null && !town.Record.Strings.ContainsKey("replacementTown")) continue;
 
-            town.Record.Strings["replacementTown"] = replacement?.Id ?? data.Sites[site].UnknownReplacement ?? "";
-            if (replacement is not null && data.Sites[site].Town.Faction is { } faction) town.Record.Strings["faction"] = faction;
+            var previous = town.Record.Strings.GetValueOrDefault("replacementTown");
+            var unknown = data.Sites[site].UnknownReplacement;
+
+            bool restored = replacement is null &&
+                unknown is null &&
+                !string.IsNullOrEmpty(previous);
+
+            town.Record.Strings["replacementTown"] = replacement?.Id ?? unknown ?? "";
+
+            // Returning to the original town must restore its faction too.
+            if ((replacement is not null || restored) &&
+                data.Sites[site].Town.Faction is { } faction)
+                town.Record.Strings["faction"] = faction;
+            else if (restored)
+                town.Record.Strings.Remove("faction");
         }
     }
 
