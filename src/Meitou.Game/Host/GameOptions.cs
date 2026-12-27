@@ -228,6 +228,8 @@ sealed class GameOptions
     /// </summary>
     public float BossRespawn { get; set; }
 
+    public bool BossTownRecovery { get; set; }
+
     /// <summary>
     /// Server pursuit radius in metres for bosses and guards at home, or null to follow the server mode (500 in Clans, 0 in Co-op). Zero disables.
     /// </summary>
@@ -1098,6 +1100,7 @@ sealed class GameOptions
           --per-player-vendor-cats   with --server: each player faction trades with its own share of a trader's purse (docs/simulation.md)
           --boss-attack-slots <n>   with --server: simultaneous melee attackers per NPC boss, 1-5 (default 1)
           --boss-respawn <hours>     with --server: a unique character dead, held or unconscious for that many game hours is made again (default 0: never)
+          --boss-town-recovery      restore invalid town overrides after boss respawn (default off)
           --boss-regear <hours>      with --server: a looted or partially looted unique boss re-gears emptied slots after that many game hours unless kidnapped (default 72, 0: never)
           --boss-leash <metres>     with --server: pursuit radius for bosses and guards at home, 0-500 (default 500, 0 disables)
           --boss-guards <factor>     with --server: a living unique character's guard squads at home are made this many times as large, 1-10 (default 1)
@@ -1605,6 +1608,9 @@ sealed class GameOptions
                 throw new ArgumentException("--boss-attack-slots must be from 0 to 5");
             case "--boss-respawn":
                 g.BossRespawn = ParseBossRespawn(Next());
+                break;
+            case "--boss-town-recovery":
+                g.BossTownRecovery = true;
                 break;
             case "--boss-leash":
                 g.BossLeash = float.Parse(Next(), CultureInfo.InvariantCulture);
@@ -2161,6 +2167,7 @@ sealed class GameOptions
             PerPlayerVendorCats = PerPlayerVendorCats,
             BossAttackSlotsOverride = BossAttackSlots,
             BossRespawnHours = BossRespawn,
+            BossTownRecovery = BossTownRecovery,
             NestRespawnHours = NestRespawn,
             RelocateNests = RelocateNests,
             LootRespawnHours = LootRespawn,

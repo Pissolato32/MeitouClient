@@ -69,6 +69,35 @@ public class TownOverrideSaveTests
     }
 
     [Fact]
+    public void A_recovered_town_saves_its_original_faction()
+    {
+        var states = new PopulationTests.FixedStates();
+        var data = Data(states);
+
+        data.SetReplacement(
+            0, Meitou.Data.Gameplay.TownData.From(data.Db.Find("51-t")!));
+
+        var builder = SaveCapture.PrepareBase(data, null, Options);
+        var previous = builder.Game.Towns.Single(t => t.Instance == "inst");
+
+        previous.Record.Strings["replacementTown"] = "51-t";
+        previous.Record.Strings["faction"] = "21-t";
+
+        data.SetReplacement(0, null);
+
+        using var world = World(data);
+
+        var save = SaveCapture.Capture(
+            world, data, new SaveClock(3, 7, 45),
+            null, Options, builder);
+
+        var town = save.Towns.Single(t => t.Instance == "inst");
+
+        Assert.Equal("", town.Record.Strings["replacementTown"]);
+        Assert.Equal("20-t", town.Record.Strings["faction"]);
+    }
+
+    [Fact]
     public void A_replaced_town_resets_its_zone_buildings_to_the_level_and_a_save_keeps_them_so()
     {
         var states = new PopulationTests.FixedStates();

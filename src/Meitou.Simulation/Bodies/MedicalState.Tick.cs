@@ -149,7 +149,19 @@ public sealed partial class MedicalState
             float vitalOrganic = 100, anyOrganic = 100, vitalRobot = 100, anyRobot = 100;
             foreach (var p in _parts)
             {
-                float pct = 100f / p.MaxHp * (p.Flesh + p.Bandage);
+                float pct;
+                if (p.Limb == LimbState.Stump && p.IsRobotic(race))
+                {
+                    float maxHp = p.MaxHp;
+                    float treatedHp = p.Flesh + p.Bandage;
+                    float repairableDamage = MathF.Max(0f, maxHp - treatedHp);
+                    float referenceHp = MathF.Max(1f, MathF.Abs(maxHp));
+                    pct = 100f * (1f - repairableDamage / referenceHp);
+                }
+                else
+                {
+                    pct = 100f / p.MaxHp * (p.Flesh + p.Bandage);
+                }
                 if (!p.IsRobotic(race))
                 {
                     if (pct < vitalOrganic && p.IsVital) vitalOrganic = pct;
