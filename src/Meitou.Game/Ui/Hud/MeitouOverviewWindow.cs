@@ -9,10 +9,10 @@ using Meitou.Modding;
 namespace Meitou.Game.Ui.Hud;
 
 /// <summary>
-/// Native Meitou UI floating Overview window (<c>1160 × 854</c> logical units, wider than the original 866px layout for readable Map, Faction,
-/// node-based Research Tech Tree, Crafting, Squads, Dialogue, and AI views, and Clan in a session of several players). Features a draggable
-/// worn-parchment header, forged tab buttons synced to <c>FaithfulScreens</c>'s <c>TabsMain</c>, and smooth fade-and-glide open/close
-/// transitions on both Vulkan and Metal.
+/// Native Meitou UI floating Overview window (<c>1160 × 854</c> logical units, widening to <c>1640</c> on the Research tab so multi-tier tech trees
+/// fit without clipping; wider than the original 866px layout for readable Map, Faction, node-based Research Tech Tree, Crafting, Squads, Dialogue, AI,
+/// Market, and Plots views; multiplayer Clan management sits inside the Faction tab). Features a draggable worn-parchment header, forged tab buttons
+/// synced to <c>FaithfulScreens</c>'s <c>TabsMain</c>, and smooth fade-and-glide open/close transitions on both Vulkan and Metal.
 /// </summary>
 internal sealed class MeitouOverviewWindow
 {
@@ -22,6 +22,11 @@ internal sealed class MeitouOverviewWindow
     /// Logical window width (wider than the original 45%-width layout for spacious map, node tech tree, squads, and ledgers).
     /// </summary>
     const float LogicalWidth = 1160f;
+
+    /// <summary>
+    /// Expanded logical width used by the Research tab so multi-tier tech trees fit cleanly without clipping or truncation.
+    /// </summary>
+    const float ResearchLogicalWidth = 1640f;
 
     /// <summary>
     /// Logical parchment header height.
@@ -49,8 +54,7 @@ internal sealed class MeitouOverviewWindow
     const float OpenDuration = 0.16f, CloseDuration = 0.10f, OpenSlidePx = 14f;
 
     /// <summary>
-    /// Tab indices and localization keys matching <c>Kenshi_OverviewWindow.layout</c>'s <c>TabsMain</c>, and the Clan tab the faithful window adds
-    /// (<see cref="ClanTab"/>), shown only while it is available.
+    /// Tab indices and localization keys matching <c>Kenshi_OverviewWindow.layout</c>'s <c>TabsMain</c> (Clan is folded into the Faction tab).
     /// </summary>
     static readonly (int Index, string Label)[] Tabs =
     [
@@ -61,8 +65,8 @@ internal sealed class MeitouOverviewWindow
         (SquadPanel.SquadsTab, "Squads"),
         (5, "Dialogue"),
         (SquadAiTab.AiTab, "AI"),
-        (ClanTab.Index, "Clan"),
         (MarketTab.Index, "Market"),
+        (PlotsTab.Index, "Plots"),
     ];
 
     /// <summary>
@@ -75,8 +79,8 @@ internal sealed class MeitouOverviewWindow
     readonly OverviewSquadsTab _squadsTab = new();
     readonly OverviewDialogueTab _dialogueTab = new();
     readonly OverviewAiTab _aiTab = new();
-    readonly OverviewClanTab _clanTab = new();
     readonly OverviewMarketTab _marketTab = new();
+    readonly OverviewPlotsTab _plotsTab = new();
 
     /// <summary>
     /// User drag offset in logical units from the default centered position.
@@ -111,6 +115,7 @@ internal sealed class MeitouOverviewWindow
     {
         if (HudComposer.HardHidden(player))
         {
+            _craftTab.Deactivate(canvas, player);
             _dragging = false;
             _openProgress = 0f;
             _marketTab.CloseDialog();
@@ -124,6 +129,7 @@ internal sealed class MeitouOverviewWindow
             _dragging = false;
             _marketTab.CloseDialog();
             _techTab.CancelEdit(canvas.Input);
+            _craftTab.Deactivate(canvas, player);
         }
 
         _openProgress = canvas.Motion.Advance(_openProgress, isOpen ? OpenDuration : -CloseDuration);
@@ -138,7 +144,13 @@ internal sealed class MeitouOverviewWindow
 
         ClanTab.KeepSelection(player);
         MarketTab.KeepSelection(player);
-        int activeTab = Math.Clamp(player.FaithfulScreens.GetTab("overview", "TabsMain"), 0, MarketTab.Index);
+        int activeTab = Math.Clamp(player.FaithfulScreens.GetTab("overview", "TabsMain"), 0, PlotsTab.Index);
+        if (activeTab == ClanTab.Index)
+        {
+            activeTab = FactionWindow.FactionTab;
+            player.FaithfulScreens.SetTab("overview", "TabsMain", FactionWindow.FactionTab);
+            if (ClanTab.Available(player.Session.CurrentSnapshot)) _factionTab.OpenClan();
+        }
         if (activeTab != MarketTab.Index) _marketTab.CloseDialog();
         if (activeTab != TutorialPanel.ResearchTab) _techTab.CancelEdit(canvas.Input);
 
@@ -147,7 +159,7 @@ internal sealed class MeitouOverviewWindow
 
         float slideY = (1f - ease) * OpenSlidePx * s;
         MeitouPanelHelpers.AdvanceHeaderDrag(canvas, s, ref _dragging, ref _dragOffset, _dragStartMouse, _dragStartOffset);
-        var (winR, headR, bodyR) = ResolveBounds(viewportW, viewportH, s, slideY, canvas.Input.Pointer);
+        var (winR, headR, bodyR) = ResolveBounds(viewportW, viewportH, s, slideY, canvas.Input.Pointer, activeTab);
         if (isOpen) canvas.Input.RegisterOverlayHitArea(winR);
 
         canvas.Renderer.PushOpacity(ease);
@@ -179,6 +191,7 @@ internal sealed class MeitouOverviewWindow
         }
 
         var contentR = new UiRect(bodyR.X + padX, contentY, bodyR.Width - padX * 2f, bodyR.Y + bodyR.Height - padY - contentY);
+        if (activeTab != ProductionWindows.CraftTab) _craftTab.Deactivate(canvas, player);
         DrawActiveTab(canvas, player, activeTab, contentR, s, portraitAtlas, portraitAtlasW, portraitAtlasH);
 
         if (marketModal)
@@ -210,9 +223,12 @@ internal sealed class MeitouOverviewWindow
     /// <summary>
     /// Computes the clamped screen-space unified window rectangle, folded parchment header band, and inner body region.
     /// </summary>
-    (UiRect Win, UiRect Head, UiRect Body) ResolveBounds(float viewportW, float viewportH, float s, float slideY, Vector2 pointer)
+    (UiRect Win, UiRect Head, UiRect Body) ResolveBounds(float viewportW, float viewportH, float s, float slideY, Vector2 pointer, int activeTab)
     {
-        float w = LogicalWidth * s;
+        float logicalW = activeTab == TutorialPanel.ResearchTab
+            ? MathF.Min(ResearchLogicalWidth, MathF.Max(LogicalWidth, (viewportW - 24f) / s))
+            : LogicalWidth;
+        float w = logicalW * s;
         float h = LogicalHeight * s;
         float headH = HeadHeight * s;
         float insetX = 10f * s;
@@ -318,14 +334,13 @@ internal sealed class MeitouOverviewWindow
     }
 
     /// <summary>
-    /// The tabs the strip shows: all of <see cref="Tabs"/>, omitting Clan and Market while they are unavailable.
+    /// The tabs the strip shows: all of <see cref="Tabs"/>, omitting Market while it is unavailable.
     /// </summary>
     static List<(int Index, string Label)> ShownTabs(PlayerInterface player)
     {
         var snapshot = player.Session.CurrentSnapshot;
-        bool clan = ClanTab.Available(snapshot);
         bool market = MarketTab.Available(snapshot);
-        return [.. Tabs.Where(t => (clan || t.Index != ClanTab.Index) && (market || t.Index != MarketTab.Index))];
+        return [.. Tabs.Where(t => market || t.Index != MarketTab.Index)];
     }
 
     /// <summary>
@@ -357,11 +372,11 @@ internal sealed class MeitouOverviewWindow
             case SquadAiTab.AiTab:
                 _aiTab.Draw(canvas, player, contentR, s);
                 break;
-            case ClanTab.Index:
-                _clanTab.Draw(canvas, player, contentR, s);
-                break;
             case MarketTab.Index:
                 _marketTab.Draw(canvas, player, contentR, s);
+                break;
+            case PlotsTab.Index:
+                _plotsTab.Draw(canvas, player, contentR, s);
                 break;
         }
     }

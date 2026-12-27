@@ -128,7 +128,7 @@ public sealed partial class PopulationSystem
         NameStartSquads(world, squads, town, clan.Index);
         Clans.NameAfterLeaders(world, squads);
 
-        SetStartFaction(start, clan);
+        SetStartFaction(world, start, clan);
         clan.Research.Set(_data.Db, Meitou.Data.Gameplay.Construction.ResearchGate.StartResearch(_data.Db, start));
         SelectStartSquad(seat, squads[0]);
         setup.Complete();
@@ -183,7 +183,7 @@ public sealed partial class PopulationSystem
     /// <summary>
     /// The towns of the biome group the start place is in are known to <paramref name="faction"/>.
     /// </summary>
-    void DiscoverBiomeTowns(World world, Vector2 centre, PlayerFaction faction)
+    internal void DiscoverBiomeTowns(World world, Vector2 centre, PlayerFaction faction)
     {
         if (_data.BiomeGroupAt(centre) is not { } group) return;
 
@@ -313,7 +313,7 @@ public sealed partial class PopulationSystem
 
         var squadPlan = new SquadPlan(group.Template ?? new SquadTemplate { Id = start.Id, Name = start.Name }, plans, [], []);
         var built = new BuiltSquad(squadPlan, at, faction, members);
-        var squad = SpawnSquad(world, built, null, radius, player: true, gated: group.FromTemplate);
+        var squad = SpawnSquad(world, built, null, radius, player: true, gated: group.FromTemplate, spawnKind: CharacterSpawnKind.Player);
 
         int count = Math.Min(squad.Members.Count, group.Members.Count);
         for (int i = 0; i < count; i++)
@@ -380,7 +380,7 @@ public sealed partial class PopulationSystem
     {
         world.Player.Faction = _data.PlayerFaction;
         var faction = world.Players.Seats[0].Faction;
-        SetStartFaction(start, faction);
+        SetStartFaction(world, start, faction);
         world.Research.Set(_data.Db, Meitou.Data.Gameplay.Construction.ResearchGate.StartResearch(_data.Db, start));
         world.Player.CreationRaces = [.. start.ForceRace.Select(r => r.Id)];
         faction.InitialCreationMembers = [.. squads.SelectMany(s => s.Members)];
@@ -392,12 +392,15 @@ public sealed partial class PopulationSystem
     /// Sets the known factions (a new game's and the start's relation list's) and the money <paramref name="start"/> gives
     /// <paramref name="faction"/>.
     /// </summary>
-    void SetStartFaction(NewGameStart start, PlayerFaction faction)
+    void SetStartFaction(World world, NewGameStart start, PlayerFaction faction)
     {
         var known = _data.KnownAtNewGame();
         known.UnionWith(start.FactionRelations.Select(link => _data.FactionIndex(link.Id)).Where(f => f >= 0));
         faction.KnownFactions = known;
         faction.Money = start.Money;
+        if (start.Money > 0)
+            world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Inflow, Trading.EconomySource.StartingCats,
+                start.Money, -1, faction.Index));
     }
 
     /// <summary>

@@ -156,6 +156,12 @@ public sealed partial class MedicalState
     public float Bleeding { get; private set; }
 
     /// <summary>
+    /// Per-tick stump blood-loss sum (original <c>MedicalSystem +0x74</c>, 0 without a bleeding stump): used by <see cref="FirstAidNeeds"/>
+    /// instead of the global <c>extra blood loss from bodyparts</c> multiplier (#3753).
+    /// </summary>
+    public float ExtraBloodLoss { get; private set; }
+
+    /// <summary>
     /// Save key <c>hung</c>: the hunger level 0 to 3 (3 full; 2 and above well fed, below 1 starving).
     /// </summary>
     public float Hunger { get => _hunger; set { _hunger = value; _hungerDrain = 0; } }
@@ -237,6 +243,12 @@ public sealed partial class MedicalState
     }
 
     /// <summary>
+    /// Set when the blow that killed the character has been charged to its striker (<see cref="Combat.CombatSystem.Died"/> then charges nobody);
+    /// never saved.
+    /// </summary>
+    internal bool DeathCharged { get; set; }
+
+    /// <summary>
     /// Set when blood reached 0 or while a limb is freshly cut off (<c>+0x163 bloodlossTrauma</c>, <see cref="HasFreshStump"/>); clears only on a
     /// tick that finds blood below capacity and then above 25 (docs/game/character-stats.md "Blood and KO"). While set, a conscious character goes
     /// down only under -25, and the HUD's Toughness XP shows "Blood loss trauma: +2x".
@@ -295,6 +307,20 @@ public sealed partial class MedicalState
                 if (p.Template.Type == BodyPartType.Arm) arms++;
             }
             return arms >= 2;
+        }
+    }
+
+    /// <summary>
+    /// Whether any leg part is amputated or crushed (no prosthetic fitted): such a character cannot leave a bed on its own (#3692).
+    /// </summary>
+    public bool MissingLeg
+    {
+        get
+        {
+            foreach (var p in Parts)
+                if (p.IsLeg && p.Limb is LimbState.Stump or LimbState.Crushed) return true;
+
+            return false;
         }
     }
 
@@ -493,6 +519,11 @@ public sealed partial class MedicalState
     public bool PlayingDead { get; private set; }
 
     /// <summary>
+    /// Out cold and not playing dead (<c>Character::isLiterallyUnconciousNotPretending</c>, <c>FUN_1405c9df0</c>, which also counts the dead).
+    /// </summary>
+    internal bool OutCold => Unconscious && !PlayingDead;
+
+    /// <summary>
     /// The knockout is over (the original's knocked-out byte, medical <c>+0x161</c>, is clear) but the character still lies as knocked out, still
     /// <see cref="Unconscious"/> to everyone: the knockout ends on the character's periodic turn (or a treatment's, a bite's or the rack's collapse
     /// reassessment) and it gets up on its next periodic turn (docs/game/ragdolls.md "Staying low"); playing dead keeps it. The top speed is
@@ -555,11 +586,45 @@ public sealed partial class MedicalState
     public bool? WokenLow { get; set; }
 
     /// <summary>
+    /// A wake requested mid-tick by being eaten (<c>Character +0xec</c> <c>playerWantsMeToGetUp</c>, <c>FUN_140650370</c>), carrying whether the
+    /// victim was sneaking; null when none is pending. Consumed on the next tick's <see cref="BodySystem"/> step so <see cref="Unconscious"/> clears
+    /// before combat, animation, captives and ragdolls rather than mid-<c>SlowWorld</c>. Not saved.
+    /// </summary>
+    internal bool? PendingStandUp { get; private set; }
+
+    /// <summary>
+    /// Queues <c>playerWantsMeToGetUp</c> for the next tick's body step (<see cref="PendingStandUp"/>); ignored when dead or already awake.
+    /// </summary>
+    internal void RequestStandUp(bool stayLow = false)
+    {
+        if (Dead || !Unconscious) return;
+
+        PendingStandUp = stayLow;
+    }
+
+    /// <summary>
+    /// Takes and clears <see cref="PendingStandUp"/>; true when a wake was requested, with <paramref name="stayLow"/> set to its sneak flag.
+    /// </summary>
+    internal bool TakePendingStandUp(out bool stayLow)
+    {
+        if (PendingStandUp is not { } low)
+        {
+            stayLow = false;
+            return false;
+        }
+
+        stayLow = low;
+        PendingStandUp = null;
+        return true;
+    }
+
+    /// <summary>
     /// Posture 0 (or 1 with <paramref name="stayLow"/>): ends staying low, and playing dead at once.
     /// </summary>
     public void StandUp(bool stayLow = false)
     {
         StayingLow = stayLow;
+        PendingStandUp = null;
         if (!PlayingDead) return;
         PlayingDead = false;
         KnockoutOver = false;
@@ -810,7 +875,7 @@ public sealed partial class MedicalState
     /// The part figures, kept while no part changed. A value under a lock: the
     /// publish reads it from several threads, and a new record on every change (a bleeding or healing character's every tick) was garbage.
     /// </summary>
-    readonly record struct PartSummary(int Version, BodyAggregates Aggregates, float Worst, ulong Blood);
+    internal readonly record struct PartSummary(int Version, BodyAggregates Aggregates, float Worst, ulong Blood);
     /// <summary>
     /// The part figures last computed; valid while <see cref="_summaryKnown"/> and its version matches <see cref="PartVersion"/>.
     /// </summary>
@@ -827,7 +892,7 @@ public sealed partial class MedicalState
     /// <summary>
     /// The part figures for the parts as they are now, computed again only when a part's version moved.
     /// </summary>
-    PartSummary Summary
+    internal PartSummary Summary
     {
         get
         {
@@ -932,6 +997,24 @@ public sealed partial class MedicalState
             foreach (var p in _parts)
                 if (p.Limb == LimbState.Replaced && p.Replacement is not null && p.Template.Type is BodyPartType.Arm or BodyPartType.Leg) return true;
             return false;
+        }
+    }
+
+    /// <summary>
+    /// The sum of the fitted prosthetics' <c>unarmed damage bonus</c> (<see cref="LimbReplacement.UnarmedDamageBonus"/>, truncated to an int as the
+    /// original stores and displays it) across arms and legs.
+    /// </summary>
+    public int UnarmedDamageBonus
+    {
+        get
+        {
+            int bonus = 0;
+            foreach (var p in _parts)
+            {
+                if (p.Limb == LimbState.Replaced && p.Replacement is { } r && p.Template.Type is BodyPartType.Arm or BodyPartType.Leg)
+                    bonus += r.UnarmedDamageBonus(p.ReplacementQuality);
+            }
+            return bonus;
         }
     }
 

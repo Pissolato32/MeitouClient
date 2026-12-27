@@ -115,7 +115,15 @@ public sealed partial class FloorSurfaces
     /// The height of the lowest floor, stairs or unwalkable roof triangle straight above (<paramref name="x"/>, <paramref name="z"/>) at or over
     /// <paramref name="bottom"/>, or null when there is none: what covers a point inside the building (<see cref="InteriorVolume.Covered"/>).
     /// </summary>
-    public float? LowestAbove(float x, float z, float bottom, int maxFloor = int.MaxValue) => Lowest(x, z, bottom, [_surfaces, _roofs], maxFloor);
+    public float? LowestAbove(float x, float z, float bottom, int maxFloor = int.MaxValue) =>
+        Lowest(x, z, bottom, [_surfaces, _roofs], int.MinValue, maxFloor);
+
+    /// <summary>
+    /// <see cref="LowestAbove"/> restricted to parts on floors strictly above <paramref name="afterFloor"/>, so a part's own curved ceiling or dome
+    /// does not count as covering itself.
+    /// </summary>
+    public float? LowestAboveFloor(float x, float z, float bottom, int afterFloor) =>
+        Lowest(x, z, bottom, [_surfaces, _roofs], afterFloor + 1, int.MaxValue);
 
     /// <summary>
     /// <see cref="LowestAbove"/> with the solids' undersides: the ceiling straight above a point, the underside of the slab or roof over it rather
@@ -124,10 +132,17 @@ public sealed partial class FloorSurfaces
     public float? CeilingAbove(float x, float z, float bottom) => Lowest(x, z, bottom, [_surfaces, _roofs, _undersides]);
 
     /// <summary>
-    /// The lowest triangle height over (<paramref name="x"/>, <paramref name="z"/>) at or above <paramref name="bottom"/> among
-    /// <paramref name="lists"/>, on floors up to <paramref name="maxFloor"/>; null when there is none.
+    /// The height of the lowest face turned down straight above a point: what a ray straight up from it meets; null when it meets none.
     /// </summary>
-    float? Lowest(float x, float z, float bottom, ReadOnlySpan<List<Surface>> lists, int maxFloor = int.MaxValue)
+    public float? UndersideAbove(float x, float z, float bottom) => Lowest(x, z, bottom, [_surfaces, _roofs, _undersides], turnedDown: true);
+
+    /// <summary>
+    /// The lowest triangle height over (<paramref name="x"/>, <paramref name="z"/>) at or above <paramref name="bottom"/> among
+    /// <paramref name="lists"/>, on floors from <paramref name="minFloor"/> up to <paramref name="maxFloor"/>, of the faces
+    /// <paramref name="turnedDown"/> alone when asked; null when there is none.
+    /// </summary>
+    float? Lowest(float x, float z, float bottom, ReadOnlySpan<List<Surface>> lists, int minFloor = int.MinValue, int maxFloor = int.MaxValue,
+        bool turnedDown = false)
     {
         float best = float.PositiveInfinity;
         var q = new Vector2(x, z);
@@ -136,13 +151,16 @@ public sealed partial class FloorSurfaces
         {
             foreach (var s in list)
             {
-                if (s.Floor > maxFloor) continue;
+                if (s.Floor < minFloor || s.Floor > maxFloor) continue;
                 if (q.X < s.Min.X || q.Y < s.Min.Y || q.X > s.Max.X || q.Y > s.Max.Y || s.YMax < bottom) continue;
 
                 foreach (int i in s.Grid.At(q))
                 {
-                    if (HeightAt(s.Corners[i], s.Corners[i + 1], s.Corners[i + 2], q) is { } y && y >= bottom && y < best)
-                        best = y;
+                    var a = s.Corners[i];
+                    var b = s.Corners[i + 1];
+                    var c = s.Corners[i + 2];
+                    if (turnedDown && FacesUp(a, b, c)) continue;
+                    if (HeightAt(a, b, c, q) is { } y && y >= bottom && y < best) best = y;
                 }
             }
         }

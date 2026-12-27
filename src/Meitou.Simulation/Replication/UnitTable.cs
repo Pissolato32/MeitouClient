@@ -17,6 +17,11 @@ internal sealed class UnitTable
     public int SharedIndex { get; }
 
     /// <summary>
+    /// Whether any unit in this table provides <see cref="CharacterUnit.Unchanged"/> for per-unit framed byte reuse across sends.
+    /// </summary>
+    public bool HasUnchanged { get; }
+
+    /// <summary>
     /// The bytes each unit writes for a default snapshot.
     /// </summary>
     readonly byte[][] _defaults;
@@ -41,6 +46,7 @@ internal sealed class UnitTable
 
         Units = units;
         SharedIndex = Array.FindIndex(units, static u => u.Shared is not null);
+        HasUnchanged = Array.Exists(units, static u => u.Unchanged is not null);
         (_defaults, _framedDefaults) = MakeDefaults(units);
     }
 
@@ -70,9 +76,8 @@ internal sealed class UnitTable
     }
 
     /// <summary>
-    /// Reads the units of <paramref name="mask"/> into <paramref name="c"/>, each from a byte boundary with a string table of its own. A unit of a
-    /// collection is a change to what <paramref name="c"/> holds unless the record <paramref name="enters"/> the character
-    /// (<see cref="CharacterUnit.Delta"/>).
+    /// Reads each masked unit on its own byte boundary and string table. Enter records always carry full units.
+    /// Later updates may refer to the current snapshot through <see cref="CharacterUnit.Delta"/>.
     /// </summary>
     public void ReadUnits(WireReader r, ulong mask, CharacterSnapshot c, WireTables tables, bool enters)
     {

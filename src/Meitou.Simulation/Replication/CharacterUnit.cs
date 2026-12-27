@@ -1,6 +1,18 @@
 namespace Meitou.Simulation.Replication;
 
 /// <summary>
+/// Writes what changed between two sends of a character unit, from the bytes the unit wrote in each.
+/// </summary>
+internal delegate void WriteUnitDelta(ReadOnlySpan<byte> previous, ReadOnlySpan<byte> current, WireWriter w);
+
+/// <summary>
+/// The wire representation of a changed unit relative to the recipient's last state.
+/// </summary>
+/// <param name="Write">Writes the change from the previous send's bytes of the unit to this send's.</param>
+/// <param name="Read">Applies what <paramref name="Write"/> wrote to the held snapshot.</param>
+internal sealed record UnitDelta(WriteUnitDelta Write, Action<WireReader, CharacterSnapshot, WireTables> Read);
+
+/// <summary>
 /// One independently replicated piece of a <see cref="CharacterSnapshot"/> (docs/replication.md "Zone chunks and overlays"): a member or a few members that
 /// change together, written to whole bytes on its own so a delta can carry the units that changed and leave the rest. Each unit is written with its own
 /// string table, so any of its bytes can be spliced next to any other's.
@@ -46,17 +58,22 @@ internal sealed class CharacterUnit
     public Func<CharacterSnapshot, bool>? IsDefault { get; init; }
 
     /// <summary>
-    /// For a unit of a collection: how a record that changes a character carries only the elements that changed (<see cref="ElementUnits"/>). Null
-    /// for the other units, which a changing record carries whole.
+    /// Optional fast-path comparator between the current snapshot and the previous send's snapshot for the same character: when it returns true,
+    /// <see cref="CharSetEncoder"/> copies the previously framed unit bytes directly instead of re-encoding.
     /// </summary>
-    public ElementDelta? Delta { get; init; }
+    public Func<CharacterSnapshot, CharacterSnapshot, bool>? Unchanged { get; init; }
+
+    /// <summary>
+    /// How to send this unit against the last state the recipient holds. Null sends the whole unit even in a change record.
+    /// </summary>
+    public UnitDelta? Delta { get; init; }
 
     /// <summary>
     /// A unit of one member, written by its generic codec, with an optional <paramref name="isDefault"/> fast-path predicate matching the default
-    /// <see cref="CharacterSnapshot"/>'s bytes.
+    /// <see cref="CharacterSnapshot"/>'s bytes and an optional <paramref name="unchanged"/> comparator against the previous send's snapshot.
     /// </summary>
     public static CharacterUnit Value<T>(string name, Func<CharacterSnapshot, T> get, Action<CharacterSnapshot, T> set,
-        Func<CharacterSnapshot, bool>? isDefault = null)
+        Func<CharacterSnapshot, bool>? isDefault = null, Func<CharacterSnapshot, CharacterSnapshot, bool>? unchanged = null)
     {
         var codec = WireCodecs.For<T>();
 
@@ -68,6 +85,7 @@ internal sealed class CharacterUnit
             Read = (r, c, _) => set(c, codec.Read(r)),
             Copy = (from, to) => set(to, get(from)),
             IsDefault = isDefault,
+            Unchanged = unchanged,
         };
     }
 
@@ -86,6 +104,7 @@ internal sealed class CharacterUnit
             Read = (r, c, _) => set(c, r.ReadBit() ? codec.Read(r) : null),
             Copy = (from, to) => set(to, get(from)),
             IsDefault = c => get(c) is null,
+            Unchanged = (a, b) => ReferenceEquals(get(a), get(b)),
         };
     }
 

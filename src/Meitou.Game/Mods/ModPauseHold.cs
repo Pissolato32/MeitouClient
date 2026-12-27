@@ -4,31 +4,24 @@ namespace Meitou.Modding;
 
 /// <summary>
 /// The pause holds every mod's <see cref="ModInterface.HoldPause"/> shares on the game clock: the speeds the first hold found, put back when the last
-/// is released while the game is still paused. A new interface (a new session) drops them. Host thread only.
+/// is released while the game is still paused. Host thread only.
 /// </summary>
 sealed class ModPauseHolds
 {
     /// <summary>
-    /// The clock held, the speeds it had at the first hold, and the holds not yet released.
+    /// The clock currently held.
     /// </summary>
     SimulationClock? _clock;
+
+    /// <summary>
+    /// The speeds the clock had at the first hold.
+    /// </summary>
     SimulationClock.SpeedState _saved;
+
+    /// <summary>
+    /// How many holds are not yet released.
+    /// </summary>
     int _count;
-
-    /// <summary>
-    /// Bumped when the holds are dropped, so a hold from before releases nothing.
-    /// </summary>
-    internal int Generation { get; private set; }
-
-    /// <summary>
-    /// Drops every hold without touching the clock (its session is gone).
-    /// </summary>
-    internal void Drop()
-    {
-        _clock = null;
-        _count = 0;
-        Generation++;
-    }
 
     /// <summary>
     /// A new hold on <paramref name="clock"/>: the first keeps the speeds; each pauses the game (the pause key's pause) when it runs.
@@ -45,16 +38,21 @@ sealed class ModPauseHolds
     }
 
     /// <summary>
-    /// Releases a hold of <paramref name="generation"/>; the last puts the kept speeds back when the game is still paused (the player did not choose a
-    /// speed meanwhile).
+    /// Releases one hold; the last ends them (<see cref="Drop"/>).
     /// </summary>
-    internal void Release(int generation)
+    internal void Release()
     {
-        if (generation != Generation || _count == 0) return;
-        if (--_count > 0) return;
+        if (_count == 0) return;
+        if (--_count == 0) Drop();
+    }
 
+    /// <summary>
+    /// Ends every hold: puts the kept speeds back when the game is still paused (the player did not choose a speed meanwhile).
+    /// </summary>
+    internal void Drop()
+    {
         if (_clock is { Speed: 0 } clock) clock.RestoreSpeeds(_saved);
-        _clock = null;
+        (_clock, _count) = (null, 0);
     }
 }
 
@@ -63,19 +61,29 @@ sealed class ModPauseHolds
 /// </summary>
 public sealed class ModPauseHold : IDisposable
 {
+    /// <summary>
+    /// The mod interface that created this hold.
+    /// </summary>
     readonly ModInterface _owner;
-    readonly int _generation;
 
-    internal ModPauseHold(ModInterface owner, int generation)
+    /// <summary>
+    /// The world epoch in which this hold was taken.
+    /// </summary>
+    readonly long _world;
+
+    /// <summary>
+    /// Creates a pause hold for <paramref name="owner"/> in <paramref name="world"/>.
+    /// </summary>
+    internal ModPauseHold(ModInterface owner, long world)
     {
         _owner = owner;
-        _generation = generation;
+        _world = world;
     }
 
     /// <summary>
-    /// Whether the hold is still held (not released, and its session still the interface's).
+    /// Whether the hold is still held: not released, its world still the one shown.
     /// </summary>
-    public bool Held => !Released && _owner.Holds(_generation);
+    public bool Held => !Released && _owner.Holds(_world);
 
     /// <summary>
     /// Whether <see cref="Release"/> has run.
@@ -87,7 +95,7 @@ public sealed class ModPauseHold : IDisposable
     /// </summary>
     public bool Release()
     {
-        if (Released || !_owner.Release(_generation)) return false;
+        if (Released || !_owner.Release(_world)) return false;
 
         Released = true;
         return true;

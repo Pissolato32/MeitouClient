@@ -16,7 +16,7 @@ sealed unsafe class SteamP2PConnection : IConnection
     /// <summary>
     /// The bytes sent and not yet acknowledged that <see cref="TrySend"/> allows before it refuses (as <see cref="TcpOptions.MaxOutboundBytes"/>).
     /// </summary>
-    const int MaxOutboundBytes = 1024 * 1024;
+    const int MaxOutboundBytes = IConnection.DefaultOutboundBytes;
 
     /// <summary>
     /// The received bytes that wait to be taken before the connection is closed as too slow a reader.
@@ -94,7 +94,7 @@ sealed unsafe class SteamP2PConnection : IConnection
     long _progress = Stopwatch.GetTimestamp();
 
     /// <summary>
-    /// Message bytes sent.
+    /// Message bytes handed to the library.
     /// </summary>
     long _bytesSent;
 
@@ -102,6 +102,11 @@ sealed unsafe class SteamP2PConnection : IConnection
     /// Message bytes received.
     /// </summary>
     long _bytesReceived;
+
+    /// <summary>
+    /// Who is offered an unreliable message before it is queued (<see cref="UnreliableReceived"/>).
+    /// </summary>
+    UnreliableHandler? _unreliableReceived;
 
     /// <summary>
     /// A connection on <paramref name="handle"/> to <paramref name="remote"/>; <see cref="SteamNetwork"/> makes them.
@@ -150,8 +155,10 @@ sealed unsafe class SteamP2PConnection : IConnection
     /// <inheritdoc />
     public TimeSpan StalledFor => QueuedBytes == 0 ? TimeSpan.Zero : Stopwatch.GetElapsedTime(Volatile.Read(ref _progress));
 
-    /// <inheritdoc />
-    public long BytesSent => Interlocked.Read(ref _bytesSent);
+    /// <summary>
+    /// Message bytes the peer took: those sent less those still waiting.
+    /// </summary>
+    public long BytesSent => Math.Max(0, Interlocked.Read(ref _bytesSent) - QueuedBytes);
 
     /// <inheritdoc />
     public long BytesReceived => Interlocked.Read(ref _bytesReceived);
@@ -187,6 +194,13 @@ sealed unsafe class SteamP2PConnection : IConnection
         Interlocked.Add(ref _queued, message.Length);
         Interlocked.Add(ref _bytesSent, message.Length);
         return true;
+    }
+
+    /// <inheritdoc />
+    public UnreliableHandler? UnreliableReceived
+    {
+        get => Volatile.Read(ref _unreliableReceived);
+        set => Volatile.Write(ref _unreliableReceived, value);
     }
 
     /// <summary>
@@ -261,11 +275,13 @@ sealed unsafe class SteamP2PConnection : IConnection
         if (chunk.Length > 0 && chunk[0] == SteamMessageFraming.Unreliable)
         {
             var body = chunk[1..];
-            if (body.Length <= IConnection.MaxUnreliableBytes && _inbound.Bytes <= MaxInboundBytes / 2)
-            {
-                Interlocked.Add(ref _bytesReceived, body.Length);
-                _inbound.TryWrite(body);
-            }
+            if (body.Length > IConnection.MaxUnreliableBytes) return;
+
+            bool taken = UnreliableReceived?.Invoke(body) == true;
+            if (!taken && _inbound.Bytes > MaxInboundBytes / 2) return;
+
+            Interlocked.Add(ref _bytesReceived, body.Length);
+            if (!taken) _inbound.TryWrite(body);
             return;
         }
 

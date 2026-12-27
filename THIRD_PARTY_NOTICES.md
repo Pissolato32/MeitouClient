@@ -37,15 +37,12 @@ THE SOFTWARE.
 ## AMD FidelityFX SDK
 
 `src/Meitou.Game/Rendering/Upscalers/FfxApi.cs` declares the FidelityFX API's type constants, flags and
-structures following the SDK's public headers (`ffx_api.h`, `ffx_api_types.h`, `ffx_upscale.h`, SDK v1.1.4), and FSR 4's
-version query, override and upscale version descriptors and Vulkan backend type following FSR SDK 2.4.0's (`ffx_api.h`,
-`ffx_api_vk.h`, `ffx_upscale.h`). The FidelityFX library itself (`amd_fidelityfx_vk.dll`, or `libamd_fidelityfx_vk.so`) and
-FSR 4's upscaler library are not part of this repository; they are loaded at run time when the user provides them. The
-Linux `libamd_fidelityfx_vk.so` is an unofficial build of SDK 1.1.4
-modified for Linux (built from AMD's MIT-licensed source at tag v1.1.4 with `tools/patches/fidelityfx-sdk-1.1.4-linux.patch` by
-`tools/scripts/build-ffx-linux.sh`), not provided by AMD; the licence text
-travels with it as `LICENSE-FidelityFX.txt`. The Linux release zip includes that build, the Windows zip AMD's signed prebuilt DLL;
-both carry AMD's licence in `licenses/AMD`.
+structures following SDK 1.1.4's public headers (`ffx_api.h`, `ffx_api_types.h`, `ffx_upscale.h`) and SDK 2.4.0's
+(`ffx_api.h`, `ffx_api_vk.h`, `ffx_upscale.h`, `ffx_framegeneration.h`, `ffx_api_framegeneration_vk.h`).
+The Windows release includes AMD's signed SDK 1.1.4 and 2.4.0 Vulkan DLLs. Linux includes an unofficial SDK 1.1.4
+build from AMD's MIT-licensed source at tag v1.1.4, with the Linux and external-FG patches in `tools/patches/`,
+built by `tools/scripts/build-ffx-linux.sh`. Both releases carry AMD's licenses in `licenses/AMD`.
+No release includes a Linux FSR 4 library: the player supplies it. The libraries are downloaded or built during packaging and loaded at run time.
 
 ```
 Copyright (C) 2024 Advanced Micro Devices, Inc.
@@ -156,6 +153,7 @@ Used as packages (not copied into this repository); each is distributed under it
 | --- | --- | --- |
 | AndanteSoft.CoreMathSharp 1.0.0 (a managed port of CORE-MATH, with parts of musl) | `Meitou.Data`, `Meitou.Simulation` (correctly rounded float math) | MIT. Copyright (c) 2026 Andante, (c) 2023–2025 Alexei Sibidanov, (c) 2005–2020 Rich Felker, et al. |
 | StbImageSharp 2.30.16 | `Meitou.Data` (PNG/TGA/JPG/BMP textures) | Unlicense OR MIT |
+| SharpGLTF.Core 1.0.7 | `Meitou.Game` (static GLB models) | MIT. Copyright (c) 2026 Vicente Penades |
 | Silk.NET.Windowing, .Input 2.23.0 (and their Silk.NET dependencies: Core, Maths, GLFW, Input/Windowing Common and Glfw) | `src/Meitou.Game/Rendering/Display`, `src/Meitou.Game`, `tools/Meitou.ModelViewer` | MIT |
 | Ultz.Native.GLFW 3.4.0 (ships `glfw3.dll`) | `tools/Meitou.ModelViewer`, via Silk.NET | Zlib |
 | Silk.NET.Vulkan, .Vulkan.Extensions.KHR, .Vulkan.Extensions.EXT 2.23.0 | `src/Meitou.Game/Rendering` | MIT |

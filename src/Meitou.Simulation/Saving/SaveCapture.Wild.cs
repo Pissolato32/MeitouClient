@@ -166,9 +166,22 @@ public static partial class SaveCapture
 
             FcsRecord? state = null;
             if (held && _entries.TryGetValue(id.Instance, out var entry) && entry.States.Count > 0)
+            {
                 state = _byId.GetValueOrDefault(entry.States[0]);
+                if (site.OriginalSpot is not null && _population.WildCentreOf(site.Index) is { } at &&
+                    (entry.Position.X != at.X || entry.Position.Z != at.Y))
+                    entry.Position = NestPosition(at);
+            }
 
             state ??= NewState(site, nest);
+            if (site.OriginalSpot is { } origin)
+            {
+                state.Floats[WildSite.OriginalX] = origin.X;
+                state.Floats[WildSite.OriginalZ] = origin.Y;
+                state.Bools["discovered"] = false;
+                state.Bools["explored"] = false;
+                state.Bools["recently discovered"] = false;
+            }
 
             // Loaded once: `started` (Observed: set on most nests near the player's path, meaning not decoded).
             if (_population.WildCentreOf(site.Index) is not null) state.Bools["started"] = true;
@@ -186,6 +199,11 @@ public static partial class SaveCapture
         }
 
         /// <summary>
+        /// Ground position for a new or relocated nest.
+        /// </summary>
+        Vector3 NestPosition(Vector2 centre) => new(centre.X, _world.Walkability.GroundHeight(centre.X, centre.Y), centre.Y);
+
+        /// <summary>
         /// A new entry and GAMESTATE_TOWN for a nest that has loaded, remembered by the population; the town list is made first if needed.
         /// </summary>
         FcsRecord NewState(WildSite site, TownData nest)
@@ -197,7 +215,7 @@ public static partial class SaveCapture
             {
                 Id = QuickNumberId(Next()),
                 Target = nest.Id,
-                Position = new Vector3(centre.X, _world.Walkability.GroundHeight(centre.X, centre.Y), centre.Y),
+                Position = NestPosition(centre),
                 Rotation = new Quaternion(0, 0, 0, 0),
             };
             var state = new FcsRecord
@@ -293,9 +311,9 @@ public static partial class SaveCapture
                 bool regenerates = site.Kind == WildKind.Nest && population.NestRegenerates(squad.TemplateId, site.Index);
                 if (!WritesSquad(world, squad, alive, every, regenerates, out var leader, out bool dead)) continue;
 
-                writer.Write(site, squad.TemplateId, squad.Faction, squad.Money, squad.Ai?.Current?.Id,
+                writer.Write(site, squad.TemplateId, squad.Faction, squad.Purse, squad.Ai?.Current?.Id,
                     [.. every.Select(id => (table.Cold(id.Slot)!, table.Previous[id.Slot].Position, table.Previous[id.Slot].Yaw, id, id == leader))],
-                    SnapshotOf(world, squad.Id), dead: dead, stay: Ai.TownStay.Of(squad), ai: AiSave.Of(squad.Ai) ?? squad.SavedAi, squadId: squad.Id,
+                    SnapshotOf(world, squad.Id), dead: dead, stay: Ai.TownStay.Of(squad), ai: AiSave.OfSquad(squad), squadId: squad.Id,
                     canRegenerate: !squad.SlaveCreated, patrolGroup: squad.PatrolGroup);
             }
 
@@ -307,7 +325,7 @@ public static partial class SaveCapture
 
                 var every = k.Stored.Members.Concat(k.Stored.Dead);
                 bool hasLeader = k.Stored.Members.Any(m => m.Leader);
-                writer.Write(site, k.TemplateId, k.Faction, k.Money, k.Stored.Package,
+                writer.Write(site, k.TemplateId, k.Faction, k.Purse, k.Stored.Package,
                     [.. every.Select((m, i) => (m.Cold, m.Position, m.Yaw, CharacterId.None, m.Leader || !hasLeader && i == 0))],
                         k.Stored.Memory, stay: k.Stay, ai: k.Stored.Ai, squadId: k.Stored.SquadId, canRegenerate: !k.SlaveCreated,
                         patrolGroup: k.PatrolGroup);
@@ -338,10 +356,10 @@ public static partial class SaveCapture
             var alive = every.Where(m => table.Cold(m.Slot)!.DiedTick < 0).ToList();
             if (!WritesSquad(world, squad, alive, every, false, out var leader, out bool dead)) continue;
 
-            writer.Write(null, squad.TemplateId, squad.Faction, squad.Money, squad.Ai?.Current?.Id,
+            writer.Write(null, squad.TemplateId, squad.Faction, squad.Purse, squad.Ai?.Current?.Id,
                 [.. every.Select(id => (table.Cold(id.Slot)!, table.Previous[id.Slot].Position, table.Previous[id.Slot].Yaw, id, id == leader))],
                 SnapshotOf(world, squad.Id), persistent: true, dead: dead, stay: Ai.TownStay.Of(squad),
-                ai: AiSave.Of(squad.Ai) ?? squad.SavedAi, squadId: squad.Id, patrolGroup: squad.PatrolGroup);
+                ai: AiSave.OfSquad(squad), squadId: squad.Id, patrolGroup: squad.PatrolGroup);
         }
     }
 
@@ -389,7 +407,7 @@ public static partial class SaveCapture
         /// <paramref name="squadId"/> is the squad whose slaves make its slave list (<see cref="NoteSlaves"/>, -1: none);
         /// <paramref name="patrolGroup"/> its patrol's group (<see cref="Squad.PatrolGroup"/>, -1: none yet), written as its map area.
         /// </summary>
-        public void Write(WildSite? site, string templateId, int factionIndex, long money, string? package,
+        public void Write(WildSite? site, string templateId, int factionIndex, SquadPurse purse, string? package,
             List<(CharacterCold Cold, Vector3 Position, float Yaw, CharacterId Id, bool Leader)> members, SquadMemoryData? memory = null,
             bool persistent = false, bool dead = false, Ai.TownStay? stay = null, AiSave? ai = null, int squadId = -1,
             bool canRegenerate = true, int patrolGroup = -1)
@@ -397,8 +415,8 @@ public static partial class SaveCapture
             var faction = data.FactionRecord(factionIndex);
             factions.TryGetValue(faction.Id, out var state);
             var at = members.First(m => m.Leader).Position;
-            int platoonMoney = (int)Math.Clamp(money, int.MinValue, int.MaxValue);
-            var platoon = builder.AddPlatoon(FreshName(builder, state, faction.Name), faction.Name, faction.Id, templateId, at, platoonMoney);
+            var platoon = builder.AddPlatoon(FreshName(builder, state, faction.Name), faction.Name, faction.Id, templateId, at);
+            purse.Write(platoon);
             var record = platoon.Record;
             record.Ints["sqt"] = 2;
 
@@ -416,7 +434,7 @@ public static partial class SaveCapture
             WriteMapArea(record, data, at, patrolGroup);
             if (package is not null) record.Strings["currentPackage"] = package;
             WriteAi(record, ai);
-            if (stay is { } held) WriteCurrentTown(record, held.Town, held.Since);
+            if (stay is { } held) WriteCurrentTown(record, held);
             NoteMemory(record, memory);
             NoteSlaves(record, squadId);
 

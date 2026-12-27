@@ -66,6 +66,12 @@ sealed class MipGovernor(WorldTextureCache cache, AssetLocator assets)
     public int MaxRefines { get; set; } = 12;
 
     /// <summary>
+    /// Milliseconds a texture whose sharper image was refused waits before it asks again, so that others, which may still fit, get their turn
+    /// (engine choice).
+    /// </summary>
+    const long RefusedWaitMs = 2000;
+
+    /// <summary>
     /// Coarser replacements loading at once.
     /// </summary>
     public int MaxCoarsens { get; set; } = 2;
@@ -85,34 +91,47 @@ sealed class MipGovernor(WorldTextureCache cache, AssetLocator assets)
     /// <summary>
     /// The texture quality moved (the Tab slider): resident images loaded at another level are loaded again at the new one, a few at a time
     /// (<see cref="MaxRefines"/> replacements at once), the old image drawn until the new one is in. Unloaded ones read the level when they load
-    /// again.
+    /// again. A sharper image is asked for as in <see cref="Refine"/>: a refusal only puts it off. Observed (a 1546 MB budget, the quality raised):
+    /// with a refusal that begins a pressure, a file that never fitted began the next one every few seconds.
     /// </summary>
     internal void Requalify()
     {
         int level = TextureQuality.LevelOf(cache.Category);
         if (level == _requalifiedLevel) return;
-        int replacing = 0;
+        long now = Environment.TickCount64;
+        int replacing = 0, refused = 0;
         foreach (var t in cache.Textures) if (t.Replacing) replacing++;
         bool done = true;
         foreach (var t in cache.Textures)
         {
             if (t.QualityLevel == level || t.State is WorldTexture.Residency.Missing or WorldTexture.Residency.Unloaded)
                 continue;
-            if (t.State != WorldTexture.Residency.Resident || t.Native is null || t.Replacing || t.Pending is not null)
+            if (t.State != WorldTexture.Residency.Resident || t.Native is null || t.Replacing || t.Pending is not null || now < t.RefineAgainAt)
             {
                 done = false;
                 continue;
             }
 
-            if (TextureQuality.LevelsToDrop(Path.GetFileName(t.Path!), assets.Configured.GroupOfFile(t.Path!),
-                    level) == t.QualityDrop || t.CannotDrop)
+            int drop = TextureQuality.LevelsToDrop(Path.GetFileName(t.Path!), assets.Configured.GroupOfFile(t.Path!), level);
+            if (drop == t.QualityDrop || t.CannotDrop)
             {
                 t.QualityLevel = level;   // this file drops as many levels at the new setting (an _HI or _LO name, an exempt group)
                 continue;
             }
-            if (replacing >= MaxRefines || !cache.MayStart(t))
+            bool sharper = drop < t.Dropped;   // than the image in memory: after a pressure that one is often smaller than its setting allows
+            if (replacing + refused >= MaxRefines)
             {
                 done = false;
+                continue;
+            }
+            if (!cache.MayStart(t, sharper))
+            {
+                done = false;
+                if (sharper)
+                {
+                    refused++;
+                    t.RefineAgainAt = now + RefusedWaitMs;
+                }
                 continue;
             }
 
@@ -147,6 +166,7 @@ sealed class MipGovernor(WorldTextureCache cache, AssetLocator assets)
 
             unstreamed += t.Bytes << (2 * Math.Max(t.Dropped - t.QualityDrop, 0));
             RebalanceTexture(t, pass);
+            t.FullQualityRequested = false;
         }
 
         if (pass.InitialTrim && pass.GpuCoarsened < pass.GpuCoarsenLimit) _initialTrimPending = false;
@@ -202,6 +222,11 @@ sealed class MipGovernor(WorldTextureCache cache, AssetLocator assets)
         /// Replacements in flight, counting the ones this pass started.
         /// </summary>
         public int Replacing;
+
+        /// <summary>
+        /// Sharper images the guard refused in this pass: asking reads the file's size, so a pass asks for a few textures, not for all.
+        /// </summary>
+        public int Refused;
     }
 
     /// <summary>
@@ -231,7 +256,8 @@ sealed class MipGovernor(WorldTextureCache cache, AssetLocator assets)
 
         // A lean image whose need is unknown is refined to the quality's levels.
         int cpuTarget = Math.Max(float.IsFinite(t.Need) ? cache.Mips.Drop(t.FileWidth, t.FileHeight, t.Need) : 0, t.QualityDrop);
-        int target = pass.Feedback is { } fb ? FeedbackTarget(t, fb, cpuTarget) : cpuTarget;
+        bool useFeedback = !t.FullQualityRequested || pass.Pressure;
+        int target = useFeedback && pass.Feedback is { } fb ? FeedbackTarget(t, fb, cpuTarget) : cpuTarget;
 
         // Another cache holds the file at the target levels: taken (a coarser one after the same wait as a load), nothing loaded.
         bool ready = pass.InitialTrim || t.TooFineSince != 0 && pass.Now - t.TooFineSince >= pass.WaitMs;
@@ -253,7 +279,13 @@ sealed class MipGovernor(WorldTextureCache cache, AssetLocator assets)
     void Refine(WorldTexture t, int target, Pass pass)
     {
         t.TooFineSince = 0;
-        if (pass.Pressure || pass.Replacing >= MaxRefines || !cache.MayStart(t)) return;
+        if (pass.Pressure || pass.Replacing + pass.Refused >= MaxRefines || pass.Now < t.RefineAgainAt) return;
+        if (!cache.MayStart(t, sharper: true))
+        {
+            pass.Refused++;
+            t.RefineAgainAt = pass.Now + RefusedWaitMs;
+            return;
+        }
 
         Refined++;
         t.Refine = true;

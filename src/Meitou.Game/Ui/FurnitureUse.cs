@@ -130,12 +130,12 @@ sealed class FurnitureUse(PlayerInterface player)
 
     /// <summary>
     /// Once a frame: a bed press held long enough opens its menu (the original's <c>FUN_1407a6bc0</c>: 99 when the last selected character carries
-    /// someone, else the bed's order 258).
+    /// someone, else the bed's order 258). When <paramref name="now"/> is true, opens any pending bed menu immediately.
     /// </summary>
-    internal void UpdateBed()
+    internal void UpdateBed(bool now = false)
     {
         if (_bedPending is not { } pending
-            || System.Diagnostics.Stopwatch.GetElapsedTime(pending.Since).TotalSeconds < ContextMenuWindow.ContextHoldSeconds)
+            || !now && System.Diagnostics.Stopwatch.GetElapsedTime(pending.Since).TotalSeconds < ContextMenuWindow.ContextHoldSeconds)
         {
             return;
         }
@@ -231,12 +231,13 @@ sealed class FurnitureUse(PlayerInterface player)
         if (cage.Owner == player.Viewer.Faction) OwnCageVerbs(verbs, cage, occupied, clicked);
         else OtherCageVerbs(verbs, cage, occupied, selection, clicked);
 
-        // Cages without occupant selection open no side menu for their prisoner: offer the admin pick-up row here too.
+        // Cages without occupant selection have no prisoner menu, so show the multiplayer pick-up options here.
         if (occupied && !cage.OccupantSelection
-            && player.Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.Id == cage.Occupant) is { } prisoner
-            && player.ContextMenuWindow.CanAdminPickUp(prisoner))
+            && player.Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.Id == cage.Occupant) is { } prisoner)
         {
-            verbs.Add(player.ContextMenuWindow.AdminPickUpVerb(prisoner));
+            var menu = player.ContextMenuWindow;
+            if (prisoner.Prison is { Locked: false } && menu.OfferPickUpVerb(prisoner) is { } offer) verbs.Add(offer);
+            if (menu.CanAdminPickUp(prisoner)) verbs.Add(menu.AdminPickUpVerb(prisoner));
         }
 
         return verbs;
@@ -681,12 +682,12 @@ sealed class FurnitureUse(PlayerInterface player)
     }
 
     /// <summary>
-    /// Once a frame: a dummy press held long enough opens its menu.
+    /// Once a frame: a dummy press held long enough opens its menu. When <paramref name="now"/> is true, opens any pending dummy menu immediately.
     /// </summary>
-    internal void UpdateDummy()
+    internal void UpdateDummy(bool now = false)
     {
         if (_dummyPending is not { } pending
-            || System.Diagnostics.Stopwatch.GetElapsedTime(pending.Since).TotalSeconds < ContextMenuWindow.ContextHoldSeconds)
+            || !now && System.Diagnostics.Stopwatch.GetElapsedTime(pending.Since).TotalSeconds < ContextMenuWindow.ContextHoldSeconds)
         {
             return;
         }
@@ -847,12 +848,13 @@ sealed class FurnitureUse(PlayerInterface player)
     }
 
     /// <summary>
-    /// Once a frame: a press on a seat held past the hold time opens its menu (Use).
+    /// Once a frame: a press on a seat held past the hold time opens its menu (Use). When <paramref name="now"/> is true, opens any pending seat
+    /// menu immediately.
     /// </summary>
-    internal void UpdateSeat()
+    internal void UpdateSeat(bool now = false)
     {
         if (_seatPending is not { } pending
-            || System.Diagnostics.Stopwatch.GetElapsedTime(pending.Since).TotalSeconds < ContextMenuWindow.ContextHoldSeconds)
+            || !now && System.Diagnostics.Stopwatch.GetElapsedTime(pending.Since).TotalSeconds < ContextMenuWindow.ContextHoldSeconds)
         {
             return;
         }
@@ -977,12 +979,12 @@ sealed class FurnitureUse(PlayerInterface player)
     }
 
     /// <summary>
-    /// Once a frame: a rock press held long enough opens its menu.
+    /// Once a frame: a rock press held long enough opens its menu. When <paramref name="now"/> is true, opens any pending rock menu immediately.
     /// </summary>
-    internal void UpdateRock()
+    internal void UpdateRock(bool now = false)
     {
         if (_rockPending is not { } pending
-            || System.Diagnostics.Stopwatch.GetElapsedTime(pending.Since).TotalSeconds < ContextMenuWindow.ContextHoldSeconds)
+            || !now && System.Diagnostics.Stopwatch.GetElapsedTime(pending.Since).TotalSeconds < ContextMenuWindow.ContextHoldSeconds)
         {
             return;
         }

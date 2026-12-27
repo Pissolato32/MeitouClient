@@ -42,48 +42,100 @@ public static class Repertoire
     }
 
     /// <summary>
-    /// Whether the character can plan its way out of a bed (<b>Verified</b>, docs/game/ai-tasks.md "Animals in beds"): the only providers of the
-    /// state not-in-bed are the rows 116, 208 and 257 (Task_GetOutOfBed), registered for the human (1) and crippled (0x40) repertoires, not the
-    /// animal one; every row that moves or fights needs not-in-bed (the walks 1, 29, 67) or "ready for action" (the attacks 4 and 227). With
-    /// <see cref="World.AnimalBedFix"/> an animal in trouble can too (<see cref="AnimalInTrouble"/>).
+    /// Whether the character can plan its way out of a bed (<b>Verified</b>, docs/game/ai-tasks.md "Animals in beds"): a character missing a leg
+    /// cannot leave a bed on its own (#3692). Otherwise the human (1) and crippled (0x40) repertoires can leave via rows 116, 208 and 257; with
+    /// <see cref="World.AnimalBedFix"/> an animal can leave when in trouble (<see cref="AnimalInTrouble"/>), and a player's also on an order or once
+    /// its wounds have healed (#3724, <see cref="MayGetUp"/>); until then its jobs leave it in the bed it was laid in (#3844).
     /// </summary>
     public static bool CanLeaveBed(World world, CharacterCold cold)
     {
+        if (cold.Medical is { MissingLeg: true }) return false;
+
         int repertoire = Of(world, cold);
         if ((repertoire & (Human | Crippled)) != 0) return true;
 
-        return repertoire == Animal && AnimalInTrouble(world, cold);
+        return repertoire == Animal && world.AnimalBedFix && (MayGetUp(world, cold) || AnimalInTrouble(world, cold));
     }
 
     /// <summary>
-    /// A character lying in a bed (awake or not) that cannot plan its way out of it: an animal. It starts no task but the rows that need no leaving
-    /// the bed (<see cref="TaskType.Idle"/> and <see cref="TaskType.Aoeu"/> Waking up), fights nobody and goes nowhere until someone lifts it out.
+    /// With <see cref="World.AnimalBedFix"/>: whether a player's animal gets out of a bed for what it is told to do: it has an order in its
+    /// queue (one just starting too, which <see cref="PlayerOrders.Holds"/> does not count until its task runs), or nothing keeps it there: it is
+    /// no longer <see cref="Wounded"/> and no bed rest filter keeps it (<see cref="Locks.IBedRestFilter"/>, a mod's own reason such as tiredness).
+    /// A pure read.
+    /// </summary>
+    static bool MayGetUp(World world, CharacterCold cold)
+    {
+        if (!DecisionSystem.Decides(cold)) return false;
+        if (cold.OrderQueue.Front is not null) return true;
+
+        return !world.BedRestFilters.Keeps(world, cold, Wounded(world, cold));
+    }
+
+    /// <summary>
+    /// Whether a part the body can heal in its bed is at <see cref="RowStates.RestedPast"/> of its maximum or less. <b>Engine choice</b>: the share
+    /// of the part's own maximum, since <see cref="Bodies.MedicalState.RestedLevel(Meitou.Data.Gameplay.Bodies.RaceData, float)"/> stores the raw
+    /// health, by which a large animal's part of 300 reads as rested at 100. A crushed limb never heals, a part without a maximum has nothing to
+    /// heal, and a robotic part is repaired by a working repair bed alone: counted (as <see cref="Bodies.MedicalState.WorstPart"/> does), they would
+    /// keep the animal in the bed for good.
+    /// </summary>
+    static bool Wounded(World world, CharacterCold cold)
+    {
+        if (cold is not { Medical: { } medical, Race: { } race }) return false;
+
+        bool repairs = InWorkingRepairBed(world, cold);
+        foreach (var p in medical.Parts)
+        {
+            bool heals = (repairs || !p.IsRobotic(race)) && p.Limb != Bodies.LimbState.Crushed && p.MaxHp > 0;
+            if (heals && p.Flesh - p.Stun <= p.MaxHp * RowStates.RestedPast) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether the character lies in a repair bed that repairs: one without power or in ruins does nothing for its sleeper.
+    /// </summary>
+    static bool InWorkingRepairBed(World world, CharacterCold cold) =>
+        cold is { InSomething: Locks.HeldState.Bed, InWhat: { } id } && world.Fixtures.Find(id) is { } bed
+        && world.SystemOf<Bodies.BodySystem>()?.BedEffect(world, bed) is (Bodies.BedKind.RepairBed, > 0);
+
+    /// <summary>
+    /// A character lying in a bed (awake or not) that cannot plan its way out of it: an animal (without <see cref="World.AnimalBedFix"/>, or out of
+    /// danger and an NPC's or a wounded one with no order) or a character with a missing leg (#3692). It starts no task but the rows that
+    /// need no leaving the bed (<see cref="TaskType.Idle"/> and <see cref="TaskType.Aoeu"/> Waking up), fights nobody and goes nowhere until someone
+    /// lifts it out.
     /// </summary>
     public static bool StuckInBed(World world, CharacterCold cold) => cold.InSomething == Locks.HeldState.Bed && !CanLeaveBed(world, cold);
 
     /// <summary>
-    /// The repertoire whose rows the planner offers as the providers of <paramref name="state"/>: <paramref name="repertoire"/>, but for an animal
-    /// lying in a bed that can leave it (<see cref="World.AnimalBedFix"/>) the not-in-bed state's providers of the human repertoire too, which are
-    /// only the get-out-of-bed rows 116, 208 and 257.
+    /// The repertoire whose rows the planner offers as the providers of <paramref name="state"/>: <paramref name="repertoire"/>, except for the
+    /// not-in-bed state while lying in a bed: stripped to 0 when <see cref="CanLeaveBed"/> is false (such as a legless character), and widened with
+    /// <see cref="Human"/> for an animal allowed to leave (<see cref="World.AnimalBedFix"/>), which adds only the get-out-of-bed rows 116, 208 and
+    /// 257.
     /// </summary>
     public static int ProvidersOf(World world, CharacterCold cold, int repertoire, TaskCondition state)
     {
-        bool bedExit = state == new TaskCondition(StateType.IsInBed, false) && repertoire == Animal;
-        if (!bedExit || cold.InSomething != Locks.HeldState.Bed || !CanLeaveBed(world, cold)) return repertoire;
+        if (state == new TaskCondition(StateType.IsInBed, false) && cold.InSomething == Locks.HeldState.Bed)
+        {
+            if (!CanLeaveBed(world, cold)) return 0;
+            if (repertoire == Animal) return repertoire | Human;
+        }
 
-        return repertoire | Human;
+        return repertoire;
     }
 
     /// <summary>
     /// With <see cref="World.AnimalBedFix"/> (Fixes settings, Meitou): the animal's danger score is above 0 (<see cref="AiSystem.SleepDanger"/>, the
-    /// score that gets a person out of bed through goal 208: attacked, an enemy sensed, an alarm of its town near, a stranger in its home).
+    /// score that gets a person out of bed through goal 208: attacked, an enemy sensed, an alarm of its town near, a stranger in its home). A
+    /// player's animal only once a fight is on it (<b>engine choice</b>): an enemy it merely senses would send a wounded one off to its jobs.
     /// </summary>
     static bool AnimalInTrouble(World world, CharacterCold cold)
     {
-        if (!world.AnimalBedFix || cold.Ai?.Squad.Ai is not { } board || world.SystemOf<AiSystem>() is not { } ai) return false;
-        if (!world.Characters.TryResolveNext(cold.Id, out int slot)) return false;
+        if (!world.AnimalBedFix || !world.Characters.TryResolveNext(cold.Id, out int slot)) return false;
+        if (DecisionSystem.Decides(cold)) return world.SystemOf<Aggro.AggroSystem>()?.SensesOf(slot) is { Threats.Count: > 0 };
 
-        return ai.SleepDanger(world, board, slot, cold) > 0;
+        return cold.Ai is { } mind && AiSystem.BoardOf(mind, mind.Squad) is { } board && world.SystemOf<AiSystem>() is { } ai
+            && ai.SleepDanger(world, board, slot, cold) > 0;
     }
 }
 
@@ -326,6 +378,11 @@ public sealed class TaskHandlers
     List<Action>? _undo;
 
     /// <summary>
+    /// The engine's and other mods' handlers the registering mod's take the place of (<see cref="TellTakenOver"/>).
+    /// </summary>
+    List<string>? _takenOver;
+
+    /// <summary>
     /// Whether a system's <see cref="ITaskOwner.RegisterTasks"/> runs now: registering is allowed only then.
     /// </summary>
     bool _open;
@@ -342,6 +399,7 @@ public sealed class TaskHandlers
         {
             var before = _handlers[(byte)task];
             _undo.Add(() => _handlers[(byte)task] = before);
+            TellTakenOver($"task {task}", before);
         }
 
         _handlers[(byte)task] = handler;
@@ -403,6 +461,7 @@ public sealed class TaskHandlers
         try
         {
             owner.RegisterTasks(this);
+            if (_takenOver is { } taken) Console.Error.WriteLine($"mod       {mod}: its task handlers take over {string.Join(", ", taken)}");
         }
         catch (Exception e)
         {
@@ -412,7 +471,7 @@ public sealed class TaskHandlers
         }
         finally
         {
-            (_mod, _claimed, _undo, _guard, _open) = (null, null, null, null, false);
+            (_mod, _claimed, _undo, _guard, _open, _takenOver) = (null, null, null, null, false, null);
         }
     }
 
@@ -428,6 +487,18 @@ public sealed class TaskHandlers
     /// <paramref name="handler"/> as registered: guarded while a mod's system registers (<see cref="RegisterMod"/>), else as it is.
     /// </summary>
     ITaskHandler Guarded(ITaskHandler handler) => _guard is { } guard ? new ModTaskHandler(handler, guard.Faults, guard.System) : handler;
+
+    /// <summary>
+    /// Notes that the registering mod's handler takes the place of <paramref name="before"/> for <paramref name="what"/>, the engine's or another
+    /// mod's (null: nobody's); logged once the mod's registration went through.
+    /// </summary>
+    void TellTakenOver(string what, ITaskHandler? before)
+    {
+        if (before is null) return;
+
+        string whose = before is ModTaskHandler { Owner: { } owner } ? owner == _mod ? "" : $"mod '{owner}'" : "the game";
+        if (whose.Length > 0) (_takenOver ??= []).Add($"{what} from {whose}");
+    }
 
     /// <summary>
     /// The registering mod takes <paramref name="row"/> in <paramref name="table"/>: a row from 1000 up another mod claimed or registered is refused
@@ -450,6 +521,7 @@ public sealed class TaskHandlers
         }
 
         bool had = table.TryGetValue(row, out var before);
+        if ((int)row < SimulationExtensions.FirstModCode) TellTakenOver($"task row {row}", before);
         _undo!.Add(() =>
         {
             if (had) table[row] = before!;
@@ -761,7 +833,8 @@ public static class TaskStart
         if (current != CharacterTask.Attack) world.Tasks.Of(cold, current)?.End(world, slot, current, reason);
         if (reason != TaskEnd.Replaced)
         {
-            cold.SpeedGroup = -1;
+            // The end of a move does not leave the speed group, only another row's start does (FUN_1405c6ec0): the next queued move keeps the pace.
+            if (reason != TaskEnd.Done || cold.OrderQueue.Front is not { IsMove: true }) cold.SpeedGroup = -1;
             MovementSystem.Stop(table, slot);
         }
         if (reason == TaskEnd.Done)

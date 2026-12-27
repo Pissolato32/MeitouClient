@@ -32,6 +32,8 @@ sealed class PlayerInterfaceServices(GameHost host)
         ConnectMultiplayer(ui);
         ConnectInfoPanel(ui);
         ConnectVoice(ui);
+        ConnectChatChannels(ui);
+        ui.ChristmasNotice = new ChristmasNotice(host.Config);
         ui.InventoryWindows.SplitStacks = host.Config.SplitStacks;
 
         // The region (BIOME_GROUP) under a point, for the biome banner.
@@ -129,6 +131,7 @@ sealed class PlayerInterfaceServices(GameHost host)
         ui.MultiplayerDialog.Joins = host.Servers;
         ui.MultiplayerDialog.Browser.LocalMods = LocalModsHash;
         ui.HostMenu.Connection = host.Replica;
+        ui.ServerSettings = host.Servers.WorldSettings;
         ui.Frontend.StartNotice = host.GameOptions.TitleNotice;
     }
 
@@ -151,12 +154,14 @@ sealed class PlayerInterfaceServices(GameHost host)
     }
 
     /// <summary>
-    /// Connects proximity voice chat enablement to the user config so the chat-bar mute checkbox persists immediately.
+    /// Connects proximity voice chat enablement and persisted per-server voice mutes to <c>meitou.user.json</c>.
     /// </summary>
     void ConnectVoice(PlayerInterface ui)
     {
         ui.Voice.SetInitialEnabled(host.Config.VoiceChatEnabled);
         ui.Voice.EnabledChanged = KeepVoiceChatEnabled;
+        ui.Voice.RememberedVoiceMutes = remote => GetServerList(host.Config.Multiplayer?.VoiceMutes, remote);
+        ui.Voice.SetRememberedVoiceMute = (remote, name, muted) => SetServerList(host.Config.Multiplayer?.VoiceMutes, remote, name, muted);
     }
 
     /// <summary>
@@ -165,6 +170,81 @@ sealed class PlayerInterfaceServices(GameHost host)
     void KeepVoiceChatEnabled(bool enabled)
     {
         host.Config.VoiceChatEnabled = enabled;
+        host.Config.Save();
+    }
+
+    /// <summary>
+    /// Connects remembered per-server chat channel opt-outs, collapsed state, and Faithful panel size to <c>meitou.user.json</c>.
+    /// </summary>
+    void ConnectChatChannels(PlayerInterface ui)
+    {
+        ui.Chat.RememberedOptOuts = remote => GetServerList(host.Config.Multiplayer?.ChannelOptOuts, remote);
+        ui.Chat.SetRememberedOptOut = (remote, channel, optedOut) => SetServerList(host.Config.Multiplayer?.ChannelOptOuts, remote, channel, optedOut);
+        ui.Chat.Log.RememberedIgnores = remote => GetServerList(host.Config.Multiplayer?.IgnoredPlayers, remote);
+        ui.Chat.Log.SetRememberedIgnore = (remote, name, ignored) => SetServerList(host.Config.Multiplayer?.IgnoredPlayers, remote, name, ignored);
+        ui.Chat.Collapsed = host.Config.ChatCollapsed;
+        ui.Chat.SetCollapsed = KeepChatCollapsed;
+        ui.ChatPanel.SavedSize = () => (host.Config.FaithfulChatWidth, host.Config.FaithfulChatHeight);
+        ui.ChatPanel.SaveSize = KeepFaithfulChatSize;
+    }
+
+    /// <summary>
+    /// Writes the multiplayer chat panel's collapsed state to the config at once.
+    /// </summary>
+    void KeepChatCollapsed(bool collapsed)
+    {
+        host.Config.ChatCollapsed = collapsed;
+        host.Config.Save();
+    }
+
+    /// <summary>
+    /// Writes the Faithful UI chat panel's saved width and height fractions to the config at once.
+    /// </summary>
+    void KeepFaithfulChatSize(float widthFrac, float heightFrac)
+    {
+        host.Config.FaithfulChatWidth = widthFrac;
+        host.Config.FaithfulChatHeight = heightFrac;
+        host.Config.Save();
+    }
+
+    /// <summary>
+    /// Reads a per-server string list from <paramref name="map"/> (case-insensitive server address key).
+    /// </summary>
+    static IReadOnlyList<string> GetServerList(Dictionary<string, List<string>>? map, string remote)
+    {
+        if (map is null) return [];
+
+        string key = remote.Trim().ToLowerInvariant();
+        foreach (var (k, list) in map)
+        {
+            if (string.Equals(k, key, StringComparison.OrdinalIgnoreCase) && list is not null) return list;
+        }
+
+        return [];
+    }
+
+    /// <summary>
+    /// Adds or removes <paramref name="value"/> (case-insensitive) in a per-server string list and persists <see cref="GameHost.Config"/>.
+    /// </summary>
+    void SetServerList(Dictionary<string, List<string>>? map, string remote, string value, bool include)
+    {
+        if (map is null) return;
+
+        string key = remote.Trim().ToLowerInvariant();
+        string? existingKey = map.Keys.FirstOrDefault(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase));
+        List<string>? list = existingKey is not null ? map[existingKey] : null;
+        if (list is null)
+        {
+            if (!include) return;
+
+            list = [];
+            map[existingKey ?? key] = list;
+        }
+
+        list.RemoveAll(n => n.Equals(value, StringComparison.OrdinalIgnoreCase));
+        if (include) list.Add(value);
+        else if (list.Count == 0) map.Remove(existingKey ?? key);
+
         host.Config.Save();
     }
 
@@ -458,8 +538,11 @@ sealed class PlayerInterfaceServices(GameHost host)
     {
         ui.WorldMap.MapTowns = () => host.PopData?.Sites ?? [];
         ui.WorldMap.MapRoads = () => host.PopData?.Roads ?? host.Nav?.Walkability.Roads;
+        ui.WorldMap.MapWeather = () => host.ActiveWeather?.World;
         ui.WorldMap.MapFactionOf = MapFactionOf;
         ui.WorldMap.MapFactionId = MapFactionIdOf;
+        ui.WorldMap.ApplyFilters(host.Config.MapFilters);
+        ui.WorldMap.FiltersChanged = KeepMapFilters;
         ui.WorldMap.MapItemTowns = record =>
         {
             if (host.PopData is not { } d || d.Db.Find(record) is not { Type: FcsRecordType.MapItem } map)
@@ -472,6 +555,15 @@ sealed class PlayerInterfaceServices(GameHost host)
             return [.. revealed.Select(i => ShownText.Record(d.Sites[i].Town.Id, d.Sites[i].Town.Name))];
         };
         ui.WorldMap.IsResearch = record => host.PopData?.Db.Find(record) is { Type: FcsRecordType.Research };
+    }
+
+    /// <summary>
+    /// Writes the world map's filter checkboxes to the config at once, so a closed window or crash keeps them.
+    /// </summary>
+    void KeepMapFilters(MapFilterSettings filters)
+    {
+        host.Config.MapFilters = filters.Copy();
+        host.Config.Save();
     }
 
     /// <summary>

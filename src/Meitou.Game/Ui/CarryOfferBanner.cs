@@ -49,6 +49,11 @@ sealed class CarryOfferBanner(PlayerInterface player)
     readonly Dictionary<string, Action> _bannerActions = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// Reused per-frame scratch set of active carried pairs so <see cref="AddCarriedBanners"/> avoids allocating a <see cref="HashSet{T}"/> every frame.
+    /// </summary>
+    readonly HashSet<(CharacterId Carried, CharacterId Carrier)> _activeCarried = [];
+
+    /// <summary>
     /// The Faithful banner's layout, expanded once.
     /// </summary>
     MyGuiLayout? _bannerLayout;
@@ -222,7 +227,7 @@ sealed class CarryOfferBanner(PlayerInterface player)
         {
             if (index >= MaxShown) break;
 
-            if (_announced.Add((offer.Carrier, offer.Target, offer.Expires, offer.Sparring))) player.InterfaceSounds.Sound("Thing_Complete");
+            if (_announced.Add((offer.Carrier, offer.Target, offer.Expires, offer.Sparring))) player.InterfaceSounds.Chime();
 
             var (title, detail) = Describe(snapshot, offer);
             var (action, canDecline) = Actions(snapshot, offer);
@@ -241,15 +246,19 @@ sealed class CarryOfferBanner(PlayerInterface player)
     /// </summary>
     void AddCarriedBanners(List<UiControl> controls, WorldSnapshot snapshot, ref float nextY)
     {
-        var active = new HashSet<(CharacterId Carried, CharacterId Carrier)>();
+        _activeCarried.Clear();
+        int own = snapshot.Viewer.Faction;
         int index = 0;
-        foreach (var (carried, carrier, carrierFaction) in CarriedTargets(snapshot))
+        foreach (var carried in snapshot.Characters)
         {
+            if (carried.Faction != own || carried.CarriedBy.IsNone) continue;
+            if (!DiplomacySection.CanGetDropped(snapshot, carried, out var carrier, out int carrierFaction)) continue;
+
             var key = (carried.Id, carried.CarriedBy);
-            active.Add(key);
+            _activeCarried.Add(key);
             if (index >= MaxShown) continue;
 
-            if (_announcedCarried.Add(key)) player.InterfaceSounds.Sound("Thing_Complete");
+            if (_announcedCarried.Add(key)) player.InterfaceSounds.Chime();
 
             var (title, detail) = DescribeCarried(carried, carrier, carrierFaction);
             var id = carried.Id;
@@ -260,7 +269,7 @@ sealed class CarryOfferBanner(PlayerInterface player)
             index++;
         }
 
-        if (_announcedCarried.Count > 0) _announcedCarried.RemoveWhere(k => !active.Contains(k));
+        if (_announcedCarried.Count > 0) _announcedCarried.RemoveWhere(k => !_activeCarried.Contains(k));
     }
 
     /// <summary>

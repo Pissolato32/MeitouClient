@@ -101,6 +101,11 @@ internal sealed class HudComposer : IDisposable
     readonly MeitouExchangeWindow _exchangeWindow = new();
 
     /// <summary>
+    /// Native Meitou standalone floating window for claiming refunded ingredients from admin-dismantled buildings.
+    /// </summary>
+    readonly MeitouDismantleStashWindow _dismantleStashWindow = new();
+
+    /// <summary>
     /// Native Meitou floating Faction Relations debug editor (<c>debug-relations</c>) with virtualized scrolling.
     /// </summary>
     readonly DevTools.MeitouRelationsWindow _relationsWindow = new();
@@ -124,6 +129,11 @@ internal sealed class HudComposer : IDisposable
     /// Native Meitou Multiplayer window (rendered while the title's Multiplayer window is open in <see cref="UiMode.Meitou"/>).
     /// </summary>
     readonly Multiplayer.MeitouMultiplayerWindow _multiplayerWindow = new();
+
+    /// <summary>
+    /// Native Meitou server join queue modal (rendered while waiting for a full or busy server).
+    /// </summary>
+    readonly Multiplayer.MeitouJoinQueueWindow _joinQueueWindow = new();
 
     /// <summary>
     /// The host's menu in play, drawn natively.
@@ -226,6 +236,7 @@ internal sealed class HudComposer : IDisposable
     readonly List<MeitouDockOption> _bannersOptions = new(4);
     readonly List<MeitouDockOption> _pausedBannerOptions = new(4);
     readonly List<MeitouDockOption> _chatOptions = new(2);
+    readonly List<MeitouDockOption> _feedbackOptions = new(2);
 
     /// <summary>
     /// Duration (seconds) of the slide transition between the regular HUD and the native Build Mode HUD, and vertical slide distance (logical px).
@@ -309,6 +320,11 @@ internal sealed class HudComposer : IDisposable
     /// The item whose full tooltip shows in place of <see cref="HoveredTooltip"/> (<see cref="KitInput.FrameItem"/>); null when none.
     /// </summary>
     public Meitou.Simulation.InventoryItemView? HoveredItem => EditOverlay.Active ? null : _input.FrameItem;
+
+    /// <summary>
+    /// The screen bounds of the visible native chat plate or collapsed pill last frame, for item drag-and-drop linking.
+    /// </summary>
+    internal UiRect ChatDropBounds => _chat.LastDropBounds;
 
     /// <summary>
     /// The kind of surface painted last under the pointer in the last frame (<see cref="KitInput.TopSurface"/>).
@@ -398,6 +414,10 @@ internal sealed class HudComposer : IDisposable
         bool prevVignette = cfg?.HudVignette ?? true;
         RunSpeedLabelMode prevRunSpeedLabels = cfg?.RunSpeedLabels ?? RunSpeedLabelMode.IconAndText;
 
+        bool hadFeedbackDock = Layout.Docks.ContainsKey(HudLayoutConfig.FeedbackButtonId);
+        if (!hadFeedbackDock && cfg is not null)
+            Layout.GetOrCreate(HudLayoutConfig.FeedbackButtonId).Visible = cfg.FeedbackButton;
+
         RebuildBuiltInDockOptions();
 
         EditOverlay.Open(Layout,
@@ -406,6 +426,11 @@ internal sealed class HudComposer : IDisposable
                 if (cfg is not null)
                 {
                     cfg.HudLayout ??= _defaultLayout.Clone();
+                    if (cfg.HudLayout.Docks.TryGetValue(HudLayoutConfig.FeedbackButtonId, out var fbDock))
+                    {
+                        cfg.FeedbackButton = fbDock.Visible;
+                        if (_lastPlayer is not null) _lastPlayer.FeedbackButtonInPlay = fbDock.Visible;
+                    }
                     cfg.Save();
                 }
 
@@ -603,22 +628,27 @@ internal sealed class HudComposer : IDisposable
         Action<Meitou.Simulation.SquadView, UiRect>? modTabBadge = ModHost.HasSquadTabBadges ? (sq, r) => ModHost.DrawSquadTabBadges(_modCanvas, ctx, sq, r) : null;
         Action<UiRect>? modPills = ModHost.HasUtilityPills ? r => ModHost.DrawUtilityPills(_modCanvas, ctx, r) : null;
 
-        _inspector.Draw(_canvas, player, layout.GetOrCreate(HudLayoutConfig.LeftInspectorId), width, height, baseScale,
+        var inspector = layout.GetOrCreate(HudLayoutConfig.LeftInspectorId);
+        var command = layout.GetOrCreate(HudLayoutConfig.RightCommandId);
+        _inspector.Draw(_canvas, player, inspector, width, height, baseScale,
             cleanBars, katana, statHairlines, modInspector, cacheAllowed, themeHash, colourBars, effectiveStats);
 
         Span<UiRect> squadNeighbours =
         [
-            PlacedBox(layout.GetOrCreate(HudLayoutConfig.LeftInspectorId), width, height, baseScale, InspectorDock.LogicalWidth,
-                InspectorDock.LogicalHeight),
-            PlacedBox(layout.GetOrCreate(HudLayoutConfig.RightCommandId), width, height, baseScale, CommandDock.LogicalWidth,
+            PlacedBox(inspector, width, height, baseScale, InspectorDock.LogicalWidth,
+                InspectorDock.ResolvedHeight(inspector, height, baseScale)),
+            PlacedBox(command, width, height, baseScale, CommandDock.LogicalWidth,
                 CommandDock.LogicalHeight),
         ];
         _squad.Draw(_canvas, player, layout.GetOrCreate(HudLayoutConfig.SquadId), width, height, baseScale,
             solidSquad, squadTabs, squadAlign, squadVAlign, squadPortraitEdge, _portraitAtlas, _portraitAtlasW, _portraitAtlasH,
             modPortrait, modTabBadge, cacheAllowed, themeHash, squadNeighbours, squadStatusIcons, squadTwoRowNormal);
 
-        _command.Draw(_canvas, player, layout.GetOrCreate(HudLayoutConfig.RightCommandId), width, height, baseScale,
-            runSpeedLabels, modPills, cacheAllowed: cacheAllowed, themeHash: themeHash);
+        _command.Draw(_canvas, player, command, width, height, baseScale,
+            runSpeedLabels, modPills, new DockButtons(ModHost, ctx), cacheAllowed, themeHash);
+
+        if (inspector.Visible) ChristmasLights.DrawDock(player, _canvas, _inspector.LastBounds, baseScale * inspector.Scale);
+        if (command.Visible) ChristmasLights.DrawDock(player, _canvas, _command.LastBounds, baseScale * command.Scale);
 
         var outpostPlacement = layout.GetOrCreate(HudLayoutConfig.OutpostId);
         bool outpostWasCollapsed = outpostPlacement.Collapsed;
@@ -672,6 +702,7 @@ internal sealed class HudComposer : IDisposable
             ModHost, ctx);
         bool drewProspect = _prospectWindow.Draw(_canvas, player, width, height, baseScale);
         bool drewExchange = _exchangeWindow.Draw(_canvas, player, width, height, baseScale);
+        drewExchange |= _dismantleStashWindow.Draw(_canvas, player, width, height, baseScale);
         drewExchange |= _shopSignPicker.Draw(_canvas, player, width, height);
         bool drewRelations = _relationsWindow.Draw(_canvas, player, width, height, baseScale);
         bool drewMyGuiScreens = _myGuiScreens.DrawScreens(_canvas, player, modalPass: false, baseScale);
@@ -696,8 +727,10 @@ internal sealed class HudComposer : IDisposable
             }
             else
             {
-                _editableDocks.Add(new(HudLayoutConfig.LeftInspectorId, Loc.Tr("Inspector"), _inspector.LastBounds,
-                    layout.GetOrCreate(HudLayoutConfig.LeftInspectorId), _inspectorOptions));
+                var inspectorPlacement = layout.GetOrCreate(HudLayoutConfig.LeftInspectorId);
+                var inspectorBounds = InspectorEditBounds(inspectorPlacement, width, height, baseScale);
+                _editableDocks.Add(new(HudLayoutConfig.LeftInspectorId, Loc.Tr("Inspector"), inspectorBounds, inspectorPlacement, _inspectorOptions,
+                    Resizable: true, MinHeight: InspectorDock.LogicalHeight, MaxHeight: InspectorDock.MaxLogicalHeight, ResizeWidth: false));
                 _editableDocks.Add(new(HudLayoutConfig.SquadId, Loc.Tr("Squad"), _squad.LastBounds,
                     layout.GetOrCreate(HudLayoutConfig.SquadId), _squadOptions,
                     Resizable: true, MinWidth: SquadDock.MinLogicalWidth, MaxWidth: SquadDock.MaxLogicalWidth,
@@ -720,6 +753,13 @@ internal sealed class HudComposer : IDisposable
                         HasOpacity: true));
                 }
 
+                _myGuiScreens.DrawFeedbackButton(_canvas, player, controls, baseScale);
+                if (player.FeedbackPanel.ButtonBounds.Width > 0f)
+                {
+                    _editableDocks.Add(new(HudLayoutConfig.FeedbackButtonId, Loc.Tr("Feedback"), player.FeedbackPanel.ButtonBounds,
+                        layout.GetOrCreate(HudLayoutConfig.FeedbackButtonId), _feedbackOptions));
+                }
+
                 for (int i = 0; i < ModHost.Docks.Count; i++)
                 {
                     var md = ModHost.Docks[i];
@@ -737,10 +777,11 @@ internal sealed class HudComposer : IDisposable
         }
 
         bool drewDropdown = _canvas.Dropdowns.FlushPopup(_canvas, width, height);
+        bool drewChatPopup = !EditOverlay.Active && _chat.DrawPopupOverlay(_canvas, player, width, height, baseScale);
         bool drewPings = player.TacticalPings.DrawMeitouMenu(_canvas, baseScale);
 
         if (flush && (drewSleigh || drewInventory || drewStats || drewOverview || drewProspect || drewExchange || drewRelations || drewMyGuiScreens
-            || drewMyGuiOverlays || drewPanels || drewEdit || drewDropdown || drewPings))
+            || drewMyGuiOverlays || drewPanels || drewEdit || drewDropdown || drewChatPopup || drewPings))
             _renderer.Flush(target);
     }
 
@@ -752,11 +793,12 @@ internal sealed class HudComposer : IDisposable
     {
         _lastPlayer = player;
         bool messageOpen = player.FaithfulScreens.IsOpen("message");
+        bool queueOpen = player.MultiplayerDialog.Joins?.QueueState is not null;
         bool hasDialog = player.UiVisible
             && (player.FaithfulScreens.IsOpen("menu") || player.FaithfulScreens.IsOpen("new-game")
                 || player.FaithfulScreens.IsOpen("load") || player.FaithfulScreens.IsOpen("import")
                 || player.FaithfulScreens.IsOpen("save") || player.FaithfulScreens.IsOpen("dialogue")
-                || player.FaithfulScreens.IsOpen("file") || player.MultiplayerDialog.IsOpen || player.HostMenu.IsOpen
+                || player.FaithfulScreens.IsOpen("file") || player.MultiplayerDialog.IsOpen || queueOpen || player.HostMenu.IsOpen
                 || player.Players.IsOpen || player.Motd.IsOpen || player.Warning.IsOpen || player.RulesPrompt.IsOpen || messageOpen);
         _frontendDialogActive = hasDialog;
 
@@ -765,7 +807,7 @@ internal sealed class HudComposer : IDisposable
         _renderer.FontScale = ComputeFontScale(player.FontSize);
         float baseScale = ComputeBaseScale(width, height, player.InterfaceScale);
         bool prevBlocked = _input.BlockedByWindow;
-        _input.BlockedByWindow = messageOpen;
+        _input.BlockedByWindow = messageOpen || queueOpen;
 
         // A dialog takes the whole screen: nothing painted before it shows a tooltip, only the dialog's own and what is painted over it.
         if (hasDialog) _input.Cover(new UiRect(0, 0, width, height), PointerSurface.Window);
@@ -780,6 +822,7 @@ internal sealed class HudComposer : IDisposable
         bool drewNewGame = !feedback.HiddenInShot("new-game") && _newGameDialog.Draw(_canvas, player, width, height);
         bool drewLoad = !feedback.HiddenInShot("load") && _loadDialog.Draw(_canvas, player, width, height);
         bool drewMultiplayer = _multiplayerWindow.Draw(_canvas, player, width, height);
+        bool drewJoinQueue = _joinQueueWindow.Draw(_canvas, player, width, height);
         bool drewHostMenu = _hostMenuWindow.Draw(_canvas, player, width, height);
         bool drewPlayers = _playersWindow.Draw(_canvas, player, width, height);
         bool drewMotd = !feedback.HiddenInShot(Multiplayer.MultiplayerLayouts.MotdScreen) && _motdWindow.Draw(_canvas, player, width, height);
@@ -787,12 +830,12 @@ internal sealed class HudComposer : IDisposable
         bool drewWarning = _warningWindow.Draw(_canvas, player, width, height);
         bool drewContext = _contextMenu.Draw(_canvas, player, controls, baseScale);
         bool drewMessage = !feedback.HiddenInShot("message") && _messageBox.Draw(_canvas, player, width, height, baseScale);
-        bool drewFeedback = _myGuiScreens.DrawFeedbackButton(_canvas, player, controls, baseScale);
+        bool drewFeedback = !EditOverlay.Active && _myGuiScreens.DrawFeedbackButton(_canvas, player, controls, baseScale);
 
         _input.BlockedByWindow = prevBlocked;
 
         bool drewAny = drewEditor || drewImportChar || drewMyGuiModal || drewDialogue || drewPause || drewNewGame || drewLoad || drewMultiplayer
-            || drewHostMenu || drewPlayers || drewMotd || drewRules || drewWarning || drewContext || drewMessage || drewFeedback;
+            || drewJoinQueue || drewHostMenu || drewPlayers || drewMotd || drewRules || drewWarning || drewContext || drewMessage || drewFeedback;
         if (flush && drewAny)
             _renderer.Flush(target);
     }
@@ -982,6 +1025,12 @@ internal sealed class HudComposer : IDisposable
     /// </summary>
     public bool MouseDown(MouseButton button, Vector2 p, bool shift, bool ctrl)
     {
+        if (button == MouseButton.Left && _lastPlayer is { } lp && lp.Chat.ChannelsPopupOpen && !_chat.ContainsPopup(p))
+        {
+            lp.Chat.ChannelsPopupOpen = false;
+            _chat.ClosePopupIfOutside(p);
+        }
+
         if (button == MouseButton.Left && !EditOverlay.Active && !_frontendDialogActive && !_input.Contains(p)
             && _buildWindow.TryStartGizmoDrag(p))
             return true;
@@ -1045,6 +1094,7 @@ internal sealed class HudComposer : IDisposable
                 && _newGameDialog.HandleKey(player, _input, key))
                 return true;
 
+            if (player.MultiplayerDialog.Joins?.QueueState is not null && _joinQueueWindow.HandleKey(player, key)) return true;
             if (player.MultiplayerDialog.IsOpen && _multiplayerWindow.HandleKey(player, _input, key)) return true;
             if (player.HostMenu.IsOpen && _hostMenuWindow.HandleKey(player, _input, key)) return true;
             if (player.Players.IsOpen && _playersWindow.HandleKey(player, _input, key)) return true;
@@ -1089,6 +1139,15 @@ internal sealed class HudComposer : IDisposable
         placement.Visible ? placement.ResolveRect(width, height, logicalW, logicalH, baseScale) : default;
 
     /// <summary>
+    /// The inspector's box in HUD Edit Mode: where it is drawn, else, with nothing selected to show, where it would be at its placement and resolved
+    /// height, so it can still be moved and resized to its real size.
+    /// </summary>
+    UiRect InspectorEditBounds(HudDockPlacement placement, int width, int height, float baseScale) =>
+        _inspector.LastBounds.Width > 0
+            ? _inspector.LastBounds
+            : PlacedBox(placement, width, height, baseScale, InspectorDock.LogicalWidth, InspectorDock.ResolvedHeight(placement, height, baseScale));
+
+    /// <summary>
     /// Cubic ease-out curve for smooth HUD slide transitions.
     /// </summary>
     static float EaseOutCubic(float t)
@@ -1109,7 +1168,7 @@ internal sealed class HudComposer : IDisposable
     /// Computes the responsive base HUD scale from framebuffer resolution and user <c>UiScale</c>.
     /// At 1920x1080 with <c>uiScale = 1</c> this evaluates to <c>1.11</c>, scaling smoothly at 1440p/4K and smaller viewports.
     /// </summary>
-    static float ComputeBaseScale(int width, int height, float userScale)
+    internal static float ComputeBaseScale(int width, int height, float userScale)
     {
         float auto = MathF.Min(width / 1920f, height / 1080f) * 1.11f;
         return Math.Clamp(auto * Math.Clamp(userScale, 0.7f, 1.6f), 0.65f, 2.25f);
@@ -1141,6 +1200,7 @@ internal sealed class HudComposer : IDisposable
         _bannersOptions.Clear();
         _pausedBannerOptions.Clear();
         _chatOptions.Clear();
+        _feedbackOptions.Clear();
 
         if (Config is { } cfg)
         {
@@ -1295,6 +1355,13 @@ internal sealed class HudComposer : IDisposable
                 }));
         }
 
+        _inspectorOptions.Add(MeitouDockOption.Cycle(
+            "inspector-default-height",
+            Loc.Tr("Reset the inspector to its default height."),
+            () => Loc.Tr("Default height"),
+            () => Layout.GetOrCreate(HudLayoutConfig.LeftInspectorId).Height = null,
+            isVisible: () => Layout.GetOrCreate(HudLayoutConfig.LeftInspectorId).Height is not null));
+
         _squadOptions.Add(MeitouDockOption.Cycle(
             "squad-auto-size",
             Loc.Tr("Reset the squad bar size to fit the current squad automatically."),
@@ -1327,6 +1394,7 @@ internal sealed class HudComposer : IDisposable
         ModHost.AppendExtraDockOptions(HudLayoutConfig.BannersId, _bannersOptions);
         ModHost.AppendExtraDockOptions(HudLayoutConfig.PausedBannerId, _pausedBannerOptions);
         ModHost.AppendExtraDockOptions(HudLayoutConfig.ChatId, _chatOptions);
+        ModHost.AppendExtraDockOptions(HudLayoutConfig.FeedbackButtonId, _feedbackOptions);
     }
 
     #endregion

@@ -9,7 +9,7 @@ public sealed record UdpOptions
     /// The bytes a connection holds for its peer, sent and not yet acknowledged, before <see cref="IConnection.TrySend"/> refuses (a peer that
     /// acknowledges slower than the sender writes).
     /// </summary>
-    public int MaxOutboundBytes { get; init; } = 1024 * 1024;
+    public int MaxOutboundBytes { get; init; } = IConnection.DefaultOutboundBytes;
 
     /// <summary>
     /// The bytes of received messages waiting to be taken before the connection closes (UDP has no flow control to slow the peer with).
@@ -48,9 +48,9 @@ public sealed record UdpOptions
     public float ResendRttMultiplier { get; init; } = 1.0f;
 
     /// <summary>
-    /// The connections a listener accepts at once; a request over it is refused.
+    /// The connections a listener accepts at once; 0 or less: no limit. A request over it is refused.
     /// </summary>
-    public int MaxConnections { get; init; } = 256;
+    public int MaxConnections { get; init; }
 
     /// <summary>
     /// Whether a link probes its path's MTU (up to 1432 bytes a datagram) after it starts at 1024; off keeps 1024.

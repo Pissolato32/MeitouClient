@@ -400,18 +400,8 @@ public sealed unsafe class TerrainTextures : IDisposable
         }
         _diffuseFar = AllocateArray(true, _farCapacity, _farSize, _farLevels, "terrain textures diffuse far");
         _normalFar = AllocateArray(false, _farCapacity, _farSize, _farLevels, "terrain textures normal far");
-        if (HeightWanted)
-        {
-            try
-            {
-                _heightArray = MakeArray(InternalFormat.R8, HeightSize, (int)Math.Log2(HeightSize) + 1, _farCapacity, 1, "terrain textures height");
-            }
-            catch (Exception e)
-            {
-                _heightAllocFailed = true;
-                Messages.Add($"terrain height array allocation: {e.Message}; the ground has no relief");
-            }
-        }
+        // _heightArray is allocated lazily by EnsureHeightArray on the first update where parallax or displacement is enabled (after saved presets
+        // are applied), so Potato/Low/Medium/Faithful pay no height-array VRAM at startup.
 
         // Each pair's steepness factor (1 / (side × its height's steepness); 0: flat), read by its far index: its depth (GroundRelief.LayerDepthCm).
         if (GroundRelief.Enabled)
@@ -2448,14 +2438,21 @@ public sealed unsafe class TerrainTextures : IDisposable
         {
             // A DDS that is taken as stored is read from the level the layer starts at (the levels above are three quarters or more
             // of the file).
-            var dds = DdsReader.ReadKept(file, w => DropMips(w, StoredShift(w, size, levelCount)), out _);
-            if (AsStored(dds, size, levelCount, diffuse) is { } stored) return stored;
-            if (UpscaleStored(dds, size, levelCount, diffuse) is { } upscaled) return upscaled;
-            int level = 0;
-            while (level + 1 < dds.MipCount && Math.Max(dds.Width >> (level + 1), 1) >= size) level++;
-            image = DdsDecoder.Decode(dds, 0, level);
+            var dds = DdsReader.ReadKept(file, w => DropMips(w, StoredShift(w, size, levelCount)), out _, Data.BoundedBytePool.Streaming);
+            try
+            {
+                if (AsStored(dds, size, levelCount, diffuse) is { } stored) return stored;
+                if (UpscaleStored(dds, size, levelCount, diffuse) is { } upscaled) return upscaled;
+                int level = 0;
+                while (level + 1 < dds.MipCount && Math.Max(dds.Width >> (level + 1), 1) >= size) level++;
+                image = DdsDecoder.Decode(dds, 0, level);
+            }
+            finally
+            {
+                Data.BoundedBytePool.Streaming.Return(dds.Data);
+            }
         }
-        else image = TextureLoader.LoadImage(File.ReadAllBytes(path));
+        else image = TextureLoader.LoadImageFile(path);
         return null;
     }
 
@@ -2546,7 +2543,11 @@ public sealed unsafe class TerrainTextures : IDisposable
         string? cacheFile = NormalCachePath(assets, name, "frame1");
         try
         {
-            if (cacheFile is not null && File.Exists(cacheFile) && File.ReadAllBytes(cacheFile) is { Length: 1 } cached) return cached[0] == 1;
+            if (cacheFile is not null && File.Exists(cacheFile) && File.ReadAllBytes(cacheFile) is { Length: 1 } cached)
+            {
+                TerrainCacheUpkeep.Touch(cacheFile);
+                return cached[0] == 1;
+            }
 
             if (ReadImage(assets, name, NormalFrame.WholeSize) is not { } whole || ReadImage(assets, name, NormalFrame.LocalSize) is not { } local)
                 return false;
@@ -2564,7 +2565,7 @@ public sealed unsafe class TerrainTextures : IDisposable
     /// <summary>
     /// The disk cache of a decoded normal layer (<c>%LOCALAPPDATA%\Meitou\terrain\normals\&lt;hash&gt;.bc5</c>): the hash covers the version
     /// tag, <paramref name="size"/> (a near layer's size, or a far layer's with the near size it is cut from) and the source file's path, length
-    /// and write time, so a mod's replacement gets its own file. Null for a layer without a file. Old files are never deleted.
+    /// and write time, so a mod's replacement gets its own file. Null for a layer without a file. Unused files go (<see cref="TerrainCacheUpkeep"/>).
     /// </summary>
     static string? NormalCachePath(AssetLocator assets, string? name, string size)
     {
@@ -2610,6 +2611,7 @@ public sealed unsafe class TerrainTextures : IDisposable
                 if (levels[l].Length != expected) return null;
             }
 
+            TerrainCacheUpkeep.Touch(file);
             return levels;
         }
         catch (Exception e) when (e is IOException or EndOfStreamException or UnauthorizedAccessException)
@@ -2684,23 +2686,30 @@ public sealed unsafe class TerrainTextures : IDisposable
                 || System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(magic) != DdsReader.Magic)
                 return null;
 
-            var dds = DdsReader.ReadKept(file, w => DropMips(w, StoredBc5Shift(w, size, levelCount)), out _);
-            if (dds.Format != DdsFormat.Bc5 || dds.IsCubemap || dds.IsVolume || dds.ImageCount != 1) return null;
-            if (dds.Width != dds.Height || dds.Width < size || !int.IsPow2(dds.Width)) return null;
-
-            int shift = (int)Math.Log2(dds.Width / size);
-            if (shift + levelCount > dds.MipCount || dds.Surfaces.Count < dds.MipCount) return null;
-
-            var levels = new byte[levelCount][];
-            for (int l = 0; l < levelCount; l++)
+            var dds = DdsReader.ReadKept(file, w => DropMips(w, StoredBc5Shift(w, size, levelCount)), out _, Data.BoundedBytePool.Streaming);
+            try
             {
-                var surface = dds.Surface(0, shift + l);
-                int expected = 16 * ((surface.Width + 3) / 4) * ((surface.Height + 3) / 4);
-                if (surface.Length < expected) return null;
+                if (dds.Format != DdsFormat.Bc5 || dds.IsCubemap || dds.IsVolume || dds.ImageCount != 1) return null;
+                if (dds.Width != dds.Height || dds.Width < size || !int.IsPow2(dds.Width)) return null;
 
-                levels[l] = dds.Data.AsSpan(surface.Offset, expected).ToArray();
+                int shift = (int)Math.Log2(dds.Width / size);
+                if (shift + levelCount > dds.MipCount || dds.Surfaces.Count < dds.MipCount) return null;
+
+                var levels = new byte[levelCount][];
+                for (int l = 0; l < levelCount; l++)
+                {
+                    var surface = dds.Surface(0, shift + l);
+                    int expected = 16 * ((surface.Width + 3) / 4) * ((surface.Height + 3) / 4);
+                    if (surface.Length < expected) return null;
+
+                    levels[l] = dds.Data.AsSpan(surface.Offset, expected).ToArray();
+                }
+                return levels;
             }
-            return levels;
+            finally
+            {
+                Data.BoundedBytePool.Streaming.Return(dds.Data);
+            }
         }
         catch (Exception e) when (e is DdsFormatException or InvalidOperationException or IOException or ArgumentException)
         {
@@ -2735,36 +2744,43 @@ public sealed unsafe class TerrainTextures : IDisposable
                 || System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(magic) != DdsReader.Magic)
                 return null;
 
-            var dds = DdsReader.ReadKept(file, w => DropUnusedNormalMips(w, size, first), out var whole);
-            if (whole.Format != DdsFormat.Bc5 || whole.IsCubemap || whole.IsVolume || whole.ImageCount != 1) return null;
-            if (whole.Width != whole.Height || whole.Width >= size || !int.IsPow2(whole.Width)) return null;
-
-            int gap = (int)Math.Log2(size / whole.Width), fileLevels = (int)Math.Log2(whole.Width) + 1;
-            if (whole.MipCount < fileLevels || whole.Surfaces.Count < whole.MipCount) return null;
-
-            int levelCount = (int)Math.Log2(size) + 1;
-            int dropped = whole.MipCount - dds.MipCount;
-            var levels = new byte[levelCount - first][];
-            RgbaImage? baseImage = null;
-            for (int l = first; l < levelCount; l++)
+            var dds = DdsReader.ReadKept(file, w => DropUnusedNormalMips(w, size, first), out var whole, Data.BoundedBytePool.Streaming);
+            try
             {
-                if (l < gap)
+                if (whole.Format != DdsFormat.Bc5 || whole.IsCubemap || whole.IsVolume || whole.ImageCount != 1) return null;
+                if (whole.Width != whole.Height || whole.Width >= size || !int.IsPow2(whole.Width)) return null;
+
+                int gap = (int)Math.Log2(size / whole.Width), fileLevels = (int)Math.Log2(whole.Width) + 1;
+                if (whole.MipCount < fileLevels || whole.Surfaces.Count < whole.MipCount) return null;
+
+                int levelCount = (int)Math.Log2(size) + 1;
+                int dropped = whole.MipCount - dds.MipCount;
+                var levels = new byte[levelCount - first][];
+                RgbaImage? baseImage = null;
+                for (int l = first; l < levelCount; l++)
                 {
-                    baseImage ??= DecodeDdsSurface(dds, 0);
-                    int side = Math.Max(size >> l, 1);
-                    var resized = Resize(baseImage, side);
-                    Normalise(resized);
-                    levels[l - first] = EncodeBc5(resized, side);
-                    continue;
+                    if (l < gap)
+                    {
+                        baseImage ??= DecodeDdsSurface(dds, 0);
+                        int side = Math.Max(size >> l, 1);
+                        var resized = Resize(baseImage, side);
+                        Normalise(resized);
+                        levels[l - first] = EncodeBc5(resized, side);
+                        continue;
+                    }
+
+                    var surface = dds.Surface(0, l - gap - dropped);
+                    int expected = 16 * ((surface.Width + 3) / 4) * ((surface.Height + 3) / 4);
+                    if (surface.Length < expected) return null;
+
+                    levels[l - first] = dds.Data.AsSpan(surface.Offset, expected).ToArray();
                 }
-
-                var surface = dds.Surface(0, l - gap - dropped);
-                int expected = 16 * ((surface.Width + 3) / 4) * ((surface.Height + 3) / 4);
-                if (surface.Length < expected) return null;
-
-                levels[l - first] = dds.Data.AsSpan(surface.Offset, expected).ToArray();
+                return levels;
             }
-            return levels;
+            finally
+            {
+                Data.BoundedBytePool.Streaming.Return(dds.Data);
+            }
         }
         catch (Exception e) when (e is DdsFormatException or InvalidOperationException or IOException or ArgumentException)
         {
@@ -2789,33 +2805,40 @@ public sealed unsafe class TerrainTextures : IDisposable
                 || System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(magic) != DdsReader.Magic)
                 return null;
 
-            var dds = DdsReader.ReadKept(file, w => DropUnusedNormalMips(w, size, first), out var whole);
-            if (whole.Width != whole.Height || !int.IsPow2(whole.Width) || whole.IsCubemap || whole.IsVolume) return null;
-
-            int levelCount = (int)Math.Log2(size) + 1;
-            int gap = whole.Width < size ? (int)Math.Log2(size / whole.Width) : 0;
-            int baseShift = whole.Width >= size ? (int)Math.Log2(whole.Width / size) : 0;
-            int neededFileMips = whole.Width >= size ? baseShift + levelCount : (int)Math.Log2(whole.Width) + 1;
-            if (neededFileMips > whole.MipCount) return null;
-
-            int dropped = whole.MipCount - dds.MipCount;
-            var levels = new byte[levelCount - first][];
-            RgbaImage? baseImage = null;
-            for (int l = first; l < levelCount; l++)
+            var dds = DdsReader.ReadKept(file, w => DropUnusedNormalMips(w, size, first), out var whole, Data.BoundedBytePool.Streaming);
+            try
             {
-                if (l < gap)
+                if (whole.Width != whole.Height || !int.IsPow2(whole.Width) || whole.IsCubemap || whole.IsVolume) return null;
+
+                int levelCount = (int)Math.Log2(size) + 1;
+                int gap = whole.Width < size ? (int)Math.Log2(size / whole.Width) : 0;
+                int baseShift = whole.Width >= size ? (int)Math.Log2(whole.Width / size) : 0;
+                int neededFileMips = whole.Width >= size ? baseShift + levelCount : (int)Math.Log2(whole.Width) + 1;
+                if (neededFileMips > whole.MipCount) return null;
+
+                int dropped = whole.MipCount - dds.MipCount;
+                var levels = new byte[levelCount - first][];
+                RgbaImage? baseImage = null;
+                for (int l = first; l < levelCount; l++)
                 {
-                    baseImage ??= DecodeDdsSurface(dds, 0);
-                    levels[l - first] = Resize(baseImage, Math.Max(size >> l, 1));
+                    if (l < gap)
+                    {
+                        baseImage ??= DecodeDdsSurface(dds, 0);
+                        levels[l - first] = Resize(baseImage, Math.Max(size >> l, 1));
+                    }
+                    else
+                    {
+                        int srcLevel = baseShift + l - gap - dropped;
+                        levels[l - first] = DecodeDdsSurface(dds, srcLevel).Pixels;
+                    }
+                    Normalise(levels[l - first]);
                 }
-                else
-                {
-                    int srcLevel = baseShift + l - gap - dropped;
-                    levels[l - first] = DecodeDdsSurface(dds, srcLevel).Pixels;
-                }
-                Normalise(levels[l - first]);
+                return levels;
             }
-            return levels;
+            finally
+            {
+                Data.BoundedBytePool.Streaming.Return(dds.Data);
+            }
         }
         catch (Exception e) when (e is DdsFormatException or InvalidOperationException or IOException or ArgumentException)
         {
@@ -3136,12 +3159,19 @@ public sealed unsafe class TerrainTextures : IDisposable
                     int drop = 0;
                     while (drop + 1 < w.MipCount && Math.Max(w.Width >> (drop + 1), 1) >= size) drop++;
                     return DropMips(w, drop);
-                }, out _);
-                int level = 0;
-                while (level + 1 < dds.MipCount && Math.Max(dds.Width >> (level + 1), 1) >= size) level++;
-                return DecodeDdsSurface(dds, level);
+                }, out _, Data.BoundedBytePool.Streaming);
+                try
+                {
+                    int level = 0;
+                    while (level + 1 < dds.MipCount && Math.Max(dds.Width >> (level + 1), 1) >= size) level++;
+                    return DecodeDdsSurface(dds, level);
+                }
+                finally
+                {
+                    Data.BoundedBytePool.Streaming.Return(dds.Data);
+                }
             }
-            return TextureLoader.LoadImage(File.ReadAllBytes(path));
+            return TextureLoader.LoadImageFile(path);
         }
         catch (Exception e) when (e is DdsFormatException or InvalidOperationException or IOException or ArgumentException)
         {
@@ -3929,7 +3959,10 @@ public sealed unsafe class TerrainTextures : IDisposable
         {
             if (!File.Exists(path)) return null;
             var bytes = File.ReadAllBytes(path);
-            return bytes.Length == length ? bytes : null;
+            if (bytes.Length != length) return null;
+
+            TerrainCacheUpkeep.Touch(path);
+            return bytes;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -4683,7 +4716,7 @@ sealed class MapWindows
                     return hit.Image;
                 }
             var path = TerrainMaps.OverlayTile(install, kind, tx, tz);
-            var img = File.Exists(path) ? TextureLoader.LoadImage(File.ReadAllBytes(path)) : null;
+            var img = File.Exists(path) ? TextureLoader.LoadImageFile(path) : null;
             lock (_tiles) _tiles[(tx, tz)] = (img, ++_clock);
             return img;
         }

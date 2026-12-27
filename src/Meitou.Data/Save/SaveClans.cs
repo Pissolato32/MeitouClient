@@ -65,8 +65,9 @@ public sealed class SaveClans
     public List<SaveBinding> Bindings { get; } = [];
 
     /// <summary>
-    /// Writes each player id in the bindings, then in the roles' owners and leaders, as <paramref name="hide"/> names it, for a save that leaves the
-    /// server (a feedback report): on a server the ids are the players' identities, which only the host and the admins see.
+    /// Writes each player id in the bindings, the roles' owners and leaders, the characters' <see cref="JoinedWith"/> and the map pins' owners as
+    /// <paramref name="hide"/> names it, for a save that leaves the server (a feedback report): on a server the ids are the players' identities, which
+    /// only the host and the admins see. A pin's owner name goes with its id. A new member that keeps a player id belongs here too.
     /// </summary>
     public void HideIdentities(Func<string, string> hide)
     {
@@ -75,6 +76,15 @@ public sealed class SaveClans
         {
             var roles = Roles[i];
             Roles[i] = roles with { Owner = roles.Owner is { } owner ? hide(owner) : null, Leaders = [.. roles.Leaders.Select(hide)] };
+        }
+
+        foreach (var (character, member) in JoinedWith.ToArray()) JoinedWith[character] = hide(member);
+        for (int i = 0; i < Pins.Count; i++)
+        {
+            if (Pins[i].OwnerKey is not { Length: > 0 } key) continue;
+
+            string owner = hide(key);
+            Pins[i] = Pins[i] with { OwnerKey = owner, OwnerName = owner };
         }
     }
 
@@ -158,9 +168,33 @@ public sealed class SaveClans
     }
 
     /// <summary>
-    /// The clans' platoons of the save folder: the records of <see cref="SaveFolder.ClansSquadsName"/> and each one's file.
+    /// The clan the player of identity <paramref name="playerId"/> is bound to; null for no player, one with no binding and one who plays the player
+    /// faction itself.
     /// </summary>
-    void ReadSquads(SaveFolder folder, List<string> problems)
+    public SaveClan? ClanOfPlayer(string? playerId)
+    {
+        if (playerId is null) return null;
+
+        string? faction = Bindings.FirstOrDefault(b => b.PlayerId == playerId || b.Alias == playerId).Faction;
+        return Clans.FirstOrDefault(c => c.Id == faction && !c.Dissolved);
+    }
+
+    /// <summary>
+    /// The living characters in <paramref name="clan"/>'s squads, read from <paramref name="folder"/> (the squads of a <see cref="ReadJson"/> are not
+    /// read).
+    /// </summary>
+    internal static int CountMembers(SaveFolder folder, SaveClan clan)
+    {
+        var squads = new SaveClans();
+        squads.ReadSquads(folder, [], clan.Id);
+        return squads.Platoons.Sum(p => p.Characters.Count(c => c.Medical?.Bools.GetValueOrDefault("dead") != true));
+    }
+
+    /// <summary>
+    /// The clans' platoons of the save folder: the records of <see cref="SaveFolder.ClansSquadsName"/> and each one's file; with
+    /// <paramref name="onlyClan"/>, that faction id's alone.
+    /// </summary>
+    void ReadSquads(SaveFolder folder, List<string> problems, string? onlyClan = null)
     {
         if (!folder.Exists(SaveFolder.ClansSquadsName)) return;
 
@@ -169,6 +203,8 @@ public sealed class SaveClans
             foreach (var record in folder.ReadFile(SaveFolder.ClansSquadsName).Records.Where(r => r.RecordType == FcsRecordType.Platoon))
             {
                 var platoon = new SavePlatoon(record, null);
+                if (onlyClan is not null && platoon.FactionId != onlyClan) continue;
+
                 platoon.File = platoon.FileName is { } name && folder.Exists(PathOf(name)) ? SaveFile.Read(folder.ReadAllBytes(PathOf(name))) : null;
                 SaveGame.BuildCharacters(platoon);
                 Platoons.Add(platoon);
@@ -272,13 +308,17 @@ public sealed class SaveClans
         w.WriteString("id", clan.Id);
         w.WriteString("name", clan.Name);
         if (clan.FactionName is { } renamed) w.WriteString("factionName", renamed);
+        if (clan.FactionTag is { Length: > 0 } tag) w.WriteString("factionTag", tag);
         if (clan.FactionColour is { Length: > 0 } colour) w.WriteString("factionColour", colour);
         w.WriteNumber("money", clan.Money);
         w.WriteNumber("squadAi", clan.SquadAi);
         w.WriteBoolean("banditsLoot", clan.BanditsLoot);
         if (clan.Dissolved) w.WriteBoolean("dissolved", true);
+        if (clan.LastOnlineUtc > 0) w.WriteNumber("lastOnlineUtc", clan.LastOnlineUtc);
+        if (clan.DissolvedUtc > 0) w.WriteNumber("dissolvedUtc", clan.DissolvedUtc);
         WriteIds(w, "known", clan.Known);
         if (clan.MapsRead.Count > 0) WriteIds(w, "mapsRead", clan.MapsRead);
+        if (clan.DismantleStash is { Length: > 0 } stash) w.WriteString("dismantleStash", stash);
         w.WriteStartArray("towns");
         foreach (var town in clan.Towns) WriteTown(w, town);
         w.WriteEndArray();
@@ -382,11 +422,15 @@ public sealed class SaveClans
             Id = id,
             Name = name,
             FactionName = Text(item, "factionName"),
+            FactionTag = Text(item, "factionTag"),
             FactionColour = Text(item, "factionColour"),
             Money = Long(item, "money"),
+            LastOnlineUtc = Long(item, "lastOnlineUtc"),
+            DissolvedUtc = Long(item, "dissolvedUtc"),
             SquadAi = Int(item, "squadAi") ?? 0,
             BanditsLoot = !item.TryGetProperty("banditsLoot", out var loot) || loot.ValueKind != JsonValueKind.False,
             Dissolved = item.TryGetProperty("dissolved", out var dissolved) && dissolved.ValueKind == JsonValueKind.True,
+            DismantleStash = Text(item, "dismantleStash"),
         };
         clan.Known.AddRange(Strings(item, "known"));
         clan.MapsRead.AddRange(Strings(item, "mapsRead"));
@@ -489,6 +533,11 @@ public sealed class SaveClan
     public string? FactionName { get; init; }
 
     /// <summary>
+    /// The custom 3-letter tag shown before player names in multiplayer; null: derived from the faction name.
+    /// </summary>
+    public string? FactionTag { get; init; }
+
+    /// <summary>
     /// The custom COLOR_DATA id chosen for the clan's faction dye (Meitou UI); null: the faction record's own scheme.
     /// </summary>
     public string? FactionColour { get; init; }
@@ -514,6 +563,16 @@ public sealed class SaveClan
     public bool Dissolved { get; init; }
 
     /// <summary>
+    /// Last multiplayer presence in Unix seconds, zero if unknown.
+    /// </summary>
+    public long LastOnlineUtc { get; init; }
+
+    /// <summary>
+    /// Multiplayer clan dissolution in Unix seconds, zero before dissolution or for older saves.
+    /// </summary>
+    public long DissolvedUtc { get; init; }
+
+    /// <summary>
     /// The ids of the factions the clan has met (game data factions and clans).
     /// </summary>
     public List<string> Known { get; } = [];
@@ -522,6 +581,11 @@ public sealed class SaveClan
     /// The MAP_ITEM ids the clan read under Learn in place (written only when not empty).
     /// </summary>
     public List<string> MapsRead { get; } = [];
+
+    /// <summary>
+    /// JSON-encoded <c>DismantleStash</c> holding admin-dismantled building refunds and removed count (written only when non-empty).
+    /// </summary>
+    public string? DismantleStash { get; init; }
 
     /// <summary>
     /// What the clan knows of the placed towns, by instance id.

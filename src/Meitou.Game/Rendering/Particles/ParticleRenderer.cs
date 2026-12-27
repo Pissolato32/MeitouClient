@@ -365,6 +365,10 @@ public sealed unsafe class ParticleRenderer : IEffectGroups, IDisposable
     /// </summary>
     public float? AmbientFactor { get; set; }
     /// <summary>
+    /// The sky's colour, which tints the effects that have a <c>sky colour multiplier</c> (<see cref="EffectRecord.SkyTint"/>).
+    /// </summary>
+    public Vector3 SkyColour { get; set; } = Vector3.One;
+    /// <summary>
     /// Meitou (the <c>fog</c> switch): alpha sprites lit as the scene is, darker where the sun is shadowed (by <see cref="SunShade"/>), brighter seen
     /// towards the sun, and seen through the haze in front of them; additive ones dimmed by the haze. The game's are flat and not fogged, so a dust
     /// cloud had one brightness everywhere, in sun and in shade, near and far (docs/render-post.md "Fog").
@@ -939,7 +943,7 @@ public sealed unsafe class ParticleRenderer : IEffectGroups, IDisposable
             _lastSeconds = seconds;
             return;
         }
-        var view = new EffectCamera(camera.Eye, camera.Forward);
+        var view = new EffectCamera(camera.Eye, camera.Forward) { Centre = camera.Centre };
 
         // A weather change: the groups made on the side are swapped in once warmed (with the frame's simulation finished, so nothing runs on the old
         // ones).
@@ -1177,6 +1181,7 @@ public sealed unsafe class ParticleRenderer : IEffectGroups, IDisposable
             float shown = (RangeFade ? u.RangeFade : 1) * u.Alpha;
             if (shown <= 0) continue;
             _drawnUnits++;
+            var tint = u.Tint * u.Effect.SkyTint(SkyColour);
             for (int t = 0; t < sim.Techniques.Count; t++)
             {
                 int n = sim.TechniqueParticleCount(t);
@@ -1192,7 +1197,7 @@ public sealed unsafe class ParticleRenderer : IEffectGroups, IDisposable
 
                 // A unit stepped at a lower rate (StartSimulation) is drawn ahead by the time it has queued since its last step, so it moves every
                 // frame.
-                int written = sim.Collect(t, _scratch.AsSpan(0, n), material.Blend == ParticleBlend.Add ? u.Tint * shown : u.Tint,
+                int written = sim.Collect(t, _scratch.AsSpan(0, n), material.Blend == ParticleBlend.Add ? tint * shown : tint,
                     EffectOpacity(u.Effect.Name) * shown, offset, Math.Min(u.Pending, MaxDrawAhead));
                 if (written == 0) continue;
                 int close = PartitionByDepth(_scratch.AsSpan(0, written), forward, nearPlane);
@@ -1666,6 +1671,30 @@ public sealed unsafe class ParticleRenderer : IEffectGroups, IDisposable
     }
 
     /// <summary>
+    /// Cached per-draw <see cref="DrawState"/> variants keyed by base state, depth-test flag, blend mode, and colour mask.
+    /// </summary>
+    readonly Dictionary<(DrawState Base, bool DepthTest, BlendState Blend, ColorMask Mask), DrawState> _drawStateCache = [];
+
+    /// <summary>
+    /// Returns a cached <see cref="DrawState"/> matching the particle pass parameters without allocating on every draw.
+    /// </summary>
+    DrawState CachedParticleState(DrawState baseState, bool depthTest, BlendState blend, ColorMask mask)
+    {
+        var key = (baseState, depthTest, blend, mask);
+        if (_drawStateCache.TryGetValue(key, out var cached)) return cached;
+
+        if (_drawStateCache.Count >= 64) _drawStateCache.Clear();
+        return _drawStateCache[key] = baseState with
+        {
+            Cull = CullMode.None,
+            DepthTest = depthTest,
+            DepthWrite = false,
+            ColourMask = mask,
+            Blend = blend,
+        };
+    }
+
+    /// <summary>
     /// Records the prepared draws of <paramref name="divisor"/> for <paramref name="kind"/>: per draw the far particles depth tested, then the ones
     /// nearer than the near plane without the test. The draws keep their order (the blending needs it); each pass records only the state and
     /// uniforms that differ from the previous one's (<see cref="Recorded"/>).
@@ -1697,14 +1726,7 @@ public sealed unsafe class ParticleRenderer : IEffectGroups, IDisposable
                 bool close = pass == 1;
                 int first = close ? 0 : d.Close, count = close ? d.Close : d.Count - d.Close;
                 if (count == 0) continue;
-                var state = baseState with
-                {
-                    Cull = CullMode.None,
-                    DepthTest = hasDepth && m.DepthCheck && !close,
-                    DepthWrite = false,
-                    ColourMask = rgb,
-                    Blend = BlendOf(m, rgb, kind, coverage, hasColour),
-                };
+                var state = CachedParticleState(baseState, hasDepth && m.DepthCheck && !close, BlendOf(m, rgb, kind, coverage, hasColour), rgb);
                 _program.Set(_viewProjection, close ? closeVp : vp);
                 RecordPass(cmd, state, targets, d, first, count, ref recorded);
             }

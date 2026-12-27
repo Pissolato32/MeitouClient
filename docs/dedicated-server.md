@@ -11,7 +11,8 @@ and the world viewer.
 
 - **Runtime**. The image sets both [server PGO](launch-options.md#server-pgo) switches before startup so the server runs directly as PID 1.
 - **`/kenshi`**: the Kenshi install, mounted read-only (`KENSHI_PATH`). Its `data/mods.cfg` is the server's load order; clients need the same mods ([mod parity](replication.md#mod-parity)).
-- **`/data`**: a volume (`MEITOU_DATA_DIR`, the working directory): saves (`save/`), settings, the terrain, foliage and navmesh caches, and the logs in `logs/`
+- **`/data`**: a volume (`MEITOU_DATA_DIR`, the working directory): saves (`save/`), server-only plugins (`plugins/`, [below](#server-plugins)),
+  settings, the terrain, foliage and navmesh caches, and the logs in `logs/`
   (`log.txt`, `log_actions.txt`, `log_dialogue.txt`, linked there from next to the executable). The server runs as `ubuntu` (uid 1000): a host folder mounted
   on `/data` must be writable by that uid. Each log is cut to its last 160 MiB past 200 MiB (a player's past 10 MiB; `MEITOU_LOG_CAP_MB` sets
   another cap). The log also goes to standard output (`docker logs`).
@@ -20,7 +21,8 @@ and the world viewer.
   `--max-players 8`, `--pause-when-empty`.
   [Server rules](replication.md#server-rules) include `--freeze-offline --no-offline-raids --no-camera-leash --motd "Welcome!"`.
   Without `--new-game`, `--load` or `--continue` the entrypoint adds `--continue` when `/data/save` holds a save, else `--new-game`.
-- **Environment**: `MEITOU_ADMIN_PASSWORD` (the admin login), `MEITOU_HOST_TOKEN` (a host connection; [host and join](replication.md#host-and-join)), `MEITOU_RCON_PASSWORD` (Source RCON; [below](#rcon)).
+- **Environment**: `MEITOU_ADMIN_PASSWORD` (the admin login), `MEITOU_HOST_TOKEN` (a host connection; [host and join](replication.md#host-and-join)), `MEITOU_RCON_PASSWORD` (Source RCON; [below](#rcon)),
+  `MEITOU_CHAT_TRANSLATION_KEY` ([chat translation](replication.md#chat-translation)).
 
 - **Server config**: `/data/meitou.server.json` ([below](#server-config)) instead of, or with, the arguments.
 - **Persistence**: the server autosaves as a single player's game does (`Auto save`, every 10 minutes of unpaused play, `autosave0`-`2`). `docker stop` ends it
@@ -52,7 +54,8 @@ address is public while it is listed; `docker stop` leaves it listed for up to 3
 `src/Meitou.Game/Host/ListenFailure.cs`.
 
 Every 10 seconds the hub writes two lines. The `hub` line holds the clients, the bytes sent, the capture, encode, fan-out and pump times, the
-sends and frames, the routes, and ends with `world tick <ms> ms`, the smoothed tick time. The `tickprof` line follows it: the world's tick profile
+sends and frames, the routes, the players' chat since the start (`chat <lines> lines <characters> characters`, [Server load](#web-administration)),
+and ends with `world tick <ms> ms`, the smoothed tick time. The `tickprof` line follows it: the world's tick profile
 (`TickProfile`, kept on while the hub runs) summed since the last one, as ms a tick by phase, by system, by system in the slow world phase and by
 part (marks inside a system's time and the parallel phases' `cpu` and `slow`), each list biggest first, entries under 0.01 ms a tick left out.
 There is no `tickprof` line when no tick ran, as on a server paused while empty. Measuring costs a few clock reads per system and phase a tick
@@ -77,11 +80,16 @@ gives is skipped, so the command line wins. A switch set in the file cannot be t
 a file that is not JSON (comments and trailing commas are allowed) ends the start with exit code 2. A server the Host game window starts
 (`--stop-with-host`) does not read it. In the image, `--listen 27015` is always given, so the file's `listen` is skipped.
 
+**[Local raid spawns](replication.md#server-rules)** default on in Clans and off in Co-op, following the running world's mode.
+Set `localRaidSpawns` to `true` or `false` or pass `--local-raid-spawns on` or `off` to override it. The bare flag means on.
+In Clans, `raidScaling` selects `"outposts"` (default), `"tier"` or `"off"` independently of where raids spawn.
+
 **Admin pause shortcut** defaults off on dedicated servers. Set `"adminPauseKey": true` or pass `--admin-pause-key on` to enable the pause binding
 (Space by default) for logged-in admins. They can still click the HUD pause button or Shift+click to force a pause.
 
 **Slowshift** defaults on. Set `"slowshift": false` or pass `--slowshift off` to keep 30 simulation steps per game second under load.
 The dedicated host targets 15 after three seconds above 33.3 ms of smoothed work per tick and tries 30 again after three seconds below 26.7 ms.
+Both marks are divided by the speed (16.7 and 13.3 ms at 2x), as twice the steps fall due there.
 Each 15 Hz step advances 1/15 game second. A standing 2x vote is reconsidered immediately and can run at up to 30 steps per real second.
 See [server scaling](simulation.md#server-scaling) for recovery after a failed attempt.
 
@@ -89,16 +97,32 @@ See [server scaling](simulation.md#server-scaling) for recovery after a failed a
 three ticks, about 10 updates per second near 15 TPS and 8 at 12 TPS. A lower `sendRate` still limits sends. Set `"adaptiveSendRate": false`
 or pass `--adaptive-send-rate off` to use only the usual send deadlines. This leaves simulation speed and pause controls unchanged.
 
-Keys: `listen`, `listenBind`, `transport`, `playerMode`, `maxPlayers`, `public`, `serverName`, `publicPort`, `pauseWhenEmpty`, `adminPauseKey`, `releaseNormalSpeed`, `slowshift`, `sendRate`, `adaptiveSendRate`, `motd`, `freezeOffline`,
-`allowNonLatinNames`, `noOfflineRaids`, `offlineCagesOpen`, `forceCameraLeash`, `noCameraLeash`, `freeBuildingMoves`, `localHiddenSlots`, `sharedHiddenSlots`, `dyeAllGear`, `mutualWar`, `pvpZone`, `learnInPlace`,
-`interactionTime`, `bedHealRate`, `bedrollHealRate`, `navPrebake`, `navPrebakeRadius`, `ragdollProxy`, `animationProxy`, `simThreads`, `pinCores`, `hugePages`, `vendorRespawn`, `dailyRestock`,
-`perPlayerVendorCats`, `bossAttackSlots`, `bossRespawn`, `bossLeash`, `bossGuards`, `bossGuardRespawn`,
-`nestRespawn`, `lootRespawn`, `uniqueRespawn`, `barRecruitRespawn`, `npcRedress`, `reclaimNotice`, `noLandlords`, `noRoadBuilding`, `noMeitouChatHighlight`, `blueprintRecovery`, `noTakeovers`, `npcRelationsChange`, `noBossAssassination`, `noPlayerShops`,
-`noFeedbackSaves`, `playerQuicksaves`, `maxHousesPerTown`, `chatLocalRadius`, `noVoice`, `voiceRadius`, `charactersPerPlayer`, `coopFactionSize`, `coopSquadSize`, `coopMaxSquads`, `maxCoalitionFactions`, `bossLootClaimSeconds`, `noSparring`, `warOpenReinforcements`, `adminPort`, `adminBind`, `adminPassword`, `rconPort`, `rconBind`, `rconPassword`, `hostToken` ([launch options](launch-options.md)).
+`navBackgroundRebuild` (default `true`, `--nav-background-rebuild on|off`) keeps a compatible older mesh usable until its replacement is ready.
+Only the builder version may differ. Changes to the cache format, game data, settings or zone geometry still require a matching mesh.
+Set it to `false` for immediate use of a new builder's fixes everywhere, at the cost of rebuilding on first load.
 
-`adminPassword`, `rconPassword` and `hostToken` (strings) are file-only (no command-line flags, so they are not logged or exposed in process
-arguments); `MEITOU_ADMIN_PASSWORD`, `MEITOU_RCON_PASSWORD` and `MEITOU_HOST_TOKEN` override them when set and non-empty. `worldSetting` (also `worldSettings`, object of
+Keys: `listen`, `listenBind`, `transport`, `playerMode`, `maxPlayers`, `joinRate`, `maxQueue`, `public`, `serverName`, `publicPort`, `pauseWhenEmpty`, `adminPauseKey`, `releaseNormalSpeed`, `slowshift`, `sendRate`, `adaptiveSendRate`, `motd`, `freezeOffline`,
+`allowNonLatinNames`, `noOfflineRaids`, `noOfflineBreakIns`, `localRaidSpawns`, `raidScaling`, `noOfflineWar`, `offlineCagesOpen`, `forceCameraLeash`, `noCameraLeash`, `freeBuildingMoves`, `localHiddenSlots`, `sharedHiddenSlots`, `dyeAllGear`, `mutualWar`, `pvpZone`, `learnInPlace`,
+`interactionTime`, `navPrebake`, `navPrebakeRadius`, `navBackgroundRebuild`, `ragdollProxy`, `animationProxy`, `simThreads`, `pinCores`, `hugePages`, `vendorRespawn`, `dailyRestock`,
+`dailyNpcWages`, `npcShoppingAllowance`, `npcConsumePurchases`, `npcPriceCeiling` ([NPC shopping](simulation.md#npc-shopping)),
+`marketOrderExpiry`, `hideUnfundedBuyOrders`, `suspendAbandonedShops` ([player market cleanup](simulation.md#player-market-cleanup)),
+`outpostUpkeep` (a string of four daily prices in tier order, e.g. `"250,500,1000,2000"`, or `0` to disable),
+`townPropertyUpkeep`, `offlineUpkeep`, `townHouseBuyback` ([property upkeep and house returns](simulation.md#property-upkeep)),
+`noOfflineRent`, `rentGraceHours`, `realDayBilling` ([renting](simulation.md#renting)),
+`perPlayerVendorCats`, `bossAttackSlots`, `bossRespawn`, `bossLeash`, `bossGuards`, `bossGuardRespawn`,
+`nestRespawn`, [`relocateNests`](simulation.md#nest-respawn-meitou-only), `lootRespawn`, `uniqueRespawn`, `barRecruitRespawn`, `barRecruitDespawn`, `npcRedress`, `bossRegear`,
+`townGuardRespawn`, `policeRespawn`, `civilianRespawn`, `npcProsthetics`, `npcReturnHome`, `prisonerDecay`, `freeOrphanedSlaves` ([town recovery](simulation.md#town-recovery)),
+`npcGateRepair`, `npcDoorRepair`, `npcBuildingRepair`, `npcTurretRepair`, `abandonedHouseReclaim`, `abandonedBuildingDismantle`, `removeEmptyOutposts` ([infrastructure maintenance](simulation.md#infrastructure-maintenance)), `reclaimNotice`, `noLandlords`, `noRoadBuilding`, `noMeitouChatHighlight`, `blueprintRecovery`, `noTakeovers`, `npcRelationsChange`, `noBossAssassination`, `noPlayerShops`,
+`noFeedbackSaves`, `playerQuicksaves`, `playerChatChannels`, `globalChatOptOut`, `maxHousesPerTown`, `chatLocalRadius`, `chatTranslation`, `chatTranslationUrl`, `chatTranslationRegion`, `chatTranslationDailyChars`, `chatTranslationChannels`, `chatTranslationKey`, `noVoice`, `voiceRadius`, `charactersPerPlayer`, `coopFactionSize`, `coopSquadSize`, `coopMaxSquads`, `maxCoalitionFactions`, `bossLootClaimSeconds`, `noSparring`, `sparringXp`, `warOpenReinforcements`, `adminPort`, `adminBind`, `adminPassword`, `serverPassword`, `rconPort`, `rconBind`, `rconPassword`, `hostToken`, `pluginsDir` ([launch options](launch-options.md)).
+
+`adminPassword`, `serverPassword`, `rconPassword`, `hostToken` and `chatTranslationKey` (strings) are file-only (no command-line flags, so they are not logged or exposed in process
+arguments); `MEITOU_ADMIN_PASSWORD`, `MEITOU_SERVER_PASSWORD`, `MEITOU_RCON_PASSWORD`, `MEITOU_HOST_TOKEN` and `MEITOU_CHAT_TRANSLATION_KEY` override them when set and non-empty. `worldSetting` (also `worldSettings`, object of
 `key: number|bool` pairs) sets per-world difficulty options for `--new-game` (command-line `--world-setting` entries override matching keys).
+`"spawnTowns": "Heft,Shark"` offers The Hub, Heft and Shark on a standard Wanderer server. Omit it for The Hub alone.
+The comma-separated list adds to the game start's town. Use names or TOWN record IDs. Missing, ambiguous and duplicate
+placements are skipped. Forced positions and starts without a town stay unchanged. In either multiplayer mode, choose a town
+from the alphabetical dropdown in character creation before confirming the squad. Reconnecting to an existing squad keeps its position.
+
 New clans inherit the starting faction?s bandit looting setting. Saved clans keep their own value.
 
 ```json
@@ -109,6 +133,14 @@ New clans inherit the starting faction?s bandit looting setting. Saved clans kee
 hub's port with that limit); `--listen` and `--interaction-time` on the command line replaced the file's keys, an out-of-range file value among them; an unknown key
 and a string for a switch ended the start with exit code 2; with `--stop-with-host` the file was not read.
 
+## Server plugins
+
+Dedicated servers load [server-only code plugins](modding.md#server-only-plugins) from `/data/plugins/<PluginName>/` (`<MEITOU_DATA_DIR>/plugins`
+by default; override with `--plugins-dir <dir>` or `"pluginsDir"` in `meitou.server.json`, or disable with `off`). Each subfolder needs a
+`meitou.json` with `"apiVersion": 11` and `"serverOnly": true` plus its DLLs; no `.mod` file, `mods.cfg` edit, or write access to `/kenshi`
+is needed. Server-only plugins are omitted from client mod parity, so installing, updating, or removing a plugin requires only a server restart
+and no client changes.
+
 ## Web administration
 
 Set `MEITOU_ADMIN_PASSWORD` (or `adminPassword` in `meitou.server.json`) and add `--admin-port 8080` to a dedicated `--server --no-gpu --listen` run.
@@ -116,18 +148,33 @@ Open `http://127.0.0.1:8080/` and sign in as `admin` with that password. HTTP Ba
 Keep the default loopback binding and use an SSH tunnel for remote access. In Docker use `--admin-bind 0.0.0.0`
 with `-p 127.0.0.1:8080:8080` on a trusted container network. Framework-dependent builds require the ASP.NET Core 11 runtime.
 
-The Meitou Rust dashboard reads the installed `GUI_Map.dds`. A green marker follows each connected player's first living selected
+The dashboard has seven tabs (Overview, Economy, Map, Chat, Players, History and Server). Use the arrow keys on a tab to switch views.
+The dashboard starts in the first browser language the client supports, falling back to English. The language menu remembers
+your choice in this browser and reloads the current tab. It does not change the server language, chat text or console commands.
+Server holds saves and the console. Save archives can be downloaded (`GET /api/saves/download?name=<slot>`) or uploaded as `.zip` files
+(`POST /api/saves/upload?name=<slot>[&overwrite=1]` with `X-Meitou: admin`, up to 512 MiB compressed and 2 GiB extracted). The address remembers the active tab.
+
+The property filters apply to both map markers and list entries, per owner within each town. Abandoned means a dissolved clan.
+The list includes [today's property finances](simulation.md#property-upkeep) for each visible faction at that marker.
+Minimum inactivity uses real days since the last observed connection of any clan member. Unknown times are excluded for a positive minimum.
+In both game maps, foreign level-zero outposts appear only at the closest multiplayer zoom tier. See [site cleanup](simulation.md#buildings).
+
+Map reads the installed `GUI_Map.dds`. A green marker follows each connected player's first living selected
 character in their faction. Brass shows their camera centre when no such character is selected. Players without either position have no marker.
-The server samples the markers at most four times a second and the page asks for them twice a second; players, bans, warnings and chat refresh every second.
+The server samples the markers at most four times a second and the page asks for them twice a second; players and chat refresh every second.
+Players also requests bans and warnings once a second while open.
 The mouse wheel zooms the map about the pointer (1x to 8x). Each nameplate sits at the free spot nearest its marker, clear of other nameplates and markers.
 
 The map also shows the players' property (`GET /api/property`, sampled every 5 seconds once asked): an orange marker for each player town, at
-its centre and named after it, and a blue one for each town where player factions own houses, each house named with its owner. Below the map
+its centre and named after it, and a blue one for each town where player factions own houses, each house named with its owner. In the property list
 each is listed with its owner (or how many factions own houses there) and buildings (alike ones counted, `Wall ×12`); a name centres the map on it. Checkboxes show or hide the players, the
-player towns and the owned city buildings, remembered in the browser.
+player towns and the owned city buildings, remembered in the browser. A search box filters all map markers and property entries by marker name.
 
-Chat shows the last 100 accepted lines across Global, Faction and Local chat in memory, each with the time the server accepted it
-(`hh:mm:ss` in the browser's time zone).
+Chat keeps the last 100 accepted lines in memory across channels, with local timestamps and the game's colours for names, channels,
+mentions and coordinates. Only Global is selected on page load. Toggle Global, Faction, Local, Coalition and Other (custom channels)
+to filter the transcript and unread count. Scroll up to pause following. New lines slide up and fade from 70% to full opacity unless
+reduced motion is enabled.
+Select a connected player to open their moderation controls. `GET /api/chat?latest=<id>` returns 204 while that line is still the newest.
 Send announces to everyone as the server. Moderate by player identity or use any [RCON command](#rcon) in Console. Each player row has Mute,
 Kick (connected players), Warn (a reason, required) and Ban. The right-hand pane is split in half: the bans over the warnings (`warnings --json`, every
 second), each with when, by whom, the reason and when the player confirmed it. A click on a player row picks that player and the warnings half shows theirs
@@ -135,24 +182,75 @@ alone (the row filled, its name brighter); a click anywhere else but in a dialog
 The page posts each line as a JSON string to `/api/rcon` with `X-Meitou: admin` and reads `/api/chat`.
 Both use the same HTTP login. Commands share the RCON dispatcher without opening a TCP RCON listener. Dedicated servers ignore the local TCP playtest channel. Host-game sessions and client playtests retain it.
 
-Server load draws two charts from when the server started (its last 24 hours at most): the world's average tick time in ms against the
-33.3 ms a tick has at 1x, and the updates sent to the players a second against the rate the server aims for (`--send-rate`,
-15 by default). The server keeps a sample every 10 seconds in memory, the figures of its `hub` log line; the page draws the medians of
-three or more samples and asks `GET /api/load` every 10 seconds (`since`: Unix seconds, for the samples after it). The tick time is a running
-average, so a stall of a second hardly shows.
+Server load keeps up to 24 hours of completed hub log windows (about 10 seconds each) in memory.
+**Loop work / tick** shows the [cadence controller](simulation.md#server-scaling)'s smoothed main-thread time per step, including replication
+capture and excluding frame limiting. The dashed line is its current threshold at the clock speed. Both are sampled at the window's end.
+The live heading shows the switch condition and any time left to sustain it. With Slowshift off the same comparison controls background work.
+The other charts show mean simulation time per tick against the 1x budget, effective game speed against 1x and updates sent per second
+against the configured send rate.
+**Chat characters / sample** shows the characters of the players' chat lines delivered in each window, and its heading the lines and
+characters in the shown history: a line counts once whatever its audience, a refused one not at all, the server's own lines (announcements,
+notices) not at all, and each Unicode code point is one character, spaces included, as translation services bill them.
+Amber shading marks slowshift. Each tick contributes its actual game duration (normally 33.3 ms, shifted 66.7 ms) to the window's
+mean budget and to effective speed (game seconds advanced per real second). A window without ticks shows a gap and zero speed.
+`GET /api/load` takes `since` (Unix seconds, exclusive). Rows give window end, simulation ms or null, sends/s, clients, budget ms, effective speed,
+loop work ms, threshold ms, chat lines and chat characters. Loop work, threshold and `/api/live`'s `workload` are null while paused or
+before a measurement.
 
-Live server stats, below the charts and collapsed until opened, shows the server's figures now (`ServerLive`). While it is open the page asks
-`GET /api/live` every second; the server samples once a second between ticks only while asked (the first request gets `204` and starts it),
-so a closed panel costs nothing. Rates are over the last five seconds.
+Overview shows live server figures (`ServerLive`) below the charts. While open it requests
+`GET /api/live` twice a second. The server samples at that rate between ticks while asked (the first request gets `204` and starts it),
+so a closed panel costs nothing. Process rates cover the last five seconds.
 - **Characters**, as the last tick counted them: simulated (alive in it and not dormant); stepped last tick (took a turn); the
   [far cadence](simulation.md#far-cadence) tiers, grouped by update period, excluding dormant characters; dormant (in a zone that is
   not loaded); left out (of players who are away or still joining, which no tick takes). And everyone in the world now.
 - **World**: active zones, loaded towns, squads, the buildings players built (`BuildingRegistry`), items on the ground.
-- **Tick**: the smoothed tick time, ticks a second, game speed, worker threads, and the last `tickprof` line's window as ms a tick by phase
-  and by system (the 8 largest), each bar its share of the tick.
+- **Clock now** shows the current cadence, slowshift, requested speed, target ticks/s, 1x budget, reduced background work and worker threads.
+  **Background NPCs** stays **Normal** during Slowshift. **Reduced** means [routine NPC work](simulation.md#server-scaling) slows separately
+  under sustained load with Slowshift disabled. Hover, focus or tap the information button for both meanings.
+- **Tick profile** and the simulation, speed and send headings average the current log window so far, using the last completed window
+  for the first half second.
+  Chart lines keep completed windows only.
+  The bars show that window's `tickprof` phases and eight largest systems as shares of the mean tick time.
 - **Network**: players, bytes a second (all, per player, the busiest), the `hub` line's running averages (capture, encode, fan-out, pump)
   and its counts of sends skipped and abandoned and frames dropped. The line's maxima are not read: reading one starts it over.
 - **Process**: uptime, cores busy, working set, managed heap, allocation rate, the GC's share of the time, collections by generation.
+
+### Economy monitoring
+
+Dedicated servers (without `--stop-with-host`) record economy statistics in `economy.sqlite3` under the server data folder,
+retained for 30 real UTC calendar days across restarts even with web administration disabled. Telemetry is read-only and never affects
+gameplay, saves, or state hashes.
+
+- **Access**: the dashboard **Economy** tab (`GET /api/economy?days=<1-30>`, default `7`, protected by the same admin auth) and RCON
+  `economy [--days <1-30>] [--json]` (default `7`).
+- **Circulating cats**: active player faction purses plus code-mod squad `OwnPurse` balances, reserved empty host faction balance (when
+  unplayed in Clans mode), and dissolved faction balances reported separately.
+- **Flows and reconciliation**: inflows (creation into player circulation), outflows (destruction or NPC sinks), internal player-to-player
+  transfers (zero net creation), NPC-only shopping, and `dissolved_exit`. `unattributedCats = (endCats - startCats) - (inflows - outflows -
+  dissolvedExits)` per loaded world. Server restarts with changed balances, save loads, and imports reset the live baseline (`baselineResets`).
+- **Trading volumes**: four mutually exclusive channels (`npc_to_npc`, `npc_to_player`, `player_to_npc`, `player_to_player`) with delivered vs
+  consumed units; trade-window buybacks are tracked separately (`buyback_buy`, `buyback_sell`) to avoid inflating volumes or cashflows.
+- **Item cashflows**: ranked by player sales revenue minus player purchase spend per item record over the window, with same-window buybacks
+  subtracted as reversals. The item cashflow report does not track inventory acquisition costs.
+- **Wealth and alerts**: Gini, median (p50), p90, mean, top-1 and top-10% shares, fixed histogram, active faction table, and deduplicated
+  1-hour unusual wealth growth alerts (`abs_jump_1h`, `rel_jump_1h`, `from_zero_1h`) with top-source attribution and cooldowns.
+- **Overhead**: O(1) in-memory aggregation flushed to SQLite every 60 seconds on a bounded background queue, periodic snapshots every 5 minutes,
+  and capped pending item (`2048`), reported faction (`200`), item (`25`), snapshot (`144`), and alert (`50`) counts.
+
+#### Player GDP
+
+The Economy tab, the `gdp` field of `GET /api/economy` and `economy gdp [--days <1-30>] [--faction <name-or-id>] [--json]`
+report player production in cats. The default window covers seven UTC calendar days including today so far.
+Growth compares the preceding equal window when retained and positive. Thirty-day growth is unavailable with 30 days of retention.
+A faction filter selects one exact name or record ID and keeps its share relative to all player factions.
+
+- Output uses the no-trader item value at completion, including crafted gear quality. The owner's faction receives the credit.
+  Natural resource nodes use the working character's faction. NPC factions and the reserved empty host seat are excluded.
+- Mining and manufacturing deduct recipe inputs per finished unit. Smelting deducts the items destroyed.
+  Farming credits crops that fit in output storage and deducts physical irrigation supplies when drawn. Negative values are possible.
+- New construction uses the house assessment less required materials. Upgrades, repairs, administrative town construction and free builds are excluded.
+- The leaderboard uses current member counts and cash for per-member output and wealth ratios. Imports and exports cover completed
+  player counter sales between factions. They affect the trade balance only. Loot, wages, price changes and transfers add no GDP.
 
 ### Character history
 
@@ -160,8 +258,8 @@ Web administration records player characters from the first observed tick in `ch
 The initial entry describes the character at load or first sight. Later entries record tasks, names, combat entry and exit, loss and recovery
 of consciousness, and death. Each includes real time, game time, faction and X/Z. The server assigns saved `LastingId` values so selecting a
 name follows the same character across renames and subsequent saves. History spans saves in that folder and has no automatic expiry.
-Each cheat or world edit via [RCON](#rcon) or the web console creates an `Admin` entry with the command line and no character.
-Read-only queries such as `characters`, `npcs` and `towns` leave no history entry.
+Each cheat, world edit, faction recovery, rename, kick or coalition change via [RCON](#rcon) or the web console creates an `Admin` entry with the command line and no character.
+Read-only queries such as `characters`, `npcs`, `towns`, `clans` and `coalitions` leave no history entry.
 
 `GET /api/history` accepts `q` (literal text, case-insensitive), `kind`, `character` (lasting ID) and `before` (exclusive row ID).
 The page shows 50 entries newest first. A 51st result indicates another page. Writes queue off the simulation thread and drain on graceful
@@ -184,7 +282,7 @@ on graceful shutdown. A full queue or storage error drops samples and logs a war
 ## RCON
 
 **Engine** (not in the original). Code: `src/Meitou.Game/Multiplayer/RconServer.cs`, `RconCommands.cs`, `RconCheats.cs`, `RconWorldEdits.cs`,
-`RconTargets.cs` in the same folder.
+`RconMembers.cs`, `RconLooks.cs`, `StopCountdown.cs`, `RconTargets.cs` in the same folder.
 
 A standard Valve Source RCON TCP listener (`mcrcon`, `rcon-cli`, game-server panels) enabled on `--server --listen` when both `--rcon-port <port>`
 (or `rconPort` in `meitou.server.json`) and `MEITOU_RCON_PASSWORD` (or `rconPassword` in `meitou.server.json`) are set. Binds to `127.0.0.1` by default (`--rcon-bind` / `rconBind` changes the
@@ -193,15 +291,33 @@ idle timeout, and per-IP brute-force lockout (5 wrong passwords lock the IP for 
 frame thread. The web console runs the same commands:
 
 - `help [command]`, `status [--json]`, `players [--json]`, `bans [search] [--json]`, `saves [--json]`
+- `economy gdp [--days <1-30>] [--faction <name-or-id>] [--json]` reports [player GDP](#player-gdp).
+- `economy [--days <1-30>] [--json]`: show economy stats, inflows/outflows by source, reconciliation, wealth distribution, active faction wealth, mutually exclusive trade volumes, item cashflows (with buyback reversals), and unusual wealth growth alerts (30 real days retained)
 - `warnings [player|identity] [--json]`: every warning, the newest first, or one player's (a name of a seat or of an earlier warning); JSON `id`,
   `identity`, `name`, `reason`, `by`, `at` and `seen` (once confirmed)
 - `say <text...>`: announces to every player in chat and on screen (admins in game can also type `/announce <text>` or `/say <text>`)
+- `tell <player|identity> <text...>` (alias `whisper`): sends a private server message to one online player in chat and on screen (not published to the dashboard chat transcript)
+- `channels [--json] | add <name> [--default] [--no-opt-out] [--invite-only] [--password <pw>] | set <name> [--default on|off] [--opt-out on|off] [--invite-only on|off] [--password <pw>|off] | delete <name> | allow-players <on|off> | global-opt-out <on|off> | reload`: lists or manages persistent custom chat channels and Global chat opt-out (`multiplayer/channels.json`)
 - `kick <player|identity>`, `ban <player|identity> <minutes|0> [reason...] [--no-ip | --ip <address>]`, `unban <player|identity|ip>`, `mute <player|identity>`, `unmute <player|identity>`, `warn <player|identity> <reason...>`: accepts `key_...`/`steam_...` or an unambiguous player name (quote names with spaces); `ban` bans by both identity and IP by default (`--no-ip` for identity only, `--ip <address>` for an explicit IP) and `unban` also accepts a banned IP; a warning is shown to the player at once, or when they next join, until they type "I understand" ([moderation](replication.md#moderation))
-- `unstuck <player|identity> [character|--all]`: immediately relocates a player's selected, named or all living characters to the nearest safe walkable spot outside foreign player towns
+- `unstuck <player|identity> [character|--all] [--release]`: immediately relocates a player's selected, named or all living characters to the nearest safe walkable spot outside foreign player towns (`--release` also frees imprisoned characters, including orphaned holds whose cage is gone)
 - `save [name]`: saves (default: `quicksave`) and waits until written to disk before replying
 - `load [name]`: validates and queues a save load (default: `quicksave`)
 - `import [name] [--reset-positions] [--no-buildings] [--no-research] [--no-dead-npcs] [--no-relations]`: validates and queues a save import into a fresh world (default: `quicksave`, keeping buildings, research, dead NPCs and relations, all player factions preserved); the web dashboard's Server saves panel also exposes **Import...** with the five carry-over checkboxes
-- `stop`: saves the world (as `shutdown`) and exits cleanly
+- `stop [--in <minutes> [reason...]] | stop cancel`: saves the world (as `shutdown`) and exits cleanly. `--in` (real minutes, fractions too, up to a
+  day) announces the time left and the reason at once and again at 60, 30, 15, 10, 5, 2 and 1 minutes, 30 and 10 seconds; a new countdown replaces
+  the running one, `stop` alone ends it early, `cancel` calls it off and says so. `status` shows the time left. A load does not end it
+- `clans [text] [--json]`: every player faction (id, name, cats, living characters) with its members' identities, roles and whether they are online. A
+  member not seated since the load is listed without a name; a vacant clan says `no members`
+- `givefaction <player|identity> <clan id|name|player>`: gives a faction no present player plays to a seated player or a waiting guest, as the host's
+  **Give** does ([recovery](replication.md#identity)); quote names with spaces
+- `recoverowner <player|identity>`: makes a connected player the owner of their faction, as the host's **Make owner**; the old owner becomes a leader
+- `clan rename <clan id|name|player> <new name...>`: renames a player faction, under the faction tab's name rules
+- `clan kick <player|identity>`: removes a member, the owner too (another member then owns it), never the only one. A member with a seat, present
+  or away, moves to a new clan as the owner's kick does it; one not seated since the load only loses their binding and joins as a new player, their
+  characters staying
+- `coalitions [--json]`: each coalition's id, name, member factions and leader
+- `coalition kick|leader|disband <clan id|name|player>`: takes the faction out (a leader's lead passes on first; the last member's coalition ends),
+  makes it the leader, or ends its coalition
 
 Cheats and world edits (the F10 menu's and the dev console's, always on). They apply at once, also while the server is paused (`World.ApplyOperatorCommands`,
 no time passes), as the seat of the player they name, so a faction cheat reaches that player's faction and never falls back to the first one. A player
@@ -219,13 +335,24 @@ Seats are not saved: after a load a player is found only once they have joined a
   (a `StatsEnumerated` name), `hunger <who> <1-300>`, `damage <who> <cut>`, `removelimb <who> [part id]`, `strip <who> [--backpack]`,
   `clear-bounties <who>`, `tp <who> <place>`
 - `kill --radius <m> <place> [--animals]`: everyone living within the radius (at most 2000 m) but player characters; animals only when asked
-- `give <who> "<item>" [qty] [quality] [--equip]`: each target gets the items (quantity 1-1000, quality 0-100); `--equip` wears one and fits a
+- `give <who> "<item>" [qty] [quality] [--equip] [--maker <id or name>] [--model <id or name>] [--level <n>]`: each target gets the items
+  (quantity 1-1000, quality 0-100, or exact weapon grade flags matching the dev console's `give`); `--equip` wears one and fits a
   robotic limb onto the stump of its slot (`removelimb` first; the dev console's `give --equip` does the same)
+- `clearcorpses [radius <x> <z>]`: removes dead non-player corpses (not carried or held) and severed limbs on the ground, everywhere or within the
+  radius of a point
+- `clearitems [radius <place> | --radius <m> <place>]`: removes dropped items on the ground (keeps building item-slot and camp/nest items),
+  everywhere or within the radius of a place
+- `rename <who> <new name...>`: one character or animal; 30 characters, the server's name script rule
+- `age <who> [0-1.5]`: shows or sets animals' age (1 is adult)
+- `looks <who> [filter]`: one character's appearance keys and values
+- `appearance <who> set <key> <value> [...]` (keys from `looks`, quoted when they hold spaces; `head`, `hair style` and `beard` take a name of the
+  race's, the last two also `none`), `copy <c:slot.gen>`, `race <name>` (playable ones), `sex male|female`: as the debug menu's Edit characters
+  window, values are limited to the race's ranges and a new race drops gear it cannot wear. Humans only
 - `remove <who>`: takes characters out of the world at once, living or dead, with what they carry, as a decayed corpse goes (no removal veto
   is asked: it is no engine removal)
 - `recruit <player> --id <c:slot.gen>`: the character joins the player's faction (refused with the game's reason, as the F10 Recruit row)
 - `money <player> [delta]`, `research <player> all|reset|"<tech>" [--forget]`, `cheat <player> <switch> <on|off>` (`stats1000`, `autoheal`,
-  `gigachad`, `onepunch`, `nostumble`, `guard [--radius <m>] [--animals]`): per faction. Not Move instantly: a client takes it only in an admin's
+  `gigachad`, `onepunch`, `nostumble`, `guard [--radius <m>] [--animals]`, `hidename`, `controlnpcs`): per faction, `hidename` and `controlnpcs` per seat. Not Move instantly: a client takes it only in an admin's
   session
 - `spawn "<record>" <place> [--count <n>] [--faction <id|name|hostile> | --player <p>]`: a character, animal or squad template; with `--player`
   they join that player's squads (`DebugSpawn`'s `player` faction is the giving seat's, so a server admin's F10 spawns in the player faction join
@@ -240,10 +367,11 @@ Seats are not saved: after a load a player is found only once they have joined a
   puts it back to 1x for the votes to set; not saved
 - `towns [text]`: numbers, names, owners and positions (no nest markers); `property <building id|town number|outpost name> <player>`: gives a
   house, outpost building or outpost to the player's faction, as an accepted offer does (refused while an offer, sale or reclaim holds it)
-- `reclaim <house id> | --player <player|clan> [town] [--list]`: reclaims town houses for their towns by
+- `reclaim <house id> | --player <player|clan> [town] [--list | --now]`: reclaims town houses for their towns by
   [eminent domain](simulation.md#eminent-domain), as an admin's Reclaim on the house panel: one house, or every house the player's faction (or a
   clan by id or name, for a player not seated since the load) holds in towns no human faction owns, in one town when named; the town pays the
-  holder the compensation after the server's `reclaimNotice`. `--list` lists them with ids and compensations instead
+  holder the compensation after the server's `reclaimNotice`. `--now` skips the notice and also completes already pending town reclaims at once;
+  `--list` lists them with ids and compensations instead
 - `ruin <house id>`: makes a town house no player holds a ruin again (a reclaimed one: a clan's rebuild site goes, as
   a code mod's `SetRuined` ruins one: fixtures, item slots and their contents with it); refused while a player holds it
 - `respawnvendor <town>|--all [--squads]` (`vendorRespawn` on): every shop of the town (`--all`: of every town) without its vendor skips the rest of its day
@@ -257,5 +385,8 @@ Seats are not saved: after a load a player is found only once they have joined a
 - `build "<building>" <x> <z> --player <p> [--yaw <deg>]`: a finished building owned by the player's faction, as the level editor places one;
   `dismantle <building id>`: confirmed dismantle of a player-built building at once with material refund (follows a wall piece to its root,
   destroys interior furniture, refuses level buildings, town-built sites, active leases and non-furniture mounted children);
+  `dismantle --all [--player <player|clan>]` or `dismantle <place> --radius <m> [--player <player|clan>]`: dismantles matching player-built
+  buildings (children before parents, skipping leased and ineligible mounted sites), puts refunded ingredients into each owner faction's
+  persistent claimable stash (accessible anywhere from the top HUD banner), and notifies players immediately and on login;
   `unbuild <building id>`: removes a player-built one and what is mounted in it, without refund
 - `restartclan <player>` (free clans): restarts the player in a new clan, as the title menu's restart does; a clan they were alone in dies and is dissolved

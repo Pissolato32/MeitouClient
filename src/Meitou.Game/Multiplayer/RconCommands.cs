@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Meitou.Game.DevTools.Agents;
 using Meitou.Game.Host;
 using Meitou.Game.Host.Steamworks;
 using Meitou.Simulation;
@@ -33,9 +34,14 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
         ("help", "help [command]", "list commands or show one command's usage"),
         ("status", "status [--json]", "server version, connected players, game day/clock and pause state"),
         ("players", "players [--json]", "list all seats with identity, faction, ping and mute state"),
+        ("economy", "economy [gdp [--faction <name-or-id>]] [--days <1-30>] [--json]",
+            "show economy stats, inflows/outflows, reconciliation, wealth, trading volume, item cashflows and alerts"),
         ("bans", "bans [search] [--json]", "list active bans, optionally filtered by text"),
         ("warnings", "warnings [player|identity] [--json]", "list every warning, newest first, or one player's"),
         ("say", "say <text...>", "announce text to every player in chat and on screen"),
+        ("tell", "tell <player|identity> <text...>", "send a private server message to one online player (alias: whisper)"),
+        ("channels", "channels [--json | add | set | delete | allow-players | global-opt-out | reload]",
+            "manage persistent custom chat channels and Global chat opt-out"),
         ("kick", "kick <player|identity>", "disconnect a player and refuse joins for 10 minutes"),
         ("ban", "ban <player|identity> <minutes|0> [reason...] [--no-ip | --ip <address>]",
             "ban a player by identity and IP for N minutes (0: permanent)"),
@@ -43,13 +49,15 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
         ("warn", "warn <player|identity> <reason...>", "warn a player: shown now or at their next join until they type 'I understand'"),
         ("mute", "mute <player|identity>", "mute a player in chat"),
         ("unmute", "unmute <player|identity>", "unmute a player in chat"),
-        ("unstuck", "unstuck <player|identity> [character|--all]", "relocate a player's selected, named or all living characters to a safe spot"),
+        ("unstuck", "unstuck <player|identity> [character|--all] [--release]",
+            "relocate a player's selected, named or all living characters to a safe spot (--release also frees imprisoned characters)"),
         ("saves", "saves [--json]", "list available saves on the server"),
         ("save", "save [name]", "save the world (default: quicksave) and wait until written"),
         ("load", "load [name]", "load a save (default: quicksave)"),
         ("import", "import [name] [--reset-positions] [--no-buildings] [--no-research] [--no-dead-npcs] [--no-relations]",
             "import a save into a fresh world (default: quicksave, keeping buildings, research, dead NPCs and relations)"),
-        ("stop", "stop", "save the world and shut the server down cleanly"),
+        ("stop", "stop [--in <minutes> [reason...]] | stop cancel",
+            "save the world and shut the server down cleanly, now or after a countdown announced to the players"),
     ];
 
     /// <summary>
@@ -64,9 +72,19 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
         word => host.DevConsoleHost.ForceSimWeather(word));
 
     /// <summary>
-    /// The read-only cheat and world-edit commands, which <see cref="Audit"/> does not record.
+    /// The clans' members and coalitions.
     /// </summary>
-    static readonly string[] Queries = ["characters", "npcs", "towns", "buildings"];
+    readonly RconMembers _members = new(() => host.ServerHub?.Hub, () => Scope(host));
+
+    /// <summary>
+    /// Characters' names, ages and looks.
+    /// </summary>
+    readonly RconLooks _looks = new(() => Scope(host));
+
+    /// <summary>
+    /// The read-only commands of those groups, which <see cref="Audit"/> does not record.
+    /// </summary>
+    static readonly string[] Queries = ["characters", "npcs", "towns", "buildings", "clans", "coalitions", "looks"];
 
     /// <summary>
     /// Records a cheat or world edit that was carried out (the web console's history, docs/dedicated-server.md "History"); null: none.
@@ -97,7 +115,7 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
 
         string cmd = FirstWord(trimmed).ToLowerInvariant();
         string rest = trimmed.Length > cmd.Length ? trimmed[cmd.Length..].TrimStart() : "";
-        if (log) Console.WriteLine($"rcon      cmd: {trimmed}");
+        if (log) Console.WriteLine($"rcon      cmd: {RedactForLog(cmd, trimmed)}");
 
         switch (cmd)
         {
@@ -107,6 +125,13 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
             case "say":
                 reply(Say(rest));
                 return;
+            case "tell":
+            case "whisper":
+                reply(Tell(rest));
+                return;
+            case "channels":
+                reply(Channels(rest));
+                return;
             case "save":
                 BeginSave(Unquote(rest), reply, stopAfter: false);
                 return;
@@ -114,7 +139,7 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
                 reply(Load(Unquote(rest)));
                 return;
             case "stop":
-                BeginStop(reply);
+                Stop(Tokenize(rest), reply);
                 return;
         }
 
@@ -131,6 +156,7 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
         {
             "status" => Status(args),
             "players" => Players(args),
+            "economy" => Economy(args),
             "bans" => Bans(args),
             "warnings" => Warnings(args),
             "saves" => Saves(args),
@@ -147,14 +173,15 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
     }
 
     /// <summary>
-    /// Runs <paramref name="cmd"/> when it is a cheat or world edit: false for any other. A cheat that throws replies with the error and leaves the
+    /// Runs <paramref name="cmd"/> when it is a cheat, a world edit or a members' command: false for any other. A cheat that throws replies with the error and leaves the
     /// server running (its operator step has put the table back between ticks).
     /// </summary>
     bool TryCheat(string cmd, List<string> args, out string reply)
     {
         try
         {
-            return _cheats.TryRun(cmd, args, out reply) || _edits.TryRun(cmd, args, out reply);
+            return _cheats.TryRun(cmd, args, out reply) || _edits.TryRun(cmd, args, out reply) || _members.TryRun(cmd, args, out reply)
+                || _looks.TryRun(cmd, args, out reply);
         }
         catch (Exception e) when (e is InvalidOperationException or ArgumentException or KeyNotFoundException or NullReferenceException
             or IndexOutOfRangeException)
@@ -175,6 +202,8 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
     static string Help(string topic)
     {
         var entries = HelpEntries
+            .Concat(RconMembers.HelpEntries)
+            .Concat(RconLooks.HelpEntries)
             .Concat(RconCheats.HelpEntries)
             .Concat(RconWorldEdits.HelpEntries)
             .ToArray();
@@ -209,8 +238,9 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
         string cap = maxPlayers > 0 ? $"/{maxPlayers}" : "";
         string names = online.Length > 0 ? $" ({string.Join(", ", online)})" : "";
         string pauseText = paused ? " [PAUSED]" : "";
+        string stopText = _countdown is { } countdown ? $"\nstopping in {countdown.LeftText}" : "";
         return string.Create(CultureInfo.InvariantCulture,
-            $"version: {version}\nplayers: {online.Length}{cap}{names}\ntime: day {clock.Day} {clock.TimeText}{(clock.IsDaytime ? " day" : " night")}{pauseText}");
+            $"version: {version}\nplayers: {online.Length}{cap}{names}\ntime: day {clock.Day} {clock.TimeText}{(clock.IsDaytime ? " day" : " night")}{pauseText}{stopText}");
     }
 
     /// <summary>
@@ -255,26 +285,39 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
     }
 
     /// <summary>
+    /// The <c>economy</c> command: read-only server economy report in plain text or JSON (<c>--json</c>), over 1 to 30 real days (default 7).
+    /// </summary>
+    string Economy(List<string> args)
+    {
+        if (host.ServerHub?.Economy is not { } economy) return "error: economy monitoring is not running";
+
+        const string usage = "usage: economy [gdp [--faction <name-or-id>]] [--days <1-30>] [--json]";
+        bool gdp = args.Count > 0 && args[0].Equals("gdp", StringComparison.OrdinalIgnoreCase);
+        if (gdp) args.RemoveAt(0);
+
+        bool json = RconTargets.TakeFlag(args, "--json");
+        int days = 7;
+        if (!RconTargets.TakeOption(args, "--days", out string? daysText, out string error)) return $"error: {error}";
+        if (daysText is not null && (!int.TryParse(daysText, NumberStyles.Integer, CultureInfo.InvariantCulture, out days)
+            || days is < 1 or > Administration.EconomyStore.RetentionDays))
+            return usage;
+
+        string? faction = null;
+        if (gdp && !RconTargets.TakeOption(args, "--faction", out faction, out error)) return $"error: {error}";
+        if (args.Count > 0) return usage;
+        if (gdp) return economy.ReportGdp(days, faction, json);
+
+        return json ? economy.ReportJson(days) : economy.ReportText(days);
+    }
+
+    /// <summary>
     /// JSON representation of <see cref="Players"/>, matching the control channel's <c>server-players</c> schema.
     /// </summary>
     static string PlayersJson(IReadOnlyList<HostPlayer> players) =>
         WriteJson(w =>
         {
             w.WriteStartArray();
-            foreach (var p in players)
-            {
-                w.WriteStartObject();
-                w.WriteNumber("seat", p.Seat);
-                w.WriteString("identity", p.PlayerId);
-                w.WriteString("name", p.Name);
-                w.WriteString("faction", p.Faction);
-                w.WriteNumber("ping", p.PingMs);
-                w.WriteBoolean("host", p.IsHost);
-                w.WriteBoolean("connected", p.Connected);
-                w.WriteBoolean("muted", p.Muted);
-                w.WriteEndObject();
-            }
-
+            foreach (var p in players) AgentModeration.WritePlayer(w, p);
             w.WriteEndArray();
         });
 
@@ -312,19 +355,7 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
         WriteJson(w =>
         {
             w.WriteStartArray();
-            foreach (var ban in bans)
-            {
-                w.WriteStartObject();
-                w.WriteString("identity", ban.PlayerId);
-                w.WriteString("name", ban.Name);
-                if (ban.Ip is { Length: > 0 }) w.WriteString("ip", ban.Ip);
-                w.WriteString("reason", ban.Reason);
-                w.WriteString("by", ban.ByName);
-                w.WriteString("at", new DateTime(ban.AtUtcTicks, DateTimeKind.Utc));
-                if (ban.UntilUtcTicks > 0) w.WriteString("until", new DateTime(ban.UntilUtcTicks, DateTimeKind.Utc));
-                w.WriteEndObject();
-            }
-
+            foreach (var ban in bans) AgentModeration.WriteBan(w, ban);
             w.WriteEndArray();
         });
 
@@ -400,6 +431,30 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
 
         var result = hub.Announce(text);
         return result == HostResult.Ok ? "announced" : $"error: {result}";
+    }
+
+    /// <summary>
+    /// The <c>tell</c> / <c>whisper</c> command: sends <paramref name="rest"/>'s message privately to one online player as the server.
+    /// </summary>
+    string Tell(string rest)
+    {
+        if (Hub() is not { } hub) return "error: server hub is not running";
+        if (!SplitFirstArg(rest, out string target, out string text)) return "usage: tell <player|identity> <text...>";
+        if (!ResolvePlayer(hub, target, out string identity, out string error)) return $"error: {error}";
+
+        var result = hub.Tell(identity, text);
+        if (result == HostResult.NoSuchPlayer) return $"error: player '{target}' is not online";
+        return result == HostResult.Ok ? $"sent ({identity})" : $"error: {result}";
+    }
+
+    /// <summary>
+    /// The <c>channels</c> command: lists or edits persistent custom chat channels and Global opt-out.
+    /// </summary>
+    string Channels(string args)
+    {
+        if (Hub() is not { } hub) return "error: server hub is not running";
+
+        return hub.ChatChannelsRcon(args);
     }
 
     /// <summary>
@@ -544,11 +599,13 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
     }
 
     /// <summary>
-    /// The <c>unstuck</c> command: immediately relocates a player's selected, named or all living characters to a safe walkable spot.
+    /// The <c>unstuck</c> command: immediately relocates a player's selected, named or all living characters to a safe walkable spot. With
+    /// <c>--release</c>, also releases imprisoned characters (including orphaned holds whose cage is gone).
     /// </summary>
     string Unstuck(List<string> args)
     {
-        if (args.Count is < 1 or > 2) return "usage: unstuck <player|identity> [character|--all]";
+        bool release = RconTargets.TakeFlag(args, "--release");
+        if (args.Count is < 1 or > 2) return "usage: unstuck <player|identity> [character|--all] [--release]";
 
         var world = host.LocalSession.World;
         if (world.SystemOf<PlayerSystem>() is not { } players) return "error: player system is not available";
@@ -559,7 +616,7 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
         if (!RconTargets.Members(world, seat, all ? null : filter, all, living: filter is null ? null : true, out var targets, out error))
             return $"error: {error}";
 
-        var results = players.UnstuckNow(world, targets);
+        var results = players.UnstuckNow(world, targets, release);
         var sb = new StringBuilder();
         foreach (var r in results)
         {
@@ -581,7 +638,7 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
     /// Resolves <paramref name="query"/> as an explicit identity (<c>key_...</c> / <c>steam_...</c>) or an unambiguous player name in
     /// <see cref="ReplicationHub.Players"/>.
     /// </summary>
-    static bool ResolvePlayer(ReplicationHub hub, string query, out string identity, out string error)
+    internal static bool ResolvePlayer(ReplicationHub hub, string query, out string identity, out string error)
     {
         if (IsIdentity(query))
         {
@@ -631,7 +688,7 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
     /// <summary>
     /// Accepts a single matching identity or returns a clear not-found / ambiguous error listing the candidates.
     /// </summary>
-    static bool PickSingle(string query, string noun, string[] ids, out string identity, out string error)
+    internal static bool PickSingle(string query, string noun, string[] ids, out string identity, out string error)
     {
         string[] unique = [.. ids.Distinct(StringComparer.Ordinal)];
         if (unique.Length == 1)
@@ -671,6 +728,11 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
     /// Active deferred save or stop command waiting for <see cref="GameSaves"/> to finish writing.
     /// </summary>
     PendingSave? _pendingSave;
+
+    /// <summary>
+    /// The announced stop that is running down; null: none.
+    /// </summary>
+    StopCountdown? _countdown;
 
     /// <summary>
     /// Clock timestamp when the <c>stopping</c> reply was sent and the shutdown flush timer began (0: not stopping).
@@ -719,6 +781,7 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
             return;
         }
 
+        StepCountdown();
         if (_pendingSave is not { } pending) return;
 
         bool queued = host.Saves.QuickSaveRequested || host.Saves.SaveRequestedFolder is not null || host.Saves.HostSaveRequested is not null;
@@ -756,6 +819,81 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
     }
 
     /// <summary>
+    /// The <c>stop</c> command: at once, with <c>--in</c> after a countdown (a new one replaces the one running), or <c>cancel</c> to call the
+    /// countdown off.
+    /// </summary>
+    void Stop(List<string> args, Action<string> reply)
+    {
+        const string usage = "usage: stop [--in <minutes> [reason...]] | stop cancel";
+        if (!RconTargets.TakeOption(args, "--in", out string? wait, out string error))
+        {
+            reply($"error: {error}");
+            return;
+        }
+
+        if (wait is not null)
+        {
+            bool fits = RconTargets.Number(wait, out float minutes) && minutes > 0 && minutes <= StopCountdown.MaxMinutes;
+            reply(fits ? StartCountdown(minutes, string.Join(' ', args)) : $"{usage} (up to {StopCountdown.MaxMinutes} minutes)");
+            return;
+        }
+
+        if (args is [var word] && word.Equals("cancel", StringComparison.OrdinalIgnoreCase))
+        {
+            reply(CancelCountdown());
+            return;
+        }
+
+        if (args.Count > 0)
+        {
+            reply(usage);
+            return;
+        }
+
+        BeginStop(reply);
+    }
+
+    /// <summary>
+    /// Starts the countdown of an announced stop; its first announcement goes out now.
+    /// </summary>
+    string StartCountdown(float minutes, string reason)
+    {
+        if (_stoppingSince != 0 || _pendingSave is { StopAfter: true }) return "error: already stopping";
+        if (Hub() is not { } hub) return "error: server hub is not running";
+
+        var countdown = new StopCountdown(TimeSpan.FromMinutes(minutes), reason);
+        var announced = hub.Announce(countdown.Announcement);
+        if (announced != HostResult.Ok) return $"error: {announced} (is the reason too long for a chat message?)";
+
+        _countdown = countdown;
+        return $"stopping in {countdown.LeftText} ('stop cancel' calls it off)";
+    }
+
+    /// <summary>
+    /// Calls the countdown off and tells the players.
+    /// </summary>
+    string CancelCountdown()
+    {
+        if (_countdown is null) return "error: no stop is counting down";
+
+        _countdown = null;
+        Hub()?.Announce(Loc.Tr("The server is not stopping after all."));
+        return "stop cancelled";
+    }
+
+    /// <summary>
+    /// Announces the countdown's marks and stops the server at its end, once a save already being written has finished.
+    /// </summary>
+    void StepCountdown()
+    {
+        if (_countdown is not { } countdown) return;
+        if (countdown.TakeMark()) Hub()?.Announce(countdown.Announcement);
+        if (!countdown.Over || _pendingSave is not null || host.Saves.RequestPending || host.Saves.Busy()) return;
+
+        BeginStop(reply => Console.WriteLine($"rcon      stop countdown: {reply}"));
+    }
+
+    /// <summary>
     /// Starts a graceful shutdown: saves the world first when available, then replies and signals <see cref="StopRequested"/>.
     /// </summary>
     void BeginStop(Action<string> reply)
@@ -766,6 +904,7 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
             return;
         }
 
+        _countdown = null;
         if (!host.Saves.SavesAvailable(out _) || !host.LocalSession.World.Player.Exists)
         {
             reply("stopping (no save)");
@@ -889,7 +1028,7 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
     /// <summary>
     /// Serializes a JSON payload using <paramref name="write"/>.
     /// </summary>
-    static string WriteJson(Action<Utf8JsonWriter> write)
+    internal static string WriteJson(Action<Utf8JsonWriter> write)
     {
         using var stream = new MemoryStream();
         using (var w = new Utf8JsonWriter(stream)) write(w);
@@ -907,10 +1046,72 @@ sealed class RconCommands(GameHost host, ServerHostActions hostActions, ServerCl
     }
 
     /// <summary>
+    /// Redacts plaintext channel passwords from logged <c>channels</c> RCON commands while keeping <c>--password off</c> readable.
+    /// </summary>
+    internal static string RedactForLog(string cmd, string trimmed)
+    {
+        if (cmd != "channels") return trimmed;
+
+        var tokens = Tokenize(trimmed);
+        bool redacted = false;
+        for (int i = 0; i < tokens.Count - 1; i++)
+        {
+            if (!tokens[i].Equals("--password", StringComparison.OrdinalIgnoreCase)) continue;
+            if (tokens[i + 1].Equals("off", StringComparison.OrdinalIgnoreCase)) continue;
+
+            tokens[i + 1] = "***";
+            redacted = true;
+            i++;
+        }
+
+        if (!redacted) return trimmed;
+        return string.Join(' ', tokens.Select(t => t.Contains(' ') ? $"\"{t}\"" : t));
+    }
+
+    /// <summary>
     /// Removes one pair of surrounding double quotes when the whole argument is quoted.
     /// </summary>
     static string Unquote(string text) =>
         text.Length >= 2 && text[0] == '"' && text[^1] == '"' ? text[1..^1].Trim() : text.Trim();
+
+    /// <summary>
+    /// Splits off the first argument (supporting double quotes with <c>\"</c> / <c>\\</c> escapes) and leaves the rest of the line verbatim.
+    /// </summary>
+    static bool SplitFirstArg(string text, out string first, out string remainder)
+    {
+        (first, remainder) = ("", "");
+        if (text.Length == 0) return false;
+
+        int i = 0;
+        if (text[0] == '"')
+        {
+            var sb = new StringBuilder();
+            bool closed = false;
+            for (i = 1; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c == '\\' && i + 1 < text.Length && text[i + 1] is '"' or '\\') sb.Append(text[++i]);
+                else if (c == '"')
+                {
+                    closed = true;
+                    i++;
+                    break;
+                }
+                else sb.Append(c);
+            }
+
+            if (!closed || sb.Length == 0) return false;
+            first = sb.ToString();
+        }
+        else
+        {
+            while (i < text.Length && !char.IsWhiteSpace(text[i])) i++;
+            first = text[..i];
+        }
+
+        remainder = text[i..].Trim();
+        return first.Length > 0 && remainder.Length > 0;
+    }
 
     /// <summary>
     /// Splits <paramref name="text"/> on whitespace while keeping double-quoted strings (with <c>\"</c> escapes) as single tokens.

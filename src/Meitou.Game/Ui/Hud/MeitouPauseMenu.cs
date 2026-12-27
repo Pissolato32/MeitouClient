@@ -7,7 +7,7 @@ namespace Meitou.Game.Ui.Hud;
 
 /// <summary>
 /// Native Meitou UI Escape Pause Menu (<c>"menu"</c>) and gameplay <c>PAUSED</c> top banner: weathered dark rust plates matching the Meitou HUD
-/// and title theme while preserving Kenshi's iconic big western stamp font (<c>MailartRubberstamp-Regular.ttf</c>) for <c>PAUSED</c>.
+/// and title theme while preserving Kenshi's iconic big western stamp font, or the game's own for the language, for <c>PAUSED</c>.
 /// </summary>
 internal sealed class MeitouPauseMenu
 {
@@ -95,6 +95,7 @@ internal sealed class MeitouPauseMenu
                 || player.FaithfulScreens.IsOpen("stats")
                 || player.FaithfulScreens.IsOpen("prospect")
                 || player.FaithfulScreens.IsOpen(ExchangeWindow.ScreenId)
+                || player.FaithfulScreens.IsOpen(DismantleStashWindow.ScreenId)
                 || player.NativeFrontendDialogActive;
             if (hidden)
             {

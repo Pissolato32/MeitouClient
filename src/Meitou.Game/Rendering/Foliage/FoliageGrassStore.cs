@@ -89,6 +89,27 @@ sealed class FoliageGrassStore
     public ReflectedProgram? GpuProgram { get; }
 
     /// <summary>
+    /// <see cref="GpuProgram"/> for this frame's lighting specialization (<see cref="LeanLighting.Mode"/>), each variant made on first use.
+    /// </summary>
+    public ReflectedProgram ColourProgram
+    {
+        get
+        {
+            var mode = LeanLighting.Mode;
+            if (mode == LightingMode.Full) return GpuProgram!;
+            if (_colourPrograms.TryGetValue(mode, out var program)) return program;
+
+            return _colourPrograms[mode] = new ReflectedProgram(_gpu, Frame!, FoliageGrassShaders.GrassVertexGpu(),
+                FoliageGrassShaders.GrassFragmentGpu(mode), "foliage grass gpu" + LeanLighting.Suffix(mode), FoliageShaders.InstanceLocation);
+        }
+    }
+
+    /// <summary>
+    /// Specialized GPU blade colour programs cached by <see cref="LightingMode"/>.
+    /// </summary>
+    readonly Dictionary<LightingMode, ReflectedProgram> _colourPrograms = [];
+
+    /// <summary>
     /// The GPU path's blade program of the motion pass (null without the kernels).
     /// </summary>
     public ReflectedProgram? MotionGpuProgram { get; }
@@ -154,13 +175,13 @@ sealed class FoliageGrassStore
         ulong budget = guard is { BudgetBytes: > 0 } g ? (ulong)g.BudgetBytes : _gpu.VideoMemoryBudget;
         bool guarded = guard?.Active == true;
         float range = guard is { Active: true } active ? grassRange * active.RangeScale : grassRange;
-        int cap = StoreScale(range, guarded ? 1 : areas, budget);
+        int cap = StoreScale(range, guarded ? 1 : areas, budget), next = Math.Min(_grassStoreScale * 2, cap);
+        CanGrow = _grassStoreScale < cap && !GpuContext.DiagNoGrow && !guarded && next > _grassStoreRefused;
 
         if (Full && _grassStoreScale < cap)
         {
             _shrinkSince = 0;
-            int next = Math.Min(_grassStoreScale * 2, cap);
-            if (GpuContext.DiagNoGrow || guarded || next <= _grassStoreRefused) return;
+            if (!CanGrow) return;
 
             if (guard is { } vram && !vram.AllowsGrowth(GrassArenaBytes * (ulong)next))
             {
@@ -236,7 +257,11 @@ sealed class FoliageGrassStore
     bool Resize(int scale, Dictionary<ZoneCoordinate, FoliageZoneState> zones)
     {
         bool keep = Fits(scale);
-        if (!keep) DropAllPages(zones);
+        if (!keep)
+        {
+            DropAllPages(zones);
+            DropVersion++;
+        }
         Replace(scale, keep);
         return keep;
     }
@@ -251,6 +276,8 @@ sealed class FoliageGrassStore
             foreach (var page in state.Pages.Values)
             {
                 page.Dropped = true;
+                if (page.Buffers is { } buffers)
+                    for (int i = 0; i < buffers.Length; i++) buffers[i].Dropped = true;
                 (page.PendingBlades, page.PendingPrefixes, page.Buffers) = (null, null, null);
             }
             state.Pages.Clear();
@@ -277,6 +304,7 @@ sealed class FoliageGrassStore
             MeshMotionGpu = ArenaMesh(MotionGpuProgram);
         }
         Full = false;
+        StoreVersion++;
         Version++;
         _gpu.DeferDelete(old.Dispose);
     }
@@ -318,15 +346,31 @@ sealed class FoliageGrassStore
     readonly Stack<int> _freeGrassZones = [];
 
     /// <summary>
+    /// Bumped only when the backing <see cref="Store"/> is replaced (<see cref="Replace"/>).
+    /// </summary>
+    public int StoreVersion { get; private set; }
+
+    /// <summary>
     /// Bumped by every change the page walk (<see cref="FoliageRenderer.UpdateGrass"/>) reads besides the eye and the kept points: a zone laid out
     /// or dropped, a page freed or attached, the store replaced.
     /// </summary>
     public int Version { get; private set; }
 
     /// <summary>
+    /// Bumped whenever any grass page buffer is dropped or the arena is replaced without keeping pages, so traced grass invalidates stale
+    /// caches immediately.
+    /// </summary>
+    public int DropVersion { get; private set; }
+
+    /// <summary>
     /// The store had no room for the last page tried (<see cref="TryQueuePage"/>).
     /// </summary>
     public bool Full { get; set; }
+
+    /// <summary>
+    /// A full store will be replaced by a larger one (<see cref="Grow"/>, as of its last call).
+    /// </summary>
+    public bool CanGrow { get; private set; }
 
     /// <summary>
     /// A page was tried while the store was full this frame (cleared each frame by the page walk).
@@ -381,6 +425,7 @@ sealed class FoliageGrassStore
     public void FreePage(FoliageGrassPage page)
     {
         Version++;
+        DropVersion++;
         page.Dropped = true;   // an upload still queued for it frees what it made instead of attaching it
         page.PendingBlades = null;
         page.PendingPrefixes = null;
@@ -395,8 +440,10 @@ sealed class FoliageGrassStore
     public void ReleaseBuffers(FoliageGrassBuffer[] buffers)
     {
         if (Disposing) return;
+        DropVersion++;
         foreach (var b in buffers)
         {
+            b.Dropped = true;
             if (b.Store?.Current != Store) continue;
             if (b.Slot >= 0) Store.FreeSlot(b.Slot);
             if (!b.Range.IsEmpty) Store.FreeBlades(b.Range);
@@ -434,7 +481,7 @@ sealed class FoliageGrassStore
         float z0 = state.Z0 + key / FoliageRenderer.PagesPerZone * FoliageRenderer.PageSize;
         SpanHeights(state, page, blades, floats);
         float pageMinY = page.MinY, pageMaxY = page.MaxY;
-        int slabBlades = FoliageRenderer.SlabBytes / FoliageGrassGpu.BladeBytes;
+        int slabBlades = (FoliageRenderer.SlabBytes / 4) / FoliageGrassGpu.BladeBytes;
         for (int i = 0; i < buffers.Length; i++)
         {
             var b = buffers[i];
@@ -482,6 +529,7 @@ sealed class FoliageGrassStore
                     Count = (uint)b.Count, Zone = zone, Local = (uint)i, Tie = serial << 8 | (uint)i, Born = born }, b.Prefixes);
             }
             page.Buffers = buffers;
+            state.GrassVersion++;
             Version++;
         });
         return true;
@@ -576,6 +624,8 @@ sealed class FoliageGrassStore
     {
         Disposing = true;
         GpuProgram?.Dispose();
+        foreach (var program in _colourPrograms.Values) program.Dispose();
+        _colourPrograms.Clear();
         MotionGpuProgram?.Dispose();
         Frame?.Dispose();
         Store.Dispose();

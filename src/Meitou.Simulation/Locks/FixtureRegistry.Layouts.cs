@@ -31,7 +31,12 @@ public sealed partial class FixtureRegistry
             foreach (var b in site.Buildings.ToList())
             {
                 if (Saved.GetValueOrDefault(b.Key) is { } saved && saved.Strings.TryGetValue(ResidentRuins.InteriorKey, out string? interior))
-                    Relay(world, data, site.Index, b, interior, saved.Strings.GetValueOrDefault(ResidentRuins.ExteriorKey, ""));
+                {
+                    // The level editor's own copy of the saved layout stays: the save names it by the layout it was made from.
+                    string exterior = saved.Strings.GetValueOrDefault(ResidentRuins.ExteriorKey, "");
+                    Relay(world, data, site.Index, b, EditedLayouts.Kept(b.LayoutName(exterior: false), interior),
+                        EditedLayouts.Kept(b.LayoutName(exterior: true), exterior));
+                }
                 else if (resident is not null && world.SavedZones.Contains(b.Zone) && !HumanOwned(data, site.Index, b, world)
                     && TryResidentLayout(resident, b, out var fallback) && b.InteriorLayouts.Contains(fallback.Interior))
                     Relay(world, data, site.Index, b, fallback.Interior, fallback.Exterior);
@@ -98,12 +103,7 @@ public sealed partial class FixtureRegistry
     void RelayTown(World world, PopulationData data, int site, IReadOnlySet<string> keys)
     {
         var town = data.Sites[site];
-        int factionIndex = data.FactionOfSite(site);
-        var faction = factionIndex >= 0 ? data.FactionRecord(factionIndex) : null;
-        string? playerId = data.PlayerFaction >= 0 ? data.FactionRecord(data.PlayerFaction).Id : null;
-        int player = data.PlayerFactionOf(world);
-        var homes = ResidentRuins.HomeTemplates(data.Db, town.Town, faction, town.Buildings, playerId, data.PlayerOwnedIn(world, site),
-            data.ResidentAdmit(site, player));
+        var homes = HomesIn(world, data, site, town.Buildings);
         foreach (var b in town.Buildings.ToList())
         {
             if (!keys.Contains(b.Key)) continue;
@@ -113,6 +113,21 @@ public sealed partial class FixtureRegistry
                 Relay(world, data, site, b, b.LayoutName(exterior: false), b.LayoutName(exterior: true), b.LevelNaming);
             else Relay(world, data, site, b, b.LevelLayouts.Interior, b.LevelLayouts.Exterior, b.LevelNaming);
         }
+    }
+
+    /// <summary>
+    /// The templates town <paramref name="site"/>'s residents are housed by in <paramref name="buildings"/>, by building key
+    /// (<see cref="ResidentRuins"/>): none in a human faction's building.
+    /// </summary>
+    internal static Dictionary<string, SquadTemplate> HomesIn(World world, PopulationData data, int site, IReadOnlyList<TownBuilding> buildings)
+    {
+        int factionIndex = data.FactionOfSite(site);
+        var faction = factionIndex >= 0 ? data.FactionRecord(factionIndex) : null;
+        string? playerId = data.PlayerFaction >= 0 ? data.FactionRecord(data.PlayerFaction).Id : null;
+        int player = data.PlayerFactionOf(world);
+
+        return ResidentRuins.HomeTemplates(data.Db, data.Sites[site].Town, faction, buildings, playerId, data.PlayerOwnedIn(world, site),
+            data.ResidentAdmit(site, player));
     }
 
     /// <summary>
@@ -127,7 +142,7 @@ public sealed partial class FixtureRegistry
         if (relaid.LayoutName(exterior: false) == b.LayoutName(exterior: false) && relaid.LayoutName(exterior: true) == b.LayoutName(exterior: true))
             return;
 
-        _ruins[b.Key] = new RuinedBuilding(relaid, destroyed);
+        _ruins[b.Key] = Listing(relaid, destroyed);
         RuinsRevision++;
         world.ItemSlots.RelayBuilding(world, data, site, b, relaid);
         if (!destroyed && _sites.Contains(site) && data.Sight is { } sight) world.Sight.Relay(sight, relaid);
@@ -140,12 +155,13 @@ public sealed partial class FixtureRegistry
 
     /// <summary>
     /// Writes a building's layout names into its saved record when it was laid out afresh and has an interior: the original's state save writes
-    /// them from the interior object, ruin or not, and a building without one has none (<c>FUN_1405547f0</c>).
+    /// them from the interior object, ruin or not, and a building without one has none (<c>FUN_1405547f0</c>). A layout edited in the level editor
+    /// and not saved goes by the name of the one it was made from, which the original finds too.
     /// </summary>
     static void WriteLayouts(TownBuilding b, Data.Fcs.FcsRecord state)
     {
         if (!b.HasInterior || b.Resolved?.Placement is not { InteriorLayout: { } interior } placement) return;
-        state.Strings[ResidentRuins.InteriorKey] = interior;
-        state.Strings[ResidentRuins.ExteriorKey] = placement.ExteriorLayout ?? "";
+        state.Strings[ResidentRuins.InteriorKey] = EditedLayouts.BaseName(interior);
+        state.Strings[ResidentRuins.ExteriorKey] = EditedLayouts.BaseName(placement.ExteriorLayout ?? "");
     }
 }

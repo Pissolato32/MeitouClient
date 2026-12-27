@@ -59,7 +59,7 @@ public sealed record ScriptSpawnCharacter(int Faction, int? SquadId, string Reco
 
         if (world.Characters.Cold(id.Slot) is not { } cold || world.Squads.Find(cold.SquadId) is not { HomeBuilding: null } squad) return;
 
-        AiSystem.SetHome(squad, site is null ? placed : SquadAutonomy.BuiltHome(site));
+        AiSystem.SetHome(world, squad, site is null ? placed : SquadAutonomy.BuiltHome(site));
     }
 }
 
@@ -76,7 +76,8 @@ public sealed record ScriptGiveItems(CharacterId Character, string Record, int C
 public sealed record ScriptRemoveItems(CharacterId Character, string Item, int Count) : ScriptCommand(Character);
 
 /// <summary>
-/// Turns one limb of the character into a stump: <see cref="Limb"/> 0 the left arm, 1 the right arm, 2 the left leg, 3 the right leg.
+/// Cuts off one original or crushed limb of the character, as a cut in a fight does (<see cref="Bodies.LimbSurgery.Amputate"/>): <see cref="Limb"/>
+/// 0 the left arm, 1 the right arm, 2 the left leg, 3 the right leg. A stump or a prosthetic is left as it is.
 /// </summary>
 public sealed record ScriptAmputate(CharacterId Character, int Limb) : ScriptCommand(Character);
 
@@ -139,11 +140,6 @@ public static class ScriptCommandRules
     public const int MaxRemoveCount = 50;
 
     /// <summary>
-    /// The limbs <see cref="ScriptAmputate.Limb"/> names, by number: matched against the body parts' string ids.
-    /// </summary>
-    static readonly string[] Limbs = ["left arm", "right arm", "left leg", "right leg"];
-
-    /// <summary>
     /// Applies <paramref name="command"/> to <paramref name="world"/>, its items made by <paramref name="data"/>'s factory (a loaded world's own
     /// when there is none); inputs phase only.
     /// </summary>
@@ -165,10 +161,10 @@ public static class ScriptCommandRules
                 GiveItems(items, cold, give);
                 break;
             case ScriptRemoveItems remove:
-                RemoveItems(items, cold, remove);
+                RemoveItems(data, items, cold, remove);
                 break;
             case ScriptAmputate amputate:
-                Amputate(cold, amputate.Limb);
+                if (data is not null) LimbSurgery.Amputate(world, data, amputate.Character, amputate.Limb);
                 break;
             case ScriptRename rename when !string.IsNullOrWhiteSpace(rename.Name):
                 CharacterEditing.Rename(cold, rename.Name);
@@ -217,21 +213,25 @@ public static class ScriptCommandRules
     }
 
     /// <summary>
-    /// Removes the asked items from the character's inventory, one at a time, while any matches.
+    /// Removes the asked items from the character's inventory, one at a time, while any matches, and re-dresses it when a worn one went.
     /// </summary>
-    static void RemoveItems(ItemFactory? items, CharacterCold cold, ScriptRemoveItems remove)
+    static void RemoveItems(PopulationData? data, ItemFactory? items, CharacterCold cold, ScriptRemoveItems remove)
     {
         if (cold.Inventory is not { } inventory) return;
         if (string.IsNullOrEmpty(remove.Item)) return;
 
         int left = Math.Clamp(remove.Count, 1, MaxRemoveCount);
+        bool worn = false;
         while (left > 0)
         {
             ItemInstance? match = FindItem(items, inventory, remove.Item);
             if (match is null || !inventory.RemoveOne(match)) break;
 
+            worn |= InventoryCommands.IsEquipmentSection(match.Section);
             left--;
         }
+
+        if (worn && data is not null) new CharacterAssembly(data).RefreshEquipment(cold);
     }
 
     /// <summary>
@@ -250,24 +250,6 @@ public static class ScriptCommandRules
         }
 
         return null;
-    }
-
-    /// <summary>
-    /// Turns the first body part whose string id names limb <paramref name="limb"/> into a stump; nothing for another number.
-    /// </summary>
-    static void Amputate(CharacterCold cold, int limb)
-    {
-        if (cold.Medical is not { HasStatsObject: true } medical) return;
-        if (limb < 0 || limb >= Limbs.Length) return;
-
-        foreach (HealthPart part in medical.Parts)
-        {
-            if (!part.Template.StringId.Contains(Limbs[limb], StringComparison.OrdinalIgnoreCase)) continue;
-
-            part.Limb = LimbState.Stump;
-            part.Flesh = Math.Min(part.Flesh, -part.MaxHp);
-            break;
-        }
     }
 
     /// <summary>

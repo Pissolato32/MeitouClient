@@ -23,10 +23,26 @@ sealed class ServerHubHost : IDisposable
     public const string HostTokenVariable = "MEITOU_HOST_TOKEN";
 
     /// <summary>
+    /// The environment variable holding the chat translation service's key (overrides <c>chatTranslationKey</c> in <c>meitou.server.json</c>).
+    /// </summary>
+    public const string ChatTranslationKeyVariable = "MEITOU_CHAT_TRANSLATION_KEY";
+
+    /// <summary>
+    /// The connection the chat translator sends its requests over, shared for the life of the process.
+    /// </summary>
+    static readonly HttpClient TranslationHttp = new() { Timeout = TimeSpan.FromSeconds(20) };
+
+    /// <summary>
     /// The environment variable holding the admin password a player logs in with to use the cheats (not a command line argument, which log.txt
     /// records).
     /// </summary>
     public const string AdminPasswordVariable = "MEITOU_ADMIN_PASSWORD";
+
+    /// <summary>
+    /// The environment variable holding the server join password (overrides <c>serverPassword</c> in <c>meitou.server.json</c>; never a command
+    /// line argument, which log.txt records).
+    /// </summary>
+    public const string ServerPasswordVariable = "MEITOU_SERVER_PASSWORD";
 
     /// <summary>
     /// The start of the line logged once the hub accepts connections (the Host dialog's <c>HostLauncher</c> waits for it in the server's log).
@@ -36,7 +52,7 @@ sealed class ServerHubHost : IDisposable
     /// <summary>
     /// The seconds between the log lines.
     /// </summary>
-    static readonly TimeSpan LogEvery = TimeSpan.FromSeconds(10);
+    internal static readonly TimeSpan LogEvery = TimeSpan.FromSeconds(10);
 
     /// <summary>
     /// The hub.
@@ -59,6 +75,16 @@ sealed class ServerHubHost : IDisposable
     readonly PlayerPositionHistory? _positions;
 
     /// <summary>
+    /// Dedicated server 30-day economy statistics and monitoring, independent of the web dashboard.
+    /// </summary>
+    readonly Administration.EconomyMonitor? _economy;
+
+    /// <summary>
+    /// Dedicated server economy monitor, or null on client-hosted runs.
+    /// </summary>
+    internal Administration.EconomyMonitor? Economy => _economy;
+
+    /// <summary>
     /// What the server says of itself to anyone who asks on its UDP port.
     /// </summary>
     readonly ServerIdentity _identity;
@@ -79,6 +105,11 @@ sealed class ServerHubHost : IDisposable
     long _loggedAt = Stopwatch.GetTimestamp();
 
     /// <summary>
+    /// Sends already counted in completed log intervals.
+    /// </summary>
+    long _loggedSends;
+
+    /// <summary>
     /// A host for a hub accepting on <paramref name="port"/> over the transport of <paramref name="options"/>, with the roster put in its player mode before
     /// the first client joins, the loose sound files of <paramref name="mods"/> named on the wire and the mods' <paramref name="commands"/> taken from
     /// players (docs/modding.md "Networked commands").
@@ -87,6 +118,10 @@ sealed class ServerHubHost : IDisposable
         IHubHostActions hostActions)
     {
         var listener = OpenListener(options, port);
+        bool dedicated = !options.StopWithHost;
+        double joinRate = options.JoinRate ?? (dedicated ? HubSettings.DefaultJoinRate : 0);
+        int maxQueue = options.MaxQueue ?? (dedicated || options.MaxPlayers > 0 ? HubSettings.DefaultMaxQueue : 0);
+        int maxClients = options.MaxPlayers > 0 ? options.MaxPlayers + Math.Max(0, maxQueue) + 16 : 0;
         var settings = new HubSettings
         {
             Mode = options.PlayerMode,
@@ -97,35 +132,50 @@ sealed class ServerHubHost : IDisposable
             HostToken = ResolveHostToken(options),
             LocalSteamId = options.StopWithHost && SteamTransports.Wanted(options) ? SteamSession.Current?.Online?.LocalSteamId ?? 0 : 0,
             AdminPassword = ResolveAdminPassword(options),
-            AllowlistFile = Multiplayer.ServerFiles.Allowlist,
+            ServerPassword = ResolveServerPassword(options),
             ModerationFile = Multiplayer.ServerFiles.Moderation,
             RulesFile = Multiplayer.ServerFiles.Rules,
+            ChannelsFile = Multiplayer.ServerFiles.Channels,
+            PlayerChatChannels = options.PlayerChatChannels,
+            GlobalChatOptOut = options.GlobalChatOptOut,
+            MaxClients = maxClients,
             MaxPlayers = options.MaxPlayers,
+            JoinRate = joinRate,
+            MaxQueue = maxQueue,
+            MaxKeyframesPerSend = dedicated ? HubSettings.DefaultMaxKeyframesPerSend : 0,
             ChatLocalRadius = options.ChatLocalRadius,
             MeitouChatHighlight = !options.NoMeitouChatHighlight,
             VoiceEnabled = !options.NoVoice,
             VoiceRadius = options.EffectiveVoiceRadius,
+            ChatTranslator = ChatTranslator(options),
+            ChatTranslationDailyChars = options.ChatTranslationDailyChars,
+            ChatTranslationChannels = options.ChatTranslationChannels,
         };
         _hub = new ReplicationHub(listener, settings, commands) { SoundAssets = new ModSoundAssets(mods), HostActions = hostActions };
         if (options.StopWithHost && settings.HostToken is { Length: > 0 }) _watchdog = new HostWatchdog();
         Console.WriteLine($"{ListeningLine} {_hub.Endpoint}{SecretsNote(settings)}");
         if (SteamTransports.Wanted(options)) _hosting = SteamHosting.Start(port, options.MaxPlayers);
 
-        _identity = new ServerIdentity(options, parity);
+        _identity = new ServerIdentity(options, parity, settings.ServerPassword is { Length: > 0 });
         if (listener is UdpServerListener udp) udp.Query = () => _identity.Info;
-        if (!options.StopWithHost) _positions = new PlayerPositionHistory();
+        if (!options.StopWithHost)
+        {
+            _positions = new PlayerPositionHistory();
+            _economy = new Administration.EconomyMonitor();
+        }
         if (options.Public) _listing = new ServerListing(options.PublicPort ?? port);
     }
 
     /// <summary>
-    /// What the listening line says of the host token and the admin password (whether each is set, never its value) and of the allowlist.
+    /// What the listening line says of the host token, admin password and join password (whether each is set, never its value).
     /// </summary>
     static string SecretsNote(HubSettings settings)
     {
         string note = settings.HostToken is { Length: > 0 } ? ", host token set" : "";
         if (settings.AdminPassword is { Length: > 0 }) note += ", admin password set";
+        if (settings.ServerPassword is { Length: > 0 }) note += ", server password set";
         if (settings.MaxPlayers > 0) note += $", at most {settings.MaxPlayers} players";
-        return File.Exists(settings.AllowlistFile) ? note + $", only the players listed in {settings.AllowlistFile} join" : note;
+        return note;
     }
 
     /// <summary>
@@ -170,6 +220,32 @@ sealed class ServerHubHost : IDisposable
         ServerConfigFile.ResolveSecret(AdminPasswordVariable, options.AdminPassword);
 
     /// <summary>
+    /// The server's join password: <see cref="ServerPasswordVariable"/> when set and non-empty, else <see cref="GameOptions.ServerPassword"/>
+    /// from <c>meitou.server.json</c>; null when neither is set.
+    /// </summary>
+    public static string? ResolveServerPassword(GameOptions options) =>
+        ServerConfigFile.ResolveSecret(ServerPasswordVariable, options.ServerPassword);
+
+    /// <summary>
+    /// The translator of <c>--chat-translation</c> with its key (<see cref="ChatTranslationKeyVariable"/>, else <c>chatTranslationKey</c>); null when
+    /// off, or when Google or Azure has no key (said in the log).
+    /// </summary>
+    static Meitou.Translation.IMachineTranslator? ChatTranslator(GameOptions options)
+    {
+        if (options.ChatTranslation == Meitou.Translation.TranslatorKind.Off) return null;
+
+        string key = ServerConfigFile.ResolveSecret(ChatTranslationKeyVariable, options.ChatTranslationKey) ?? "";
+        var settings = new Meitou.Translation.TranslatorSettings(options.ChatTranslation, options.ChatTranslationUrl, key,
+            options.ChatTranslationRegion);
+        var translator = Meitou.Translation.MachineTranslators.Create(settings, TranslationHttp);
+        string name = Meitou.Translation.TranslatorSettings.NameOf(options.ChatTranslation);
+        Console.WriteLine(translator is null
+            ? $"chat      translation off: {name} needs a key ({ChatTranslationKeyVariable} or chatTranslationKey in meitou.server.json)"
+            : $"chat      translation by {name}, at most {options.ChatTranslationDailyChars} characters a day");
+        return translator;
+    }
+
+    /// <summary>
     /// The server's host token: <see cref="HostTokenVariable"/> when set and non-empty, else <see cref="GameOptions.HostToken"/> from
     /// <c>meitou.server.json</c>; null when neither is set.
     /// </summary>
@@ -201,42 +277,84 @@ sealed class ServerHubHost : IDisposable
     public ReplicationHub Hub => _hub;
 
     /// <summary>
-    /// The world's tick profile over the time the last log line covers (<see cref="LogEvery"/>); null before the first line and when no tick ran
-    /// in that time. Written and read by the frame thread.
+    /// One log interval, complete or in progress. A paused interval has no profile and advances no game time.
     /// </summary>
-    internal TickWindow? Ticks { get; private set; }
+    internal sealed record Report(long At, long Epoch, double Seconds, double GameSeconds, double SendsPerSecond, TickWindow? Profile)
+    {
+        /// <summary>
+        /// Mean game milliseconds per step, the tick budget at 1x even across a cadence change.
+        /// </summary>
+        internal double? BudgetMs => Profile is null ? null : GameSeconds * 1000 / Profile.Ticks;
+
+        /// <summary>
+        /// Game seconds advanced per real second.
+        /// </summary>
+        internal double EffectiveSpeed => GameSeconds / Seconds;
+    }
+
+    /// <summary>
+    /// Last completed interval, shared by the dashboard history and live panel on the frame thread.
+    /// </summary>
+    internal Report? LastReport { get; private set; }
+
+    /// <summary>
+    /// Samples the current interval between ticks without resetting the log counters. Use the completed interval until enough time has
+    /// passed for a meaningful rate.
+    /// </summary>
+    internal Report? LiveReport(World world, long minimumMs)
+    {
+        var elapsed = Stopwatch.GetElapsedTime(_loggedAt);
+        if (elapsed.TotalMilliseconds >= minimumMs) return Measure(world, elapsed.TotalSeconds);
+
+        return LastReport?.Epoch == world.Epoch ? LastReport : null;
+    }
+
+    /// <summary>
+    /// Tick and send rates share the same elapsed time for live figures and completed history.
+    /// </summary>
+    Report Measure(World world, double seconds) =>
+        new(DateTimeOffset.UtcNow.ToUnixTimeSeconds(), world.Epoch, seconds, world.Profile.GameSeconds,
+            (Stats.Sends - _loggedSends) / seconds, TickWindow.Of(world));
 
     /// <summary>
     /// One loop frame: the hub takes the clients' messages and sends the state when it is due. <paramref name="tickMs"/> is the world's average
     /// tick time, for the log.
     /// </summary>
-    public void Frame(World world, double tickMs)
+    public void Frame(World world, double tickMs, bool overloaded = false)
     {
-        _hub.Frame(world);
+        _hub.Frame(world, overloaded);
         _positions?.Sample(_hub, world);
+        if (_economy is not null)
+        {
+            world.Economy ??= _economy;
+            _economy.Sample(world);
+        }
         _watchdog?.Observe(_hub.HostConnected, _hub.HostLeft);
         _identity.Update(_hub, world);
         TellHostOfListing();
-        if (Stopwatch.GetElapsedTime(_loggedAt) < LogEvery) return;
+        long now = Stopwatch.GetTimestamp();
+        var elapsed = Stopwatch.GetElapsedTime(_loggedAt, now);
+        if (elapsed < LogEvery) return;
 
-        _loggedAt = Stopwatch.GetTimestamp();
+        _loggedAt = now;
         string time = DateTime.Now.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
         var paths = world.SystemOf<Meitou.Simulation.Movement.MovementSystem>()?.Paths;
         string routes = $"routes {paths?.RoutesAccepted} accepted {paths?.RoutesRejected} rejected";
         Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"{time} {_hub.Stats.Summary()}; {routes}; world tick {tickMs:0.00} ms"));
-        LogTickProfile(world, time);
+        LogTickProfile(world, time, elapsed.TotalSeconds);
     }
 
     /// <summary>
     /// The line after the hub's: the world's tick profile summed since the last one (the loop keeps it on while the hub runs), as ms a tick by
     /// phase, system, slow world system and part (<see cref="TickProfileText.Summary"/>); none when no tick ran. The window is kept for the
-    /// dashboard (<see cref="Ticks"/>) and the profile then starts over.
+    /// dashboard (<see cref="LastReport"/>) and the profile then starts over.
     /// </summary>
-    void LogTickProfile(World world, string time)
+    void LogTickProfile(World world, string time, double seconds)
     {
-        Ticks = TickWindow.Of(world);
-        if (Ticks is { } window) Console.WriteLine($"{time} tickprof  {TickProfileText.Summary(window)}");
+        LastReport = Measure(world, seconds);
+        _loggedSends = Stats.Sends;
+        if (LastReport.Profile is { } window) Console.WriteLine($"{time} tickprof  {TickProfileText.Summary(window)}");
 
         world.Profile.Clear();
     }
@@ -261,5 +379,6 @@ sealed class ServerHubHost : IDisposable
         _hosting?.Dispose();
         _hub.Dispose();
         _positions?.Dispose();
+        _economy?.Dispose();
     }
 }

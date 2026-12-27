@@ -239,11 +239,6 @@ public sealed class ParticleSimulation
         /// </summary>
         public bool CycleEmitted;
         /// <summary>
-        /// The direction a wind push reads: the script <c>direction</c> until the first push, then the unit direction that push stored
-        /// (ParticleUniverse <c>setParticleDirection</c> writes the vector it is given back as the original).
-        /// </summary>
-        public Vector3 OriginalDirection;
-        /// <summary>
         /// The unit direction particles leave along, before the cone.
         /// </summary>
         public Vector3 EmissionDirection;
@@ -336,7 +331,6 @@ public sealed class ParticleSimulation
             Def = def;
             Emitters = [.. def.Emitters.Select(e => new EmitterState
             {
-                OriginalDirection = e.Direction,
                 EmissionDirection = e.Direction.LengthSquared() > 1e-12f ? Vector3.Normalize(e.Direction) : Vector3.UnitY,
             })];
             Forces = [.. def.Affectors.Select(a => a.Force)];
@@ -780,18 +774,24 @@ public sealed class ParticleSimulation
     }
 
     /// <summary>
+    /// Delegate invoked for a particle index slice <c>[lo, hi)</c> with caller-provided value state to avoid per-frame closure allocations.
+    /// </summary>
+    delegate void RangeBody<TState>(int lo, int hi, in TState state);
+
+    /// <summary>
     /// Runs <paramref name="body"/> over 0..<paramref name="count"/>: at once below <see cref="ParallelThreshold"/>, else in 1024-particle chunks on
     /// the thread pool.
     /// </summary>
-    static void ForRange(int count, Action<int, int> body)
+    static void ForRange<TState>(int count, in TState state, RangeBody<TState> body)
     {
         if (count < ParallelThreshold)
         {
-            body(0, count);
+            body(0, count, in state);
             return;
         }
         const int chunk = 1024;
-        Parallel.For(0, (count + chunk - 1) / chunk, c => body(c * chunk, Math.Min((c + 1) * chunk, count)));
+        var captured = state;
+        Parallel.For(0, (count + chunk - 1) / chunk, c => body(c * chunk, Math.Min((c + 1) * chunk, count), in captured));
     }
 
     /// <summary>
@@ -853,8 +853,11 @@ public sealed class ParticleSimulation
     /// </summary>
     static void AffectColour(TechniqueState t, PuAffectorDef a, bool[]? excluded, int n)
     {
-        ForRange(n, (lo, hi) =>
+        ForRange(n, (t, a, excluded), static (int lo, int hi, in (TechniqueState t, PuAffectorDef a, bool[]? excluded) s) =>
         {
+            var t = s.t;
+            var a = s.a;
+            var excluded = s.excluded;
             for (int i = lo; i < hi; i++)
             {
                 if (excluded?[t.Emitter[i]] == true) continue;
@@ -873,16 +876,21 @@ public sealed class ParticleSimulation
     /// </summary>
     void AffectScale(TechniqueState t, PuAffectorDef a, bool[]? excluded, int n, float dt)
     {
-        ForRange(n, (lo, hi) =>
+        var scaleStep = Scale * (dt * Size);
+        ForRange(n, (t, a, excluded, scaleStep, Time), static (int lo, int hi, in (TechniqueState t, PuAffectorDef a, bool[]? excluded, Vector3 s, float time) st) =>
         {
+            var t = st.t;
+            var a = st.a;
+            var excluded = st.excluded;
+            var s = st.s;
+            float time = st.time;
             for (int i = lo; i < hi; i++)
             {
                 if (excluded?[t.Emitter[i]] == true) continue;
                 // The scale is a rate: units per second, times the system scale, added to the size; xyz_scale alone when it is
                 // given, else x / y / z; read at the life fraction or the system's age. A size that would not stay above 0 is
                 // left as it was (Verified, the plugin's ScaleAffector::_affect and setOwnDimensions).
-                float f = a.SinceStartSystem ? Time : t.Age[i] / t.Life[i];
-                var s = Scale * (dt * Size);
+                float f = a.SinceStartSystem ? time : t.Age[i] / t.Life[i];
                 float rx, ry, rz;
                 if (a.ScaleXyz is not null) rx = ry = rz = a.ScaleXyz.Evaluate(f);
                 else
@@ -923,8 +931,13 @@ public sealed class ParticleSimulation
     {
         var f = force * dt;
         bool average = a.AverageForce;
-        ForRange(n, (lo, hi) =>
+        ForRange(n, (t, force, f, excluded, average), static (int lo, int hi, in (TechniqueState t, Vector3 force, Vector3 f, bool[]? excluded, bool average) s) =>
         {
+            var t = s.t;
+            var force = s.force;
+            var f = s.f;
+            var excluded = s.excluded;
+            bool average = s.average;
             for (int i = lo; i < hi; i++)
             {
                 if (excluded?[t.Emitter[i]] == true) continue;
@@ -946,9 +959,10 @@ public sealed class ParticleSimulation
     }
 
     /// <summary>
-    /// One weather wind push (<c>FUN_1404077c0</c>, <c>FUN_140407610</c>): with <c>wind direction emission</c>, each emitter keeps its original Y and
-    /// takes the unit wind's X and Z, then that vector is normalised and stored as the new original; each <c>LinearForce</c> whose name contains
-    /// <c>Wind</c> gets the wind direction times the speed times <c>wind speed mult</c>.
+    /// One weather wind push (<c>FUN_1404077c0</c>, <c>FUN_140407610</c>): with <c>wind direction emission</c>, each emitter keeps its script Y and
+    /// takes the unit wind's X and Z, then normalises it (without writing it back as the original, so repeated pushes during a wind change do not
+    /// collapse Y toward 0 and flatten <c>Furnace_smoke</c>, #3159); each <c>LinearForce</c> whose name contains <c>Wind</c> gets the wind
+    /// direction times the speed times <c>wind speed mult</c>.
     /// </summary>
     void ApplyWind(in ParticleEnvironment env)
     {
@@ -958,13 +972,12 @@ public sealed class ParticleSimulation
         {
             if (env.WindDirectionEmission)
             {
+                var emitters = t.Def.Emitters;
                 for (int e = 0; e < t.Emitters.Length; e++)
                 {
-                    var st = t.Emitters[e];
-                    var rewritten = new Vector3(wind.X, st.OriginalDirection.Y, wind.Y);
+                    var rewritten = new Vector3(wind.X, emitters[e].Direction.Y, wind.Y);
                     if (rewritten.LengthSquared() > 1e-12f) rewritten = Vector3.Normalize(rewritten);
-                    st.OriginalDirection = rewritten;
-                    st.EmissionDirection = rewritten;
+                    t.Emitters[e].EmissionDirection = rewritten;
                 }
             }
 
@@ -997,8 +1010,12 @@ public sealed class ParticleSimulation
         t.VortexOmega = omega;
         t.VortexExcluded = excluded;
         var q = Quaternion.CreateFromAxisAngle(axis, omega * dt);
-        ForRange(n, (lo, hi) =>
+        ForRange(n, (t, excluded, centre, q), static (int lo, int hi, in (TechniqueState t, bool[]? excluded, Vector3 centre, Quaternion q) s) =>
         {
+            var t = s.t;
+            var excluded = s.excluded;
+            var centre = s.centre;
+            var q = s.q;
             for (int i = lo; i < hi; i++)
             {
                 if (excluded?[t.Emitter[i]] == true) continue;
@@ -1026,8 +1043,12 @@ public sealed class ParticleSimulation
         var centre = (Local(t) ? Vector3.Zero : Origin) + a.Position * Scale;
         float g = a.Strength?.Evaluate(0) ?? 0;
         float pull = ScaleVelocity * ScaleVelocity * g * a.MassAffector * dt;
-        ForRange(n, (lo, hi) =>
+        ForRange(n, (t, excluded, centre, pull), static (int lo, int hi, in (TechniqueState t, bool[]? excluded, Vector3 centre, float pull) s) =>
         {
+            var t = s.t;
+            var excluded = s.excluded;
+            var centre = s.centre;
+            float pull = s.pull;
             for (int i = lo; i < hi; i++)
             {
                 if (excluded?[t.Emitter[i]] == true) continue;
@@ -1050,15 +1071,18 @@ public sealed class ParticleSimulation
     static void AffectJet(TechniqueState t, PuAffectorDef a, bool[]? excluded, int n, float dt)
     {
         float acc = a.Strength?.Evaluate(0) ?? 0;
-        ForRange(n, (lo, hi) =>
+        ForRange(n, (t, excluded, acc * dt), static (int lo, int hi, in (TechniqueState t, bool[]? excluded, float step) s) =>
         {
+            var t = s.t;
+            var excluded = s.excluded;
+            float step = s.step;
             for (int i = lo; i < hi; i++)
             {
                 if (excluded?[t.Emitter[i]] == true) continue;
                 var v = new Vector3(t.Vx[i], t.Vy[i], t.Vz[i]);
                 float len = v.Length();
                 if (len < 1e-4f) continue;
-                v += v / len * acc * dt;
+                v += v / len * step;
                 t.Vx[i] = v.X;
                 t.Vy[i] = v.Y;
                 t.Vz[i] = v.Z;
@@ -1073,8 +1097,13 @@ public sealed class ParticleSimulation
     {
         // force_vector · sin(2π f t) with f between min and max frequency by the particle's own seed (Unknown: the exact form).
         float tt = Time;
-        ForRange(n, (lo, hi) =>
+        ForRange(n, (t, a, excluded, tt, dt), static (int lo, int hi, in (TechniqueState t, PuAffectorDef a, bool[]? excluded, float tt, float dt) s) =>
         {
+            var t = s.t;
+            var a = s.a;
+            var excluded = s.excluded;
+            float tt = s.tt;
+            float dt = s.dt;
             for (int i = lo; i < hi; i++)
             {
                 if (excluded?[t.Emitter[i]] == true) continue;
@@ -1116,8 +1145,14 @@ public sealed class ParticleSimulation
         bool kick = a.RandomDirection;
         var dev = a.MaxDeviation * (kick ? ScaleVelocity * rate : rate);
         var place = kick ? Vector3.One : Scale;
-        ForRange(n, (lo, hi) =>
+        ForRange(n, (t, excluded, step, kick, dev, place), static (int lo, int hi, in (TechniqueState t, bool[]? excluded, uint step, bool kick, Vector3 dev, Vector3 place) st) =>
         {
+            var t = st.t;
+            var excluded = st.excluded;
+            uint step = st.step;
+            bool kick = st.kick;
+            var dev = st.dev;
+            var place = st.place;
             for (int i = lo; i < hi; i++)
             {
                 if (excluded?[t.Emitter[i]] == true) continue;
@@ -1163,8 +1198,10 @@ public sealed class ParticleSimulation
     /// </summary>
     static void Move(TechniqueState t, float dt)
     {
-        ForRange(t.Count, (lo, hi) =>
+        ForRange(t.Count, (t, dt), static (int lo, int hi, in (TechniqueState t, float dt) s) =>
         {
+            var t = s.t;
+            float dt = s.dt;
             for (int i = lo; i < hi; i++)
             {
                 t.X[i] += t.Vx[i] * dt;

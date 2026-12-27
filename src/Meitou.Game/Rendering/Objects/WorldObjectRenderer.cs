@@ -180,7 +180,7 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
             _unloadedMeshes.Add(gpu);
             RemoveBatches(gpu);
         };
-        _streamer = new ObjectStreamer(objects, _meshes);
+        _streamer = new ObjectStreamer(objects, _meshes) { Removed = _loadingBuildings.Removed };
         Doors = new DoorPoses(this);
         Joints = new JointPoses(Rotors);
         Farms = new FarmPlants(_streamer);
@@ -262,6 +262,7 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
         _stageProg?.Dispose();
         _depthProg.Dispose();
         _blendedProg.Dispose();
+        _motionMeshes?.Dispose();
         _glassScene.Dispose();
         _nativeFrame.Dispose();
         _streamer.Dispose();
@@ -640,6 +641,15 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
     public void SetCleared(BuildingPlacement placement, bool on)
     {
         if (_objects.SetCleared(placement.Key, on)) _streamer.Reload([placement.Zone]);
+    }
+
+    /// <summary>
+    /// The map features of a zone changed (the level editor): the zone is laid out again.
+    /// </summary>
+    public void FeaturesChanged(ZoneCoordinate zone)
+    {
+        _objects.InvalidateFeatures(zone);
+        _streamer.Reload([zone]);
     }
 
     /// <summary>
@@ -1496,26 +1506,31 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
     /// one included, and light the open site as a closed room). An instance past its own part distance (<see cref="ObjectStreamer.Instance.Limit"/>),
     /// which the frame does not draw, is not traced either.
     /// </summary>
-    internal IEnumerable<ObjectStreamer.Instance> RayInstances(Vector3 eye, float range)
+    /// <summary>
+    /// Fills <paramref name="into"/> with the traced scene's objects within <paramref name="range"/> of <paramref name="eye"/> without iterator
+    /// allocations.
+    /// </summary>
+    internal void RayInstances(Vector3 eye, float range, List<ObjectStreamer.Instance> into)
     {
+        into.Clear();
         foreach (var zone in _streamer.AllZones)
         {
             if (ObjectStreamer.ZoneDistance(zone.X0, zone.Z0, eye) > range) continue;
             foreach (var inst in zone.Real)
                 if (inst.Gpu is not null && inst.Materials is not null && WithinRay(inst, eye, range) && !LeftOutOfRays(inst.Placed) && !ClosedAround(inst)
                         && !UnderConstruction(inst) && !Arriving(inst))
-                    yield return inst;
+                    into.Add(inst);
         }
         if (_streamer.LandmarkZone is { } landmarks)
             foreach (var inst in landmarks.Real)
                 if (inst.Gpu is not null && inst.Materials is not null && WithinRay(inst, eye, range) && !LeftOutOfRays(inst.Placed) && !ClosedAround(inst)
                         && !Arriving(inst))
-                    yield return inst;
+                    into.Add(inst);
 
         // The loose instances: the farms' plants (FarmPlants) and the moved meshes (MovingMeshes, the code mods'), at this frame's transforms.
         foreach (var inst in _streamer.Loose.Real)
             if (inst.Gpu is not null && inst.Materials is not null && Vector3.Distance(inst.Centre, eye) - inst.Radius <= range
-                && !LeftOutOfRays(inst.Placed) && !Arriving(inst)) yield return inst;
+                && !LeftOutOfRays(inst.Placed) && !Arriving(inst)) into.Add(inst);
     }
 
     /// <summary>
@@ -1917,6 +1932,13 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
     internal bool CutsItsGround(InteriorVolume v) => v.MaskMeshes.Count > 0 && !(KeepHeldGround && v.MaskHoldsGround);
 
     /// <summary>
+    /// The room round a lamp at <paramref name="p"/> (<paramref name="known"/>, the room it belongs to, else the one it stands in) whose mask cuts
+    /// rocks, plants and ground out of the picture: they must not shadow the lamp there (docs/render-lights.md "Lamp tiles"). Null for none.
+    /// </summary>
+    internal InteriorVolume? CutRoomAt(Vector3 p, InteriorVolume? known) =>
+        (known ?? InteriorAt(p)) is { } room && CutsItsGround(room) ? room : null;
+
+    /// <summary>
     /// Whether building <paramref name="placementId"/> is still fading in (<see cref="AppearWeight"/>): its mask does not cut the ground yet, which
     /// would show as a hole through its half-drawn floor.
     /// </summary>
@@ -1994,13 +2016,16 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
         && InteriorView.TryGetValue(p.PlacementId, out int shown) && (p.Floor <= shown || p.DoorIndex >= 0);
 
     /// <summary>
-    /// Whether the instance's building keeps its rooms in its shell (<see cref="InteriorVolume.ShellHoldsRooms"/>): its faces turned up are the
-    /// rooms' floors, not the street's ledges. False when its own volume is not found round the instance.
+    /// Whether the instance's building keeps this floor's rooms in its shell (<see cref="InteriorVolume.ShellHoldsFloor"/>): its faces turned up are
+    /// the room's floors (such as the Ash Dome or the Ancient Lab's upper floors 1 and 2, whose floor slabs sit in <c>parts</c> rather than
+    /// <c>interior</c>), not the street's ledges. False on unwalkable roofs and when its own volume is not found round the instance.
     /// </summary>
-    bool ShellHoldsRooms(ObjectStreamer.Instance inst)
+    bool ShellHoldsRooms(ObjectStreamer.Instance inst, GpuObjectMesh gpu)
     {
         var p = inst.Placed;
-        return InteriorAt(inst.Transform.Translation, 2, p.PlacementId) is { ShellHoldsRooms: true } own && own.PlacementId == p.PlacementId;
+        if (p.Source.GetBool("is unwalkable roof")) return false;
+        return InteriorAt(inst.Transform.Translation, 2, p.PlacementId) is { } own && own.PlacementId == p.PlacementId
+            && own.ShellHoldsFloor(p.Floor, in inst.Transform, gpu.Min, gpu.Max);
     }
 
     /// <summary>
@@ -2726,7 +2751,7 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
         m.M34 = (IndoorFurniture(inst) ? 1 : 0)
             + (!_depthPass && EmissiveDark is { } dark && dark(inst.Placed.ParentPlacementId ?? inst.Placed.PlacementId) ? 2 : 0)
             + (_depthPass || !ViewedShell(inst.Placed) ? 0
-                : ShellHoldsRooms(inst) ? 0.75f
+                : ShellHoldsRooms(inst, gpu) ? 0.75f
                 : 0.5f);
 
         // Another spare component, M44: 1, or for a construction site BuildingLodShaders.ScaffoldBase + its look's f, or a negative packed tint
@@ -4131,11 +4156,27 @@ public sealed unsafe partial class WorldObjectRenderer : IObjectSpace, IDisposab
     }
 
     /// <summary>
+    /// Compiles the mesh motion pipeline for <paramref name="formats"/> ahead of the first moving instance.
+    /// </summary>
+    internal void WarmMotion(AttachmentFormats formats)
+    {
+        if (_motionMeshes is not null) return;
+
+        _motionMeshes = new MotionMeshes(Gpu, _nativeFrame, GpuVertex.ObjectSize);
+        _motionMeshes.Warm(formats);
+    }
+
+    /// <summary>
     /// Draws the noted instances into the motion target (the post chain's object-motion pass).
     /// </summary>
     internal void DrawMotion(Post.MotionTargets targets, MotionCamera camera)
     {
-        if (!Motion || _motionDraws.Count == 0) return;
+        if (!Motion) return;
+        if (_motionDraws.Count == 0)
+        {
+            WarmMotion(Gpu.CurrentTargets().Formats);
+            return;
+        }
 
         var m = _motionMeshes ??= new MotionMeshes(Gpu, _nativeFrame, GpuVertex.ObjectSize);
         m.Begin(targets, camera);

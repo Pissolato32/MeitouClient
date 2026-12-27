@@ -257,7 +257,25 @@ static partial class WorldFrame
         FinishScene(ref f);   // laps the GI resolve, the shafts and the fog volumes
         DrawParticles(ref f);   // laps particles when there are any
         FinishPicture(ref f);
+        WarmPipelines(ref f);
         StageClock.Lap(10);
+    }
+
+    /// <summary>
+    /// Idempotent one-shot warmup for travel-only pipelines (mesh motion, character trail imprints, rock impostor bake) under the loading cover.
+    /// </summary>
+    static void WarmPipelines(ref FrameState f)
+    {
+        var gpu = f.Gpu;
+        if (f.Post.Temporal)
+        {
+            var motionFormats = new AttachmentFormats(InternalFormat.Rgba16F, InternalFormat.None);
+            gpu.Debris?.WarmMotion(motionFormats);
+            gpu.Objects?.WarmMotion(motionFormats);
+        }
+
+        gpu.Characters?.PrepareImprintPipeline();
+        if (gpu.Foliage is not null) gpu.Terrain.WarmRockBake(new AttachmentFormats(InternalFormat.Rgba8, InternalFormat.DepthComponent24, 1));
     }
 
     /// <summary>
@@ -289,6 +307,7 @@ static partial class WorldFrame
         f.Jitter = post.JitterPixels;
         f.Eye = f.Camera.Eye;
         f.EyeResidual = f.Camera.EyeResidual;
+        GiDiagnostics.Camera(f.Camera.Yaw, f.Eye);
         gpu.Guard?.Tick();
         return true;
     }
@@ -418,6 +437,7 @@ static partial class WorldFrame
         LeanLighting.ProbesIdle = LeanLighting.Enabled && probesIdle;
         LeanLighting.Active = LeanLighting.Enabled && probesIdle && gpu.Shadow is not { Enabled: true };
         LeanLighting.ShadowMeitou = LeanLighting.Enabled && gpu.Shadow is { Enabled: true } s ? s.Meitou : null;
+        LeanLighting.SimpleShadows = gpu.Shadow is { Enabled: true, Meitou: false, SimpleFilter: true };
         LeanLighting.NoWetWorld = LeanLighting.Enabled && gpu.Surfaces is not { WetWorld: true };
         System.Diagnostics.Debug.Assert(!LeanLighting.NoProbes || (gpu.Probes is null && gpu.ProbeGi is null), "probes in a world built without them");
     }
@@ -570,7 +590,7 @@ static partial class WorldFrame
         StageClock.Part(StageClock.PartHover);
 
         gpu.Characters?.DrawIcons();   // the item icons being made, from the same update
-        gpu.Objects?.DrawBuildingIcons();   // the build window's pictures being made
+        gpu.Objects?.DrawBuildingIcons();   // building icons and dropped-item previews
         StageClock.Part(StageClock.PartIcons);
     }
 
@@ -640,7 +660,7 @@ static partial class WorldFrame
     }
 
     /// <summary>
-    /// The weather at the camera, before the sky's tables are prepared (the colour multiplier feeds them), and the wet surfaces it leaves.
+    /// The weather at the camera's centre, before the sky's tables are prepared (the colour multiplier feeds them), and the wet surfaces it leaves.
     /// A held frame (a screenshot, <paramref name="held"/>) has dt 0; the first frame snaps.
     /// </summary>
     static void UpdateWeather(ref FrameState f, bool held, ref long skyStep)
@@ -649,11 +669,12 @@ static partial class WorldFrame
         if (gpu.Weather is { } weather)
         {
             float scheduleHour = f.WeatherHour ?? f.Hour;
-            weather.Update(f.Eye, scheduleHour, f.Scene.Clock, held);
+            weather.Update(f.Camera, scheduleHour, f.Scene.Clock, held);
             SkyStep("weather update", ref skyStep);
             weather.Apply(gpu.Sky);
             SkyStep("weather apply", ref skyStep);
         }
+        gpu.Sky.ChristmasOvercast = ((gpu.Markers?.Christmas?.LocalEffects ?? 0) & Simulation.ChristmasState.Cloudy) != 0;
         gpu.Surfaces?.Apply(gpu.WeatherState);
         SkyStep("surfaces", ref skyStep);
     }
@@ -757,7 +778,9 @@ static partial class WorldFrame
     static void UpdateLighting(ref FrameState f)
     {
         var gpu = f.Gpu;
+        long lamps = GiDiagnostics.Now();
         UpdateLamps(ref f);
+        GiDiagnostics.Lap(ref lamps, GiDiag.CpuLamps);
 
         // The traced scene of the global illumination: its acceleration structures for this eye (docs/render-gi.md), kept only while something
         // reads it (the indirect light off at High kept it for nothing: 0.9-1.3 ms of GPU, Radeon 8060S at 1080p).
@@ -782,11 +805,13 @@ static partial class WorldFrame
             probeGi.SetGrass(gpu.Traced && f.Post.Options.TracedGrass, TracedReach(ref f), gpu.InteriorMask?.Cuts ?? []);
             if (gpu.GiActive)
             {
+                long metal = GiDiagnostics.Now();
                 var foliage = gpu.Foliage is { Enabled: true } shown ? shown : null;
                 var focus = gpu.Objects?.GiInteriorFocus(f.Camera.Target);
                 probeGi.Update(f.Eye, gpu.Terrain.Snapshot(), objects, foliage, gpu.Lamps, gpu.FogVolumes, focus, gpu.Characters);
                 if (gpu.Traced && gpu.Shadow is { TracedVolume: not null } volumeShadow)
                     probeGi.TraceSunVolume(volumeShadow);
+                GiDiagnostics.Lap(ref metal, GiDiag.CpuMetalGi);
                 StageClock.Sub("gi metal");
             }
         }
@@ -831,26 +856,59 @@ static partial class WorldFrame
     {
         var gpu = f.Gpu;
         var heights = gpu.Terrain.Snapshot();
+        var ctx = f.Post.Context as GpuContext;   // the GI diagnostics' GPU spans (MEITOU_GI_DIAG)
         SetGiSceneInputs(ref f, gi);
-        gi.Update(f.Eye, heights, objects, gpu.Foliage is { Enabled: true } giFoliage ? giFoliage : null, gpu.Lamps, gpu.Characters);
-        if (gpu.Lamps is { Tiles: { } lampTiles } tileLamps)
-        {
-            lampTiles.Fill(gi, tileLamps);
-            StageClock.Sub("lamp tiles");
-        }
+        long cpu = GiDiagnostics.Now();
+        var span = GiDiagnostics.Begin(ctx);
+        gi.Update(f.Eye, heights, objects, gpu.Foliage is { Enabled: true } giFoliage ? giFoliage : null, gpu.Lamps, gpu.Characters, f.Camera.Target);
+        GiDiagnostics.End(ctx, span, GiDiag.GpuGiScene);
+        GiDiagnostics.Lap(ref cpu, GiDiag.CpuGiScene);
 
-        // The traced sun's volume for what draws no traced pixel, before anything reads it (the reflection first).
-        if (gpu.Traced && gpu.Shadow is { TracedVolume: not null } volumeShadow && gpu.Post is { } volumePost)
-        {
-            gpu.TracedSunVolume ??= new Gi.TracedSunVolume(volumePost.Gpu);
-            gpu.TracedSunVolume.Run(gi, volumeShadow, f.Light.SunDirection);
-            StageClock.Sub("traced sun volume");
-        }
-
+        FillLampTiles(gpu, gi, ctx);
+        RunTracedSunVolume(ref f, gi, ctx);
         StageClock.Sub("gi scene");
+
         if (gpu.Probes is { Enabled: true } probes)
+        {
+            cpu = GiDiagnostics.Now();
+            span = GiDiagnostics.Begin(ctx);
             probes.Update(gi, f.Eye, heights, gpu.Lamps, gpu.FogVolumes, gpu.Objects?.GiInteriorFocus(f.Camera.Target));
+            GiDiagnostics.End(ctx, span, GiDiag.GpuProbes);
+            GiDiagnostics.Lap(ref cpu, GiDiag.CpuProbes);
+        }
         StageClock.Sub("gi blend");
+    }
+
+    /// <summary>
+    /// The lamps' visibility cache from this frame's traced scene, when the lamps keep one.
+    /// </summary>
+    static void FillLampTiles(WorldGpu gpu, Gi.GiScene gi, GpuContext? ctx)
+    {
+        if (gpu.Lamps is not { Tiles: { } lampTiles } tileLamps) return;
+
+        long cpu = GiDiagnostics.Now();
+        var span = GiDiagnostics.Begin(ctx);
+        lampTiles.Fill(gi, tileLamps);
+        GiDiagnostics.End(ctx, span, GiDiag.GpuLampTiles);
+        GiDiagnostics.Lap(ref cpu, GiDiag.CpuLampTiles);
+        StageClock.Sub("lamp tiles");
+    }
+
+    /// <summary>
+    /// The traced sun's volume for what draws no traced pixel, before anything reads it (the reflection first).
+    /// </summary>
+    static void RunTracedSunVolume(ref FrameState f, Gi.GiScene gi, GpuContext? ctx)
+    {
+        var gpu = f.Gpu;
+        if (!gpu.Traced || gpu.Shadow is not { TracedVolume: not null } volumeShadow || gpu.Post is not { } volumePost) return;
+
+        long cpu = GiDiagnostics.Now();
+        var span = GiDiagnostics.Begin(ctx);
+        gpu.TracedSunVolume ??= new Gi.TracedSunVolume(volumePost.Gpu);
+        gpu.TracedSunVolume.Run(gi, volumeShadow, f.Light.SunDirection);
+        GiDiagnostics.End(ctx, span, GiDiag.GpuSunVolume);
+        GiDiagnostics.Lap(ref cpu, GiDiag.CpuSunVolume);
+        StageClock.Sub("traced sun volume");
     }
 
     /// <summary>
@@ -1323,12 +1381,14 @@ static partial class WorldFrame
     static void TraceSun(ref FrameState f, in SceneView s)
     {
         var gpu = f.Gpu;
+        long cpu = GiDiagnostics.Now();
         if (gpu.ProbeGi is { } probeGi)
         {
             probeGi.Traced = false;
             f.Host.Close();
             probeGi.TraceSun(f.Post, f.Light.SunDirection);
             f.Host.Open(9, f.Post.SceneTargets);
+            GiDiagnostics.Lap(ref cpu, GiDiag.CpuTracedSun);
             StageClock.Lap(14, "traced sun");
             return;
         }
@@ -1339,6 +1399,7 @@ static partial class WorldFrame
         gpu.TracedSun ??= new Gi.TracedSunPass(post.Gpu);
         post.RunTracedSun(gpu.TracedSun, gpu.Gi!, post.SceneToEye, f.Light.SunDirection);
         f.Host.Open(9, post.WithShadingRate(post.SceneTargets));
+        GiDiagnostics.Lap(ref cpu, GiDiag.CpuTracedSun);
         StageClock.Lap(14, "traced sun");   // the gi stage's, as the resolve
     }
 
@@ -1690,7 +1751,9 @@ static partial class WorldFrame
             {
                 // The GI resolve first: the water shows the scene it copies here, which must hold the light the ground beside the water will have
                 // (PostProcess.RunGiResolve).
+                long resolve = GiDiagnostics.Now();
                 post.RunGiResolve(early: true);
+                GiDiagnostics.Lap(ref resolve, GiDiag.CpuGiResolve);
                 StageClock.Lap(14, "gi resolve");
             }
             capturing.CaptureScene(post.SceneColour, post.SceneDepth, near, far);
@@ -1731,7 +1794,9 @@ static partial class WorldFrame
         StageClock.Lap(StageClock.LampShadows);
 
         post.Context.BeginTransientPhase(TransientPhase.Reflections);
+        long reflections = GiDiagnostics.Now();
         gpu.Post?.RunReflections(ProbesLight(gpu) ? gpu.Probes : null, gpu.Gi);
+        GiDiagnostics.Lap(ref reflections, GiDiag.CpuReflections);
         StageClock.Lap(14, "reflections");
         DrawSeeThrough(ref f);
         RecordTextureFeedbackCopy(ref f);
@@ -1768,14 +1833,20 @@ static partial class WorldFrame
         f.OpaqueLit = true;
         var gpu = f.Gpu;
         var post = f.Post;
+        long cpu = GiDiagnostics.Now();
         post.RunGiResolve();
+        GiDiagnostics.Lap(ref cpu, GiDiag.CpuGiResolve);
         StageClock.Lap(14, "gi resolve");
 
+        cpu = GiDiagnostics.Now();
         post.Context.BeginTransientPhase(TransientPhase.LampShadows);
         gpu.Post?.RunLampShadows(gpu.Gi, gpu.Lamps);
         gpu.ProbeGi?.FinishScene(post, f.LampsInView ? gpu.Lamps : null, gpu.Characters?.SkinTable ?? 0);
+        GiDiagnostics.Lap(ref cpu, GiDiag.CpuLampShadowPass);
+
         post.Context.BeginTransientPhase(TransientPhase.CharacterOcclusion);
         gpu.Post?.RunCharacterOcclusion(gpu.Probes, ProbesLight(gpu) ? gpu.Gi : null);
+        GiDiagnostics.Lap(ref cpu, GiDiag.CpuCharacterOcclusion);
     }
 
     /// <summary>
@@ -1842,6 +1913,7 @@ static partial class WorldFrame
         particles.LitDust = post.Options.LitDust;
         particles.DustNoon = gpu.Sky.NoonLight;
         particles.AmbientFactor = gpu.Sky.ParticleAmbient(particles.Lit);
+        particles.SkyColour = gpu.Sky.ParticleSky;
         particles.InteriorCut = gpu.InteriorMask;
         particles.SunShade = ShaftDarkening(post.Options, f.Light, f.Sun.Y) * ShaftCloudFade(Overcast(gpu));
         float pixelsPerUnit = post.ParticlePixelsPerUnit(f.Camera.Projection(f.Aspect, 1, 10).M22);
@@ -1910,7 +1982,7 @@ static partial class WorldFrame
             (camera.ClipNear, camera.ViewDistance, camera.Projection(aspect, camera.ClipNear, camera.ViewDistance));
 
         // The movement marker and stealth arrows, in their materials' colours, like the game's debug_marker.
-        gpu.Markers?.Christmas?.Prepare(camera);
+        gpu.Markers?.Christmas?.Prepare(camera, aspect, f.Render.SurfaceHiddenOutside is null && !IsUnderwater(in f));
         if (gpu.Markers is { Active: true } marker && !gpu.MarkersHidden && f.ParticleNear > 0 && post.Target is { } picture)
         {
             marker.Record(picture, width, height, post.SceneDepth, post.RenderWidth, post.RenderHeight,

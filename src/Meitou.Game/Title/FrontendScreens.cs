@@ -187,6 +187,36 @@ sealed class FrontendScreens(PlayerInterface player)
         /// A text-entry prompt in place of the text (<see cref="MessageTextInput"/>).
         /// </summary>
         public MessageTextInput? TextInput { get; init; }
+
+        /// <summary>
+        /// A scrollable list of clickable links in place of plain text (<see cref="MessageLinkList"/>).
+        /// </summary>
+        public MessageLinkList? Links { get; init; }
+
+        /// <summary>
+        /// Optional <see cref="System.Diagnostics.Stopwatch"/> timestamp before which <c>ButtonA</c> cannot be confirmed (0: enabled at once).
+        /// </summary>
+        public long ConfirmUnlockAt { get; init; }
+
+        /// <summary>
+        /// Whole seconds remaining before <c>ButtonA</c> can be confirmed (0 when unlocked).
+        /// </summary>
+        public int RemainingConfirmSeconds()
+        {
+            if (ConfirmUnlockAt <= 0) return 0;
+
+            long remaining = ConfirmUnlockAt - System.Diagnostics.Stopwatch.GetTimestamp();
+            return remaining <= 0 ? 0 : (int)Math.Ceiling(remaining / (double)System.Diagnostics.Stopwatch.Frequency);
+        }
+
+        /// <summary>
+        /// Caption for <c>ButtonA</c>, showing the remaining countdown seconds while locked.
+        /// </summary>
+        public string ConfirmCaption()
+        {
+            int seconds = RemainingConfirmSeconds();
+            return seconds > 0 ? $"{Yes} ({seconds})" : Yes;
+        }
     }
 
     /// <summary>
@@ -382,7 +412,7 @@ sealed class FrontendScreens(PlayerInterface player)
 
         try
         {
-            var info = SaveCatalog.ReadInfo(slot);
+            var info = SaveCatalog.ReadInfo(slot, Multiplayer.PlayerKeyFile.KnownIdentity);
             _slotReadable = true;
             _slotInfo = info;
 
@@ -532,14 +562,23 @@ sealed class FrontendScreens(PlayerInterface player)
     internal void OfferRestart() => AskRestart("Nobody is left in your faction. Start a new one?");
 
     /// <summary>
-    /// The Restart message box with the question <paramref name="text"/>; Restart sends the command for the faction shown now.
+    /// The Restart message box with the question <paramref name="text"/>; confirming opens a second confirmation with a 5-second countdown before
+    /// sending the command for the faction shown now.
     /// </summary>
     void AskRestart(string text)
     {
         if (!CanRestart) return;
 
         int faction = player.Viewer.Faction;
-        player.Confirm("Restart", text, Restart, "Restart");
+        player.Confirm("Restart", text, AskReallySure, "Restart");
+
+        void AskReallySure()
+        {
+            long unlockAt = System.Diagnostics.Stopwatch.GetTimestamp() + (long)(5.0 * System.Diagnostics.Stopwatch.Frequency);
+            player.Confirm("Are you really sure?",
+                "Are you really sure you want to restart your clan? This cannot be undone.",
+                Restart, "Restart", confirmUnlockAt: unlockAt);
+        }
 
         void Restart()
         {
@@ -708,7 +747,8 @@ sealed class FrontendScreens(PlayerInterface player)
                 _creditsStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 break;
             case "ContinueButton":
-                if (ContinueSlot is { } last) player.RaiseScreenAction(new("title", "ContinueButton", "load", last.Folder));
+                if (ContinueSlot is { } last)
+                    AskToHost(last, () => player.RaiseScreenAction(new("title", "ContinueButton", "load", last.Folder)));
                 break;
             case "ExitButton":
                 player.Confirm("EXIT", "Are you sure you want to exit?", () => player.RaiseScreenAction(new("menu", "ExitGameButton", "exit")));
@@ -717,7 +757,7 @@ sealed class FrontendScreens(PlayerInterface player)
             case "ExitGameButton":
                 player.Confirm("EXIT", player.HostsServer
                         ? "Return to the main menu or quit the game? The server saves the game and stops, and the other players are disconnected."
-                        : player.Viewer.CharactersStayOnLeave
+                        : player.CharactersStayOnLeave
                         ? "Your characters are in combat, near enemies or held captive and will stay in the world if you leave now. "
                             + "Return to the main menu or quit anyway?"
                         : player.Viewer.Exists && player.Viewer.SeatId == 0
@@ -738,7 +778,9 @@ sealed class FrontendScreens(PlayerInterface player)
     {
         if (PendingConfirmation is { SplitAmount: true } && player.StackSplitDialog.AmountAction(e)) return;
         if (PendingConfirmation is { TextInput: { } input } && input.Action(e)) return;
+        if (PendingConfirmation is { Links: { } links } && links.Action(player, e)) return;
         if (e.Widget is not ("ButtonA" or "ButtonB" or "ButtonC")) return;
+        if (e.Widget == "ButtonA" && PendingConfirmation is { } pending && pending.RemainingConfirmSeconds() > 0) return;
 
         var confirm = PendingConfirmation;
         PendingConfirmation = null;
@@ -828,7 +870,8 @@ sealed class FrontendScreens(PlayerInterface player)
     /// </summary>
     void ImportSlot(SaveSlot importSlot)
     {
-        void Import() => player.RaiseScreenAction(new("import", "ImportButton", "import", importSlot.Folder));
+        void Import() => AskToHost(importSlot, () => player.RaiseScreenAction(new("import", "ImportButton", "import", importSlot.Folder)),
+            Loc.Mark("IMPORT GAME"), Loc.Mark("Import"));
 
         if (!_slotReadable)
             player.Notice("This save file is invalid", true);   // the original's message box for a save whose row reads ERROR
@@ -852,11 +895,51 @@ sealed class FrontendScreens(PlayerInterface player)
     }
 
     /// <summary>
+    /// Runs <paramref name="load"/>, which plays <paramref name="slot"/> without a server; first asks when that would play another faction than the
+    /// player's own (<see cref="SaveSlotInfo.OwnClan"/>), as its squads and money then look lost: a clans game goes on when it is hosted. A clans
+    /// game already played that way does not ask again. <paramref name="title"/> and <paramref name="yes"/> are the box's title and button.
+    /// </summary>
+    void AskToHost(SaveSlot slot, Action load, string title = "LOAD GAME", string yes = "Load")
+    {
+        if (player.Viewer is { Exists: true, Mode: Simulation.Player.PlayerMode.FreeClans })
+        {
+            load();
+            return;
+        }
+
+        bool ownClan = false;
+        try
+        {
+            ownClan = SaveCatalog.ReadInfo(slot, Multiplayer.PlayerKeyFile.KnownIdentity).OwnClan;
+        }
+        catch (Exception e) when (SaveCatalog.IsReadError(e))
+        {
+            /* the load says what is wrong with it */
+        }
+
+        if (!ownClan)
+        {
+            load();
+            return;
+        }
+
+        player.Confirm(title, "This is a multiplayer Clans game. Loading it here plays its first faction, not your own, "
+            + "which stays in the save. To go on with your faction, host it from the main menu.", load, yes,
+            player.Viewer.Exists ? null : ("Host", () => player.MultiplayerDialog.OpenHost(slot.Folder)));
+    }
+
+    /// <summary>
+    /// The quickload key: the quicksave slot, which a hosted game's quicksave shares, loaded by <paramref name="load"/>.
+    /// </summary>
+    internal void QuickLoad(Action load) =>
+        AskToHost(new(Simulation.Saving.QuickSave.Name, Simulation.Saving.QuickSave.Folder(), default, Writable: true), load);
+
+    /// <summary>
     /// The load window's Load, asking first in play.
     /// </summary>
     void LoadSlot(SaveSlot loadSlot)
     {
-        void Load() => player.RaiseScreenAction(new("load", "LoadButton", "load", loadSlot.Folder));
+        void Load() => AskToHost(loadSlot, () => player.RaiseScreenAction(new("load", "LoadButton", "load", loadSlot.Folder)));
 
         if (player.Viewer.Exists)
             player.Confirm("LOAD GAME", "Load this save? Unsaved progress will be lost.", Load);
@@ -1020,7 +1103,8 @@ sealed class FrontendScreens(PlayerInterface player)
         }
 
         Enable(b, "ExitButton", "ExtrasButton", "CreditsButton", Multiplayer.MultiplayerLayouts.TitleButton);
-        if (player.MeitouMainMenu)
+        bool mergedImport = player.MeitouMainMenu && player.NativeMeitouHud;
+        if (mergedImport)
         {
             // Import game is merged into the reworked Meitou Load Game dialog.
             b.Hidden.Add("ImportGameButton");
@@ -1033,7 +1117,8 @@ sealed class FrontendScreens(PlayerInterface player)
 
         if (player.MeitouMainMenu)
         {
-            foreach (var (widget, at) in player.TitleMenu.MenuLayout(card: ContinueSlot is not null)) b.Positions[widget] = at;
+            foreach (var (widget, at) in player.TitleMenu.MenuLayout(card: ContinueSlot is not null, includeImport: !mergedImport))
+                b.Positions[widget] = at;
         }
 
         // Continue is shown only while the last save written still exists (docs/game/ui-screens.md section 3), not greyed out.
@@ -1219,9 +1304,10 @@ sealed class FrontendScreens(PlayerInterface player)
     /// </summary>
     void BindMessage(UiBindings b)
     {
+        bool confirmLocked = PendingConfirmation is { } pending && pending.RemainingConfirmSeconds() > 0;
         b.Text["Root"] = PendingConfirmation?.Title ?? "";
         b.Text["MessageText"] = PendingConfirmation?.Text ?? "";
-        b.Text["ButtonA"] = PendingConfirmation?.Yes ?? "YES";
+        b.Text["ButtonA"] = PendingConfirmation?.ConfirmCaption() ?? "YES";
 
         if (PendingConfirmation is { OkOnly: true })
         {
@@ -1241,6 +1327,8 @@ sealed class FrontendScreens(PlayerInterface player)
             b.Hidden.Add("ButtonC");
             b.Text["ButtonB"] = PendingConfirmation?.Cancel ?? "CANCEL";
         }
+
+        if (confirmLocked) b.Disabled.Add("ButtonA");
 
         b.Properties["MessageText"] = new Dictionary<string, string> { ["Static"] = "true", ["WordWrap"] = "true" };
         b.Properties["ButtonA"] = new Dictionary<string, string> { ["DefaultAction"] = "true" };
@@ -1414,6 +1502,7 @@ sealed class FrontendScreens(PlayerInterface player)
 
         if (PendingConfirmation is { SplitAmount: true }) player.StackSplitDialog.AddAmountRow(controls);
         if (PendingConfirmation is { TextInput: { } input }) input.AddRow(player, controls);
+        if (PendingConfirmation is { Links: { } links }) links.AddRows(player, controls);
 
         string[] buttons = [.. new[] { "ButtonA", "ButtonB", "ButtonC" }.Where(n => controls.Any(c => c.Name == n))];
 
@@ -1454,9 +1543,9 @@ sealed class FrontendScreens(PlayerInterface player)
             player.ScrollBars.ForgetView("message");
         }
 
-        if (PendingConfirmation is null or { SplitAmount: true } or { TextInput: not null } || !player.CanMeasureUiText)
+        if (PendingConfirmation is null or { SplitAmount: true } or { TextInput: not null } or { Links: not null } || !player.CanMeasureUiText)
         {
-            player.ScrollBars.ForgetView("message");
+            if (PendingConfirmation?.Links is null) player.ScrollBars.ForgetView("message");
             return;
         }
 

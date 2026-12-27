@@ -99,6 +99,12 @@ public sealed record GroundItem(int Id, ItemInstance Item, Vector3 Position, Qua
     /// <see cref="GroundItems.Limit"/>; saved as the original's <c>persist</c> handle naming the nest or town.
     /// </summary>
     public int? Camp { get; init; }
+
+    /// <summary>
+    /// Multiplayer expiry for an item dropped in play (1 real hour for severed limbs, 24 real hours for everything else). Never set on building
+    /// item-slot props, camp/nest items or world items loaded from a save without a deadline.
+    /// </summary>
+    internal long ExpiryUtc { get; init; }
 }
 
 /// <summary>
@@ -147,15 +153,6 @@ public sealed class GroundItems
     /// the ground unchanged.
     /// </summary>
     long _moves;
-    /// <summary>
-    /// Lazy id-to-index lookup built only when <see cref="Move(int, Vector3, Quaternion)"/> is used; null until first move so worlds that never move
-    /// items pay nothing. Rebuilt only when <see cref="ContentsRevision"/> changes.
-    /// </summary>
-    Dictionary<int, int>? _indexById;
-    /// <summary>
-    /// The <see cref="ContentsRevision"/> at which <see cref="_indexById"/> was built.
-    /// </summary>
-    long _indexRevision = -1;
     /// <summary>
     /// The owning world (null for a standalone instance in tests), for serial-phase checks and move observers.
     /// </summary>
@@ -239,6 +236,28 @@ public sealed class GroundItems
     internal void Bind(World world) => _world = world;
 
     /// <summary>
+    /// Multiplayer drop expiry: 1 real hour for severed limbs, 24 real hours for all other items dropped in play. Disabled in single-player and
+    /// co-op; building item-slot props and camp/nest items use <see cref="Place"/> and never get a deadline.
+    /// </summary>
+    long DropDeadline(ItemInstance item)
+    {
+        if (_world?.Settings.Server is null || _world.Players.Mode == Player.PlayerMode.SharedCoop) return 0;
+
+        long seconds = item.ItemFunction == FeedSystem.LimbFunction ? TimeSpan.SecondsPerHour : TimeSpan.SecondsPerDay;
+        return DateTimeOffset.UtcNow.ToUnixTimeSeconds() + seconds;
+    }
+
+    /// <summary>
+    /// Removes expired dropped items. A slot or camp claiming a saved item takes precedence over its old deadline. Disabled in co-op.
+    /// </summary>
+    internal void Expire(long now)
+    {
+        if (_world?.Players.Mode == Player.PlayerMode.SharedCoop) return;
+
+        RemoveAll(g => g.ExpiryUtc > 0 && g.ExpiryUtc <= now && g.Slot is null && g.Camp is null);
+    }
+
+    /// <summary>
     /// How many items lie on the ground.
     /// </summary>
     public int Count => _items.Count;
@@ -264,7 +283,13 @@ public sealed class GroundItems
     public void Drop(ItemInstance item, Vector3 position, float yaw, FallSource? fall = null)
     {
         var rotation = SimRotation.AroundAxis(Vector3.UnitY, yaw);
-        var entry = new GroundItem(_nextId++, item, position, rotation) { Dropped = true, Fall = fall, OwnedBy = item.Mark.Faction };
+        var entry = new GroundItem(_nextId++, item, position, rotation)
+        {
+            Dropped = true,
+            Fall = fall,
+            OwnedBy = item.Mark.Faction,
+            ExpiryUtc = DropDeadline(item),
+        };
         _items.Add(entry);
         MarkChunkDirty(_items.Count - 1);
         if (Capped(entry)) _cappedCount++;
@@ -339,13 +364,13 @@ public sealed class GroundItems
     /// </summary>
     public void Claim(int id, string slot, int owner)
     {
-        int k = FindIndexById(id);
+        int k = IndexOf(id);
         if (k < 0) return;
 
         var g = _items[k];
         if (Capped(g)) _cappedCount--;
 
-        _items[k] = g with { Slot = slot, OwnedBy = owner, Dropped = g.Dropped || YawOnly(g.Rotation) };
+        _items[k] = g with { ExpiryUtc = 0, Slot = slot, OwnedBy = owner, Dropped = g.Dropped || YawOnly(g.Rotation) };
         MarkChunkDirty(k);
         TouchZone(g.Position);
         Revision++;
@@ -356,13 +381,13 @@ public sealed class GroundItems
     /// </summary>
     public void ClaimCamp(int id, int camp)
     {
-        int k = FindIndexById(id);
+        int k = IndexOf(id);
         if (k < 0) return;
 
         var g = _items[k];
         if (Capped(g)) _cappedCount--;
 
-        _items[k] = g with { Camp = camp };
+        _items[k] = g with { ExpiryUtc = 0, Camp = camp };
         MarkChunkDirty(k);
         TouchZone(g.Position);
         Revision++;
@@ -375,7 +400,12 @@ public sealed class GroundItems
     /// </summary>
     public void Load(ItemInstance item, Vector3 position, Quaternion rotation, int ownedBy = -1)
     {
-        var entry = new GroundItem(_nextId++, item, position, rotation) { OwnedBy = ownedBy, Dropped = NeverPlaced(item.Type, rotation) };
+        var entry = new GroundItem(_nextId++, item, position, rotation)
+        {
+            OwnedBy = ownedBy,
+            Dropped = NeverPlaced(item.Type, rotation),
+            ExpiryUtc = Saving.GroundItemSave.Deadline(item.Saved),
+        };
         _items.Add(entry);
         MarkChunkDirty(_items.Count - 1);
         if (Capped(entry)) _cappedCount++;
@@ -399,19 +429,24 @@ public sealed class GroundItems
     /// <summary>
     /// The item of <paramref name="id"/>; null when it is gone.
     /// </summary>
-    public GroundItem? Find(int id) => FindIndexById(id) is >= 0 and int k ? _items[k] : null;
+    public GroundItem? Find(int id) => IndexOf(id) is >= 0 and int k ? _items[k] : null;
 
     /// <summary>
-    /// Index of <paramref name="id"/> in <see cref="_items"/> (-1 when gone), using <see cref="_indexById"/> when already current without allocating
-    /// a closure or rebuilding the index on one-off lookups.
+    /// Index of <paramref name="id"/> in <see cref="_items"/> (-1 when gone): ids are handed out in rising order and new items go at the end, so the
+    /// list is always sorted by id.
     /// </summary>
-    int FindIndexById(int id)
+    int IndexOf(int id)
     {
-        if (_indexById is not null && _indexRevision == ContentsRevision)
-            return _indexById.TryGetValue(id, out int index) ? index : -1;
+        int low = 0, high = _items.Count - 1;
+        while (low <= high)
+        {
+            int middle = (low + high) >>> 1;
+            int found = _items[middle].Id;
+            if (found == id) return middle;
 
-        for (int i = 0; i < _items.Count; i++)
-            if (_items[i].Id == id) return i;
+            if (found < id) low = middle + 1;
+            else high = middle - 1;
+        }
 
         return -1;
     }
@@ -421,8 +456,8 @@ public sealed class GroundItems
     /// (docs/modding.md "Ground items"); the host draws it there from the next snapshot. False when it is gone; a no-op (returning true without
     /// bumping <see cref="Revision"/>) when its position and rotation are already equal. Serial phases only; throws in a parallel phase or for a
     /// non-finite position or zero/non-finite rotation. Replaces the entry in <see cref="All"/>, so use an indexed loop or collect moves for
-    /// <see cref="Move(ReadOnlySpan{GroundItemMove})"/> instead of calling this inside a <c>foreach</c> over <see cref="All"/>. Cost: O(1) lookup (a
-    /// lazy index is built once per contents change), and a tick with a move publishes the item list again.
+    /// <see cref="Move(ReadOnlySpan{GroundItemMove})"/> instead of calling this inside a <c>foreach</c> over <see cref="All"/>. Cost: O(log n)
+    /// lookup, and a tick with a move publishes the item list again.
     /// </summary>
     public bool Move(int id, Vector3 position, Quaternion rotation)
     {
@@ -516,29 +551,11 @@ public sealed class GroundItems
     }
 
     /// <summary>
-    /// Index of <paramref name="id"/> in <see cref="_items"/> (-1 when gone), using the lazy id index rebuilt only on <see cref="ContentsRevision"/>
-    /// changes.
-    /// </summary>
-    int IndexOf(int id)
-    {
-        long contents = ContentsRevision;
-        if (_indexById is null || _indexRevision != contents)
-        {
-            _indexById ??= new Dictionary<int, int>(_items.Count);
-            _indexById.Clear();
-            for (int i = 0; i < _items.Count; i++) _indexById[_items[i].Id] = i;
-            _indexRevision = contents;
-        }
-
-        return _indexById.TryGetValue(id, out int index) ? index : -1;
-    }
-
-    /// <summary>
     /// Takes an item off the ground (null when it is gone).
     /// </summary>
     public GroundItem? Take(int id)
     {
-        int k = FindIndexById(id);
+        int k = IndexOf(id);
         if (k < 0) return null;
 
         var taken = _items[k];

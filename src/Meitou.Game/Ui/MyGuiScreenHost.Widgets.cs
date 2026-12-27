@@ -294,6 +294,11 @@ public sealed partial class MyGuiScreenHost
     }
 
     /// <summary>
+    /// Whether the player's click on a column header has <paramref name="list"/> of screen <paramref name="id"/> sorted descending.
+    /// </summary>
+    internal bool SortsDescending(string id, string list) => _screens[id].Sorts.TryGetValue(list, out var sort) && !sort.Ascending;
+
+    /// <summary>
     /// A press that is not on a combo box's popup closes the popup (MyGUI: the list loses key focus); null: outside every window.
     /// </summary>
     void PressOutside(UiControl? c)
@@ -401,6 +406,7 @@ public sealed partial class MyGuiScreenHost
         if (v == BarPosition(id, root)) return;
 
         _screens[id].Scroll[root.Properties["BarKey"]] = v;
+        StopFollowingCaret(root.Properties["BarKey"]);
         if (root.Properties.GetValueOrDefault("BarOwned") != "true")
             Activated?.Invoke(new(id, root.Properties.GetValueOrDefault("BarName") ?? root.Name, "scroll", "", v));
     }
@@ -520,8 +526,9 @@ public sealed partial class MyGuiScreenHost
     /// <summary>
     /// Scrolls offset <paramref name="key"/> by <paramref name="delta"/>, within 0 and <paramref name="max"/>.
     /// </summary>
-    static void Scroll(Screen s, string key, float max, float delta)
+    void Scroll(Screen s, string key, float max, float delta)
     {
+        StopFollowingCaret(key);
         float position = Math.Clamp(s.Scroll.GetValueOrDefault(key), 0, max);
         s.Scroll[key] = Math.Clamp(position + delta, 0, max);
     }

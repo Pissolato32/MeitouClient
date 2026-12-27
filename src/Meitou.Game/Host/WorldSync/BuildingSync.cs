@@ -8,13 +8,14 @@ using Meitou.Simulation;
 using Meitou.Simulation.Construction;
 using Meitou.Simulation.Locks;
 using Meitou.Simulation.Population;
+using Meitou.Simulation.Production;
 using Meitou.Simulation.Publishing;
 
 namespace Meitou.Game.Host.WorldSync;
 
 /// <summary>
 /// The host's side of player construction (docs/simulation.md "Buildings", "Host seam: snapshot diff"): the snapshot's <see
-/// cref="WorldSnapshot.Buildings"/> are diffed by id whenever <see cref="WorldSnapshot.BuildingsRevision"/> changes. A new site goes into the
+/// cref="WorldSnapshot.Buildings"/> are diffed by id whenever <see cref="WorldSnapshot.VisibleBuildingsRevision"/> changes. A new site goes into the
 /// renderer's runtime placements and, when it qualifies, the navmesh overlay; a removed one leaves both; a completed one enters the navmesh and
 /// lights its lamps. The scaffold of a site that is not finished is read from <c>Progress / Target</c> every frame. The loaded nests' buildings (<see
 /// cref="WorldSnapshot.NestBuildings"/>) go through the same diff as complete sites.
@@ -102,17 +103,16 @@ sealed class BuildingSync(GameHost host)
             _buildingsWorld = host.Session.Epoch;
             // The old world's level edits leave the level data, the loaded save's own (if any) are put back.
             host.LevelEditorHost.LevelEditsFollowWorld();
-            if (host.LevelEditorHost.PendingLevelEdits is { Count: > 0 } edits) host.LevelEditorHost.ReplayLevelEdits(edits);
-            host.LevelEditorHost.PendingLevelEdits = null;
+            host.LevelEditorHost.ReplayPending();
         }
         var snapshot = host.Session.CurrentSnapshot;
         host.TownChanges.UpdateRuins(snapshot);
         host.TownChanges.UpdateEmptiedHouses(snapshot);
         UpdateFoliageTowns(snapshot);
-        if (snapshot.BuildingsRevision != _buildingsRevision || !ReferenceEquals(snapshot.NestBuildings, _nestBuildings))
+        if (snapshot.VisibleBuildingsRevision != _buildingsRevision || !ReferenceEquals(snapshot.NestBuildings, _nestBuildings))
         {
             DiffBuildings(snapshot);
-            _buildingsRevision = snapshot.BuildingsRevision;
+            _buildingsRevision = snapshot.VisibleBuildingsRevision;
             _nestBuildings = snapshot.NestBuildings;
         }
 
@@ -491,6 +491,11 @@ sealed class BuildingSync(GameHost host)
         IReadOnlyList<PlacementTown> Towns) _placementTowns = (null, -1, null, null, null, null, []);
 
     /// <summary>
+    /// The footprints the player's picks and placement checks read (<see cref="MakeBuildServices"/>); null before they are made.
+    /// </summary>
+    internal Simulation.Navigation.BuildingFootprints? Footprints { get; private set; }
+
+    /// <summary>
     /// What the player's build mode needs (docs/simulation.md "Buildings", BuildMode): the catalog of BUILDINGs, their texts and parts, the placement
     /// services (terrain, collision footprints) and the ghost drawing. Null without a game database.
     /// </summary>
@@ -499,6 +504,8 @@ sealed class BuildingSync(GameHost host)
         if (host.Scene.Database is not { } db) return null;
         var footprints = new Simulation.Navigation.BuildingFootprints(host.Install, db,
             host.Sandbox.IsSandbox || host.Duel.IsDuel || host.Battle.IsBattle ? null : host.Scene.Objects?.Levels);
+        footprints.Swap(host.TownChanges.SwappedPlacements());
+        Footprints = footprints;
 
         // The walls and posts standing in the water stop the shore waves and the wakes (docs/render-water.md "Shore waves").
         if (host.Gpu?.Water is { } water)
@@ -871,7 +878,7 @@ sealed class BuildingSync(GameHost host)
             var fixtures = (host.Session as WorldSession)?.World.Fixtures;
             var saved = fixtures?.Saved?.GetValueOrDefault(placement.Key);
             var customName = fixtures?.CustomNameOf(placement.Key);
-            var own = building?.Key == placement.Key ? building : null;
+            var own = host.TownChanges.Drawn(placement.Key, building?.Key == placement.Key ? building : null);
             var (name, type) = WorldBuildingName(db, placement, state, saved, own, published, customName);
             var (town, owner) = info is { } t
                 ? (ShownTown(t.Town, t.Site), OwnerName(LiveOwnerOf(live, fixtures, placement.Key, own, t.Site, t.Owner), new FixtureTown(t.Site, -1)))
@@ -1249,13 +1256,17 @@ sealed class BuildingSync(GameHost host)
     // object renderer is told the scheduled wind and what each building's ROTATION_OUTPUT parts turn by, then moves them by the frame's game time
     // (real time x speed, 0 while paused). Display only.
     /// <summary>
-    /// Each player machine's ROTATION_OUTPUT share, by site id; filled again every frame.
+    /// Each machine's ROTATION_OUTPUT share, by the building or layout object it is (<see cref="PlaceOf"/>); filled again every frame.
     /// </summary>
     readonly Dictionary<string, float> _rotorOutputs = new(StringComparer.Ordinal);
     /// <summary>
     /// The level buildings' ROTATION_OUTPUT share read from their data, by record id; kept once read.
     /// </summary>
     readonly Dictionary<string, float> _levelRotorOutputs = new(StringComparer.Ordinal);
+    /// <summary>
+    /// The town machines' buildings and layout objects by site id (<see cref="PlaceOf"/>), kept once made.
+    /// </summary>
+    readonly Dictionary<string, string> _townMachinePlaces = new(StringComparer.Ordinal);
     /// <summary>
     /// The ids of the sites not complete this frame, whose parts do not turn.
     /// </summary>
@@ -1273,7 +1284,7 @@ sealed class BuildingSync(GameHost host)
         if (host.Gpu?.Objects is not { } objects) return;
         _rotorOutputs.Clear();
         foreach (var m in snapshot.Machines)
-            if (!m.IsContainer) _rotorOutputs[m.Site] = m.Rotation;
+            if (!m.IsContainer) _rotorOutputs[PlaceOf(m.Site)] = m.Rotation;
         foreach (var cage in snapshot.Cages)
             if (cage.RackBusy && !_rotorOutputs.ContainsKey(cage.Id)) _rotorOutputs[cage.Id] = LevelRackOutputOf(cage.Record);
         _unbuiltSites.Clear();
@@ -1289,10 +1300,22 @@ sealed class BuildingSync(GameHost host)
     }
 
     /// <summary>
-    /// A building's ROTATION_OUTPUT share: a player machine's (<see cref="Meitou.Simulation.Production.MachineSnapshot.Rotation"/>); a level
-    /// building, which the simulation does not run, by its data as its sound emitter is (engine choice): a generator its output x 0.01, a battery and
-    /// a machine that needs neither operators nor power its <c>output rate</c>, any other machine 0, a building without a function 1 (the plain
-    /// building's).
+    /// The key a machine's building or layout object is drawn and sounds under: a town machine's is what follows its site id's
+    /// <see cref="ProductionSystem.TownWorkPrefix"/>, any other's is its site id. Main thread.
+    /// </summary>
+    internal string PlaceOf(string site)
+    {
+        if (!ProductionSystem.IsTownWork(site)) return site;
+        if (!_townMachinePlaces.TryGetValue(site, out string? place))
+            _townMachinePlaces[site] = place = site[ProductionSystem.TownWorkPrefix.Length..];
+        return place;
+    }
+
+    /// <summary>
+    /// A building's ROTATION_OUTPUT share: a machine's of the simulation, the player's or a town's
+    /// (<see cref="Meitou.Simulation.Production.MachineSnapshot.Rotation"/>); a level building it does not run by its data, as its sound emitter is
+    /// (engine choice): a generator its output x 0.01, a battery and a machine that needs neither operators nor power its <c>output rate</c>, any
+    /// other machine 0, a building without a function 1 (the plain building's).
     /// </summary>
     float RotorOutputOf(PlacedMesh placed)
     {

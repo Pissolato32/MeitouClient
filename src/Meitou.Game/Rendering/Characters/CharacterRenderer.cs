@@ -96,6 +96,10 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
     /// The built asset of each appearance by reference (null: it could not be built); kept between frames.
     /// </summary>
     readonly Dictionary<CharacterAppearance, CharacterAsset?> _assets = new(ReferenceEqualityComparer.Instance);
+    /// <summary>
+    /// Last observed <see cref="HairFit.Version"/>; a change evicts hatted appearances so they rebuild live.
+    /// </summary>
+    int _hairFitVersion = HairFit.Version;
 
     /// <summary>
     /// The characters of this frame: filled by <see cref="Source"/> inside <see cref="Update"/>, or by the host before it.
@@ -482,9 +486,15 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
     /// </summary>
     public bool IsPrepared(CharacterAppearance appearance) => _assets.ContainsKey(appearance);
     /// <summary>
-    /// Start preparing a scene's essential characters ahead of the world streaming queue (render thread).
+    /// <see cref="IsPrepared"/>, with the hair under its hat fitted too (<see cref="CharacterAsset.HairPending"/>): nothing of the look changes any
+    /// more, so it can take another's place on screen.
     /// </summary>
-    public void Prefetch(CharacterAppearance appearance) => _content.Fetched(appearance, urgent: true);
+    public bool IsFinished(CharacterAppearance appearance) => _assets.TryGetValue(appearance, out var asset) && asset is not { HairPending: true };
+    /// <summary>
+    /// Start preparing a scene's essential characters ahead of the world streaming queue, with the hair fitted under their hats unless
+    /// <paramref name="withHair"/> is false: then they are drawn first and have it fitted after (render thread).
+    /// </summary>
+    public void Prefetch(CharacterAppearance appearance, bool withHair = true) => _content.Fetched(appearance, urgent: true, withHair);
     /// <summary>
     /// Prepares a look's meshes without keeping the request (the character editor's next looks), on the urgent queue or the ordinary one; a
     /// close-up's without generated levels. Render thread.
@@ -581,9 +591,21 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         /// </summary>
         public float Lowering;
         /// <summary>
+        /// Deep-water surface placement for a swimming human (<see cref="CharacterInstance.Swim"/>).
+        /// </summary>
+        public SwimFloat? Swim;
+        /// <summary>
         /// The blood of its first 8 body parts, a byte each (<see cref="CharacterInstance.Blood"/>).
         /// </summary>
         public ulong Blood;
+        /// <summary>
+        /// The body regions the code mods' live layers hide (<see cref="CharacterInstance.HiddenRegions"/>).
+        /// </summary>
+        public BodyRegions HiddenRegions;
+        /// <summary>
+        /// The body regions the code mods' live layers show whatever hides them (<see cref="CharacterInstance.ShownRegions"/>).
+        /// </summary>
+        public BodyRegions ShownRegions;
         /// <summary>
         /// The blood its worn items show, a byte per part as <see cref="Blood"/>: the wound's, or the stain the items kept if more (<see cref="GearBlood"/>).
         /// </summary>
@@ -636,6 +658,10 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         /// Its <see cref="CharacterInstance.Key"/>.
         /// </summary>
         public long Key;
+        /// <summary>
+        /// Its <see cref="CharacterInstance.Character"/>.
+        /// </summary>
+        public Simulation.CharacterId? Character;
         /// <summary>
         /// Beyond <see cref="DrawDistance"/> (or <see cref="CharacterInstance.Hidden"/>) but posed for its portrait (<see cref="PortraitRequests"/>):
         /// not drawn in the world.
@@ -779,6 +805,14 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         /// Off screen at the last update (<see cref="Live.OffScreen"/>).
         /// </summary>
         public bool OffScreen;
+        /// <summary>
+        /// Last posed derived <c>Bip01 Head</c> Y (scaled by the character's node scale) while swimming, reused on frames poses are thinned.
+        /// </summary>
+        public float SwimHeadY;
+        /// <summary>
+        /// Whether <see cref="SwimHeadY"/> holds a value from the current asset's swim pose.
+        /// </summary>
+        public bool HasSwimHeadY;
         /// <summary>
         /// The walk its parts' materials were last seen in (<see cref="_materialWalk"/>) and what it showed then (<see cref="ShownParts"/>).
         /// </summary>
@@ -1452,6 +1486,7 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         StageClock.Part(StageClock.PartFill);
 
         GatherPortraitKeys();
+        SyncHairFit();
         _content.TrimMeshes();
         _content.Textures.Pump(wait: LoadBudget == 0, max: Covered ? 64 : 8, budgetMs: Covered ? CoveredBudgetMs : 1.0);
         StageClock.Part(StageClock.PartTextures);
@@ -1467,6 +1502,7 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         var (boneTotal, partTotal) = GatherLive(eye);
         GatherIcons(eye, ref _attachCount);
         if (_attach.Length < _attachCount) _attach = new Matrix4x4[Math.Max(_attachCount, _attach.Length * 2)];
+        FlushMessages();
         StageClock.Part(StageClock.PartGather);
         double gatherMs = watch.Elapsed.TotalMilliseconds;
 
@@ -1514,8 +1550,18 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         var watch = Stopwatch.StartNew();
         Settle(eye);
         Console.WriteLine($"characters built and loaded: {Describe()} ({watch.ElapsedMilliseconds} ms)");
-        foreach (var m in Messages.Distinct().Take(20)) Console.WriteLine($"warning   {m}");
-        Messages.Clear();
+        FlushMessages();
+    }
+
+    /// <summary>
+    /// The content's and the character textures' messages to the console (20 at most), then cleared. Decode workers add to the lists meanwhile,
+    /// so each is drained under its own lock.
+    /// </summary>
+    void FlushMessages()
+    {
+        string[] content = WarningLines.Drain(Messages), textures = WarningLines.Drain(_content.Textures.Messages);
+        if (content.Length + textures.Length == 0) return;
+        foreach (var m in content.Concat(textures).Distinct().Take(20)) Console.WriteLine($"warning   {m}");
     }
 
     /// <summary>
@@ -1637,7 +1683,8 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         f.Tiny = IsTiny(in inst, eye, f.Asset);
         if (f.Tiny || f.Asset is not { } asset) return;
 
-        f.Ready = inst.FreezeFrom is null && inst.BlendFrom is null && !asset.Blending && (inst.Build is not { } build || HasBuild(asset, build));
+        f.Ready = inst.FreezeFrom is null && inst.BlendFrom is null && !asset.Blending && !asset.HairPending
+            && (inst.Build is not { } build || HasBuild(asset, build));
         if (f.Ready) Measure(in inst, asset, ref f, eye, reach);
     }
 
@@ -1650,6 +1697,7 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         // Another entry may have built the same look since.
         if (!f.Known && !_assets.TryGetValue(inst.Appearance, out f.Asset))
             f.Asset = BuildAsset(in inst, eye, reach * inst.DrawDistanceScale, ref built, ref buildMs);
+        if (f.Asset is { HairPending: true } unfitted) f.Asset = WithFittedHair(in inst, unfitted, eye, reach, ref built, ref buildMs);
         if (f.Asset is not { } asset || inst.FreezeFrom is { } freezeFrom && !Freeze(inst.Key, freezeFrom, asset)) return false;
 
         if (inst.Build is { } build) ApplyBuild(asset, build);
@@ -1670,6 +1718,7 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         f.Scale = inst.Scale > 0 ? inst.Scale : 1;
         f.Centre = inst.Position + new Vector3(0, asset.Height * 0.5f * f.Scale, 0);
         f.Radius = asset.Radius * f.Scale;
+        if (inst.Bones is { } bones) AroundRagdoll(in inst, asset, bones, ref f);
 
         // FUN_1405c9f60: the position's distance, skipped for a gigantic race.
         float distance = Vector3.Distance(eye, f.Centre);
@@ -1678,9 +1727,23 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         f.Portrait = _portraitKeys.Contains(inst.Key);
         if (f.Far && !f.Portrait) return;
 
-        f.Pixels = 2 * f.Radius * _viewPixelsPerRadian / MathF.Max(1, distance);
+        f.Pixels = 2 * asset.Radius * f.Scale * _viewPixelsPerRadian / MathF.Max(1, distance);
         f.State = _states.GetValueOrDefault(inst.Key);
         f.OffScreen = f.State is not { Frozen: true } && !f.Portrait && !Shown(f.Centre, f.Radius);
+    }
+
+    /// <summary>
+    /// Moves the sphere of a whole ragdoll to where its body lies. On a client that can be far from the character's place, which is the server's
+    /// (docs/replication.md "Ragdolls on a replica"): the click test missed a corpse lying beside the sphere (#3657). The sphere is about the root
+    /// bone then, so it grows by how far that bone is from its middle. Limbs that hang by themselves leave the root to the animation, and it stays.
+    /// </summary>
+    static void AroundRagdoll(in CharacterInstance inst, CharacterAsset asset, BonePose bones, ref Found f)
+    {
+        if (asset.Rig.Handle("Bip01") is not int root || root >= bones.Set.Length || !bones.Set[root]) return;
+
+        var body = Vector3.Transform(bones.Position[root], WorldOf(in inst, asset, f.Scale));
+        f.Centre = Vector3.Lerp(f.Centre, body, Math.Clamp(bones.Weight, 0, 1));
+        f.Radius += MathF.Abs(asset.Rig.BindPosition[root].Y - asset.Height * 0.5f) * f.Scale;
     }
 
     /// <summary>
@@ -1692,7 +1755,7 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         var asset = f.Asset!;
         if (f.State is null && !_states.TryGetValue(inst.Key, out f.State)) _states[inst.Key] = f.State = new CharState();
 
-        bool forced = PoseModifiers is { Any: true } mods && !f.State.Frozen && mods.NeedsRepose(inst.Key);
+        bool forced = PoseModifiers is { Any: true } mods && !f.State.Frozen && mods.NeedsRepose(inst.Key, inst.Character);
         _entries[_characterCount] = new Entry(item, bones, parts, _attachCount, forced);
         bones += asset.PaletteCount;
         parts += asset.Parts.Count;
@@ -1740,7 +1803,7 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         if (LoadBudget > 0 && (!_content.Fetched(inst.Appearance) || overBudget)) return null;
 
         long buildStart = Stopwatch.GetTimestamp();
-        var asset = _content.Build(inst.Appearance);
+        var asset = _content.Build(inst.Appearance, waitForHair: LoadBudget == 0);
         buildMs += Stopwatch.GetElapsedTime(buildStart).TotalMilliseconds;
         _assets[inst.Appearance] = asset;
         if (asset is null)
@@ -1753,6 +1816,32 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
             _bodyHeights[body] = Math.Max(_bodyHeights.GetValueOrDefault(body), asset.Height);
         built++;
         return asset;
+    }
+
+    /// <summary>
+    /// The asset to draw for a look whose hair is still to be fitted under its hat: <paramref name="asset"/> until the fitting an entry that would be
+    /// built (<see cref="BuildsLook"/>) starts is done, then the look built again with it, within the build budget (at once without one: a still waits
+    /// for everything). Hair that could not be fitted stays as it is.
+    /// </summary>
+    CharacterAsset? WithFittedHair(in CharacterInstance inst, CharacterAsset asset, Vector3 eye, float reach, ref int built, ref double buildMs)
+    {
+        // Another entry may have built the same look again since.
+        if (_assets.TryGetValue(inst.Appearance, out var current) && current is { HairPending: false }) return current;
+        if (!BuildsLook(inst, eye, reach * inst.DrawDistanceScale)) return asset;
+
+        bool still = LoadBudget == 0;
+        if (!still && !_content.HairFitDone(asset)) return asset;
+        if (!still && (!Covered && built >= LoadBudget || buildMs >= (Covered ? CoveredBudgetMs : BuildBudgetMs))) return asset;
+
+        long buildStart = Stopwatch.GetTimestamp();
+        var fitted = _content.Build(inst.Appearance, waitForHair: still) ?? asset;
+        buildMs += Stopwatch.GetElapsedTime(buildStart).TotalMilliseconds;
+        built++;
+
+        // Still pending after a fitting that worked: the caches let it go before this frame, so it is fitted again.
+        if (ReferenceEquals(fitted, asset) || !still && asset.HairTask is { Result: false }) fitted.HairPending = false;
+        _assets[inst.Appearance] = fitted;
+        return fitted;
     }
 
     /// <summary>
@@ -1807,12 +1896,14 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         (l.WeaponDrawn, l.RangedDrawn, l.BackDrawn, l.Shots, l.Bolts) = (inst.WeaponDrawn, inst.RangedDrawn, inst.BackDrawn, inst.Shots, inst.Bolts);
         (l.WeaponsHidden, l.HeadPitch, l.UnitMovement, l.IsPlayer) = (inst.WeaponsHidden, inst.HeadPitch, inst.UnitMovement, inst.IsPlayer);
         l.Lowering = Lowering(in inst, asset);
+        l.Swim = inst.Swim;
         l.Ik = inst.World is not null || inst.Anchor is not null ? CharacterIkMode.None : inst.Ik;
         (l.Mouth, l.BoneMeshes) = (inst.Mouth, inst.BoneMeshes);
         (l.Centre, l.Radius, l.Pixels) = (f.Centre, f.Radius, f.Pixels);
         (l.BoneBase, l.PartBase, l.AttachBase) = (entry.BoneBase, entry.PartBase, entry.AttachBase);
-        l.Bones = inst.Bones;
+        (l.Bones, l.Character) = (inst.Bones, inst.Character);
         l.Blood = l.WornBlood = inst.Blood;
+        (l.HiddenRegions, l.ShownRegions) = (inst.HiddenRegions, inst.ShownRegions);
         (l.GearColour, l.GearAmounts) = (0, 0);
         (l.Poses, l.Placed, l.Dressed) = (inst.Poses, false, false);
 
@@ -1860,12 +1951,18 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         var (asset, state, far) = (f.Asset!, f.State!, f.Far);
         (state.Seen, state.Live) = (_updateStamp, n);
         l.State = state;
-        var room = !far ? InteriorObjects?.InteriorAt(l.Centre, ref state.Interior) : null;
-        bool interior = room is not null && CoveredIn(room, l.Centre, state);
+        var upright = inst.Position + new Vector3(0, asset.Height * 0.5f * f.Scale, 0);   // a room's volume may begin above a lying body
+        var room = !far ? InteriorObjects?.InteriorAt(upright, ref state.Interior) : null;
+        bool interior = room is not null && CoveredIn(room, upright, state);
         (l.Interior, l.InCutRoom) = (interior, room is not null && InteriorObjects!.CutsItsGround(room));
         l.ClosedInterior = interior && InteriorObjects is { AllFloors: false } io && !io.InteriorView.ContainsKey(room!.PlacementId);
 
         bool newAsset = !ReferenceEquals(state.Asset, asset);
+        if (l.Swim is { } swim && state.HasSwimHeadY && !newAsset)
+            ShiftWorldY(ref l, SwimNodeY(in swim, state.SwimHeadY));
+        else if (l.Swim is null || newAsset)
+            state.HasSwimHeadY = false;
+
         (state.Asset, state.WeaponDrawn, state.RangedDrawn, state.BackDrawn) = (asset, inst.WeaponDrawn, inst.RangedDrawn, inst.BackDrawn);
         (state.InWorld, state.Centre, state.Radius, state.WeaponsHidden) = (!far, l.Centre, l.Radius, inst.WeaponsHidden);
         state.PreviousWorld = state.HasWorld ? state.World : l.World;
@@ -2145,6 +2242,8 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         var scratch = rig.Rent();
         scratch.PoseDerived(asset.Shape, LayersOf(in l), bones, (l.HeadPitch * 0.4f, l.HeadPitch * 0.6f),
             l.UnitMovement);
+        poseMods?.AdjustPose(in poseContext, new PosedSkeleton(rig, scratch));
+        ApplySwimHeight(ref l, state, scratch);
         if (!l.PortraitOnly)
         {
             CharacterIk.Solve(scratch, rig, asset.Shape, asset, in l.World, l.Scale, l.Lowering, asset.Height, l.Pixels, l.Ik, bones, snap,
@@ -2179,11 +2278,51 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
     }
 
     /// <summary>
+    /// Places a swimming human's body node so <c>Bip01 Head</c> sits at the water surface (never below the seabed), matching the original's
+    /// <c>AnimationClassHuman</c> slot <c>0x38</c> (<c>FUN_1405b5590</c>, docs/game/pathfinding.md "Water states").
+    /// </summary>
+    static void ApplySwimHeight(ref Live l, CharState state, PoseScratch scratch)
+    {
+        if (l.Swim is not { } swim || l.Asset.HeadBone < 0 || l.PortraitOnly) return;
+
+        float headY = scratch.BoneTransform(l.Asset.HeadBone).Translation.Y * l.Scale;
+        (state.SwimHeadY, state.HasSwimHeadY) = (headY, true);
+        ShiftWorldY(ref l, SwimNodeY(in swim, headY));
+        (state.World, state.Centre) = (l.World, l.Centre);
+        if (state.Posed < 0 || l.Snap) state.PreviousWorld = l.World;
+    }
+
+    /// <summary>
+    /// Target world Y of a swimming human's body node for derived head height <paramref name="headY"/> (<c>FUN_1405b5590</c>).
+    /// </summary>
+    static float SwimNodeY(in SwimFloat swim, float headY)
+    {
+        float floatY = swim.SurfaceY - headY;
+        float y = (1 - swim.Weight) * swim.BedY + swim.Weight * floatY;
+        return headY + y < swim.SurfaceY ? floatY : y;
+    }
+
+    /// <summary>
+    /// Moves <paramref name="l"/>'s world matrix and bounding sphere vertically to <paramref name="targetY"/>.
+    /// </summary>
+    static void ShiftWorldY(ref Live l, float targetY)
+    {
+        float shift = targetY - l.World.Translation.Y;
+        l.World.Translation = l.World.Translation with { Y = targetY };
+        l.Centre.Y += shift;
+        l.Lowering -= shift;
+    }
+
+    /// <summary>
     /// What the pose modifiers are told of character <paramref name="l"/> being posed on <paramref name="rig"/>.
     /// </summary>
     PoseModifierContext PoseContextOf(in Live l, SkeletonRig rig, bool snap) => new()
     {
         CharacterKey = l.Key,
+        Character = l.Character,
+        Animations = l.Poses,
+        WeaponDrawn = l.WeaponDrawn,
+        IsRagdoll = l.Bones is not null,
         Rig = rig,
         World = l.World,
         Scale = l.Scale,
@@ -2557,7 +2696,7 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
                 continue;
             }
             long buildStart = Stopwatch.GetTimestamp();
-            _assets[look] = _content.Build(look);
+            _assets[look] = _content.Build(look, waitForHair: LoadBudget == 0);
             buildMs += Stopwatch.GetElapsedTime(buildStart).TotalMilliseconds;
             built++;
         }
@@ -2565,6 +2704,23 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
 
         // A kept point or the arrival moving less than this keeps the scan: KeptReach is 3000.
         static (int, int) Quantized(Vector3 p) => ((int)MathF.Floor(p.X / 250), (int)MathF.Floor(p.Z / 250));
+    }
+
+    /// <summary>
+    /// Evicts built assets wearing a hat whenever <see cref="HairFit.Enabled"/> toggles so world characters and portraits rebuild live.
+    /// </summary>
+    void SyncHairFit()
+    {
+        int version = HairFit.Version;
+        if (_hairFitVersion == version) return;
+
+        _hairFitVersion = version;
+        var stale = _assets.Keys.Where(HairFit.IsCandidate).ToArray();
+        foreach (var look in stale) _assets.Remove(look);
+        _content.InvalidateHairFit();
+        _distantScanned = default;
+        _portraitShown.Clear();
+        _materialEpoch++;
     }
 
     /// <summary>
@@ -2706,9 +2862,12 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         if (m.Worn) flags |= CharacterShaders.Worn;
         if (m.Skin && SkinFor(m)) flags |= CharacterShaders.Skin;
         if (m.VertexColoured) flags |= CharacterShaders.VertexColoured;
+        if (m.HairAo) flags |= CharacterShaders.HairAo;
         if (m.Strands) flags |= CharacterShaders.Strands;
+        if (m.Animal) flags |= CharacterShaders.Animal;
         if (m.Bloody && has[CharacterShaders.SlotBlood])
             flags |= CharacterShaders.Bloody;
+        if (m.Emissive && has[CharacterShaders.SlotNormal]) flags |= CharacterShaders.Emissive;
         if (m.GearBlood && has[CharacterShaders.SlotBlood]) flags |= CharacterShaders.GearBloody;
         if (m.Wound) flags |= CharacterShaders.Wound;
         if (m.Mechanical) flags |= CharacterShaders.Mechanical;
@@ -2720,20 +2879,21 @@ internal sealed unsafe partial class CharacterRenderer : IDisposable
         // Solid until the opacity map is resident.
         if (m.SeeThrough && has[CharacterShaders.SlotOpacity]) flags |= CharacterShaders.SeeThrough;
 
-        // Textures assigned but not resident yet: a hair's diffuse (its cut-out), a clipped item's normal map, the head's maps. A normal map whose
-        // file is missing never arrives: the game keeps the template's flat.dds, which cuts nothing (docs/characters.md, the clip).
-        var normal = m.Tex[CharacterShaders.SlotNormal];
-        bool normalPending = m.ClipOnNormalAlpha && normal is not null && normal.State != WorldTexture.Residency.Missing
-            && !has[CharacterShaders.SlotNormal];
-        if (m.Shading == CharacterShaders.ShadeHair && m.Tex[CharacterShaders.SlotDiffuse] is not null && !has[CharacterShaders.SlotDiffuse]
-            || normalPending)
-            flags |= CharacterShaders.AlphaPending;
+        if (AlphaPending(m)) flags |= CharacterShaders.AlphaPending;
         if (m.Tex[CharacterShaders.SlotHeadDiffuse] is not null && !has[CharacterShaders.SlotHeadDiffuse])
             flags |= CharacterShaders.HeadPending;
         if (m.Tex[CharacterShaders.SlotHeadNormal] is not null && !has[CharacterShaders.SlotHeadNormal])
             flags |= CharacterShaders.HeadNormalPending;
         return flags;
     }
+
+    /// <summary>
+    /// The shader discards the whole part until its cut-out is resident. A missing normal file leaves the template's flat.dds, which cuts
+    /// nothing (docs/characters.md, the clip). Hair still needs its assigned diffuse.
+    /// </summary>
+    static bool AlphaPending(PartMaterial m) =>
+        m.Shading == CharacterShaders.ShadeHair && m.Tex[CharacterShaders.SlotDiffuse] is { Native: null }
+        || m.ClipOnNormalAlpha && m.Tex[CharacterShaders.SlotNormal] is { Native: null, State: not WorldTexture.Residency.Missing };
 
     /// <summary>
     /// Waits for everything wanted to be built and loaded (stills): every appearance of the list, every texture.

@@ -316,6 +316,7 @@ Frequent
 Fuel Consumption
 Fuel is being burned at {1,num}% speed. It will be used up more slowly when less power is being used
 Fugly
+Full
 Full info
 Full speed bonus:
 Fully Charged
@@ -468,6 +469,7 @@ Man Turret
 Manufactured by
 Martial arts
 Materials cost:
+Max Capacity:
 Max Skill Level:
 Max Swim Speed:
 Max carry weight:
@@ -1117,6 +1119,8 @@ Meitou Level Editor
 Mentors
 Metabolic Traversal
 Metal
+Google
+Azure
 Mg
 Movement
 Nest
@@ -1171,6 +1175,8 @@ Surfaces
 Swamp Turtle FIX
 Tab
 Tab / H
+Tech Hunter
+Tech Hunters
 The Black Desert
 The Crags
 The Crater
@@ -1186,6 +1192,8 @@ The Pits East
 The Shrieking Forest
 The Swamp
 The Unwanted Zone
+Thrall
+Thrall Masters
 Title
 Title dust
 Tooltip
@@ -1326,6 +1334,7 @@ status values
 town panel line 
 walk lower
 walk upper
+is complete
 world Y pos
 yyyy-MM-dd HH:mm
 Nitoryu

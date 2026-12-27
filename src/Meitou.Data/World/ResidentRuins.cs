@@ -14,7 +14,9 @@ namespace Meitou.Data.World;
 /// <item>the templates: a home carries its residents' template, any other building of a town none: the original's state reader drops the level
 /// state's <c>residents template</c> (<c>FUN_140552b70</c>), so only housing gives a building one.</item>
 /// <item>the names: the same reader takes a level state's <c>name</c> only for a building of the player's faction, so any other level building,
-/// in a town or not, keeps its record's name (in the player's language) until housing names it (<see cref="NameByRecords"/>).</item>
+/// in a town or not, keeps its record's name (in the player's language) until housing names it;</item>
+/// <item>the level files' own ruins: the same reader takes a level state's <c>destroyed</c> only for a building of the player's faction, so any
+/// other stands until housing ruins it (<see cref="ReadAsNotThePlayers"/>).</item>
 /// </list>
 /// </summary>
 public static class ResidentRuins
@@ -43,7 +45,7 @@ public static class ResidentRuins
             if (levels.ResidentRuinsApplied) return 0;
             levels.ResidentRuinsApplied = true;
             string? player = db.Find(FactionData.PlayerId) is not null ? FactionData.PlayerId : null;
-            NameByRecords(db, levels, player);
+            ReadAsNotThePlayers(db, levels, player);
             var buildings = TownBuildings.Build(db, levels, layouts, (_, _) => 0f, contents: false);
             int ruined = 0;
             foreach (var placement in levels.Towns())
@@ -60,9 +62,9 @@ public static class ResidentRuins
                     {
                         if (Ruin(levels, b)) ruined++;
                     }
-                    else Restore(levels, b);
 
                     LayOut(levels, b, t);
+                    OwnFurniture(db, levels, b, t);
                     homes.Add(b);
                 }
 
@@ -76,19 +78,23 @@ public static class ResidentRuins
     }
 
     /// <summary>
-    /// Names each level building the player's faction does not own by its record (in the player's language), whatever its level state's <c>name</c>
-    /// says: the original's state reader <c>FUN_140552b70</c> copies a level state's <c>name</c> only for a building of the player's faction
-    /// (docs/game/ui-screens.md, name bar). A state without a name is left without one.
+    /// Names each level building the player's faction does not own by its record (in the player's language) and stands it up, whatever its level
+    /// state's <c>name</c> and <c>destroyed</c> say: the original's state reader <c>FUN_140552b70</c> takes a level state's <c>name</c> and
+    /// <c>destroyed</c> only for a building of the player's faction (docs/game/ui-screens.md, name bar; docs/game/buildings-production.md "Ruined by
+    /// residents"). A state without a name is left without one.
     /// </summary>
-    static void NameByRecords(GameDatabase db, WorldLevelData levels, string? player)
+    static void ReadAsNotThePlayers(GameDatabase db, WorldLevelData levels, string? player)
     {
         foreach (var b in levels.Buildings())
         {
             if (b.StateId is not { } id || !levels.Zones.TryGetValue(b.StateZone ?? b.Zone, out var zone)) continue;
-            if (zone.Find(id) is not { } state || state.GetString(NameKey).Length == 0) continue;
-            if (player is not null && state.GetString("owner faction ID") == player) continue;
+            if (zone.Find(id) is not { } state || player is not null && state.GetString("owner faction ID") == player) continue;
 
-            if (db.Find(b.BuildingId) is { } record) state.StringTable[NameKey] = record.Name;
+            if (state.GetString(NameKey).Length > 0 && db.Find(b.BuildingId) is { } record) state.StringTable[NameKey] = record.Name;
+            if (!state.GetBool("destroyed")) continue;
+
+            state.BoolTable["destroyed"] = false;
+            levels.ResidentRestored.Add(b.Key);
         }
     }
 
@@ -107,21 +113,25 @@ public static class ResidentRuins
         if (b.Destroyed || b.LevelState is not { } state) return false;
 
         state.BoolTable["destroyed"] = true;
+        levels.ResidentRestored.Remove(b.Key);
         levels.ResidentRuined.Add(b.Key);
         return true;
     }
 
     /// <summary>
-    /// Stands <paramref name="b"/>'s level state up when its level file has it destroyed (the Snailhouse bar of the Waystation in The Hook, issue
-    /// #630).
+    /// Housing hands a home to the faction its residents' template names (<c>FUN_140552140</c>) before its interior is made, so its furniture takes
+    /// that faction's building swaps instead of the town's (docs/game/factions-squads-towns.md "Building swaps").
     /// </summary>
-    static void Restore(WorldLevelData levels, TownBuilding b)
+    static void OwnFurniture(GameDatabase db, WorldLevelData levels, TownBuilding b, SquadTemplate t)
     {
-        if (!b.Destroyed || b.LevelState is not { } state) return;
-
-        state.BoolTable["destroyed"] = false;
-        levels.ResidentRestored.Add(b.Key);
+        if (levels.FurnitureOwners is { } owners && FurnitureOwner(db, t) is { } id) owners[b.Key] = id;
     }
+
+    /// <summary>
+    /// The faction whose building swaps the furniture of a home of <paramref name="t"/> takes; null when the template names none, so the town's do.
+    /// </summary>
+    internal static string? FurnitureOwner(GameDatabase db, SquadTemplate t) =>
+        t.Faction is { } id && db.Find(id) is { Type: Fcs.FcsRecordType.Faction } ? id : null;
 
     /// <summary>
     /// A town building nobody is housed in carries no template, whatever its level state names. A housing candidate whose level state names a

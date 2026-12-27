@@ -47,7 +47,7 @@ internal sealed class FactionViewCache(World world)
     int _warVersion = -1;
 
     /// <summary>
-    /// Per-faction capped head and led-squad counts reused across publishes.
+    /// Per-faction capped head and led-squads-in-use counts reused across publishes.
     /// </summary>
     readonly Dictionary<int, (int Heads, int Squads)> _counts = [];
 
@@ -55,6 +55,16 @@ internal sealed class FactionViewCache(World world)
     /// Per-faction human member counts reused across publishes (<see cref="PlayerRoster.CountHumanMembers"/>).
     /// </summary>
     readonly Dictionary<PlayerFaction, int> _members = [];
+
+    /// <summary>
+    /// The ticks a server keeps <see cref="_counts"/> and <see cref="_members"/> for: the head counts of a list, taken from every clan's squads.
+    /// </summary>
+    const int ServerCountTicks = 6;
+
+    /// <summary>
+    /// The tick <see cref="_counts"/> and <see cref="_members"/> were last taken at; -1 before.
+    /// </summary>
+    long _countedAt = -1;
 
     /// <summary>
     /// How often the human factions, treaties, coalitions, or wars changed (<see cref="WorldSnapshot.FactionsRevision"/>).
@@ -68,8 +78,13 @@ internal sealed class FactionViewCache(World world)
     {
         var relations = population?.Relations;
         var roster = world.Players;
-        CountHeadsAndSquads(roster);
-        roster.CountHumanMembers(_members);
+        if (!KeepsCounts())
+        {
+            _countedAt = world.Tick;
+            CountHeadsAndSquads(roster);
+            roster.CountHumanMembers(_members);
+        }
+
         bool coalSame = _coalitionVersion == roster.Coalitions.Version;
         bool warSame = _warVersion == roster.Wars.Version;
         if (HumansMatch(roster, relations) && TreatiesMatch(relations) && coalSame && warSame) return _humans;
@@ -93,7 +108,14 @@ internal sealed class FactionViewCache(World world)
     }
 
     /// <summary>
-    /// Fills <see cref="_counts"/> with each human faction's capped living heads and led squad count in one pass over player squads.
+    /// Whether the counts of an earlier publish still serve this one: on a server for <see cref="ServerCountTicks"/>, but not when a tick is
+    /// published again (<see cref="World.RepeatedPublish"/>).
+    /// </summary>
+    bool KeepsCounts() =>
+        world.Settings.Server is not null && !world.RepeatedPublish && _countedAt >= 0 && world.Tick - _countedAt < ServerCountTicks;
+
+    /// <summary>
+    /// Fills <see cref="_counts"/> with each human faction's capped living heads and count of led squads in use in one pass over player squads.
     /// </summary>
     void CountHeadsAndSquads(PlayerRoster roster)
     {
@@ -104,7 +126,7 @@ internal sealed class FactionViewCache(World world)
             if (squad.Dead || squad.PlatoonId >= 0 || roster.Of(squad.Faction) is not { Exists: true, Dissolved: false }) continue;
 
             _counts.TryGetValue(squad.Faction, out var entry);
-            if (!squad.Independent) entry.Squads++;
+            if (!squad.Independent && squad.InUse) entry.Squads++;
             if (!squad.Uncounted)
             {
                 foreach (var id in squad.Members)
@@ -153,6 +175,7 @@ internal sealed class FactionViewCache(World world)
             PlayerName = seat.PlayerName,
             Role = seat.Faction.Roles.RoleOf(seat.MemberKey),
             HideName = seat.HideName,
+            VoiceMuted = seat.VoiceMuted,
         };
 
     /// <summary>
@@ -167,7 +190,7 @@ internal sealed class FactionViewCache(World world)
             var cur = _seats[i];
             var seat = seats[i];
             if (cur.Seat != seat.Id || cur.Faction != seat.Faction.Index || cur.Away != seat.Away
-                || cur.HideName != seat.HideName || cur.PlayerName != seat.PlayerName
+                || cur.HideName != seat.HideName || cur.VoiceMuted != seat.VoiceMuted || cur.PlayerName != seat.PlayerName
                 || cur.Role != seat.Faction.Roles.RoleOf(seat.MemberKey))
             {
                 return false;
@@ -217,6 +240,7 @@ internal sealed class FactionViewCache(World world)
             HumanMembers = _members.GetValueOrDefault(faction),
             CappedHeads = entry.Heads,
             SquadCount = entry.Squads,
+            Tag = faction.FactionTag,
         };
     }
 
@@ -237,7 +261,8 @@ internal sealed class FactionViewCache(World world)
             if (cur.Index != faction.Index || cur.Id != id || cur.Name != faction.FactionName
                 || cur.Clan != roster.IsOtherHuman(faction.Index)
                 || cur.HumanMembers != _members.GetValueOrDefault(faction)
-                || cur.CappedHeads != entry.Heads || cur.SquadCount != entry.Squads)
+                || cur.CappedHeads != entry.Heads || cur.SquadCount != entry.Squads
+                || cur.Tag != faction.FactionTag)
             {
                 return false;
             }
@@ -397,6 +422,130 @@ internal sealed class FactionViewCache(World world)
         IReadOnlySet<int> known = dissolved == 0 ? met : new HashSet<int>(met.Where(f => players.Of(f) is not { Dissolved: true }));
         _known[faction.Index] = (met, dissolved, known);
         return known;
+    }
+
+    #endregion
+
+    #region Squads and seat selections
+
+    /// <summary>
+    /// Last published led squad views per faction index so unchanged squads keep the same array reference across sends.
+    /// </summary>
+    readonly ConcurrentDictionary<int, SquadView[]> _ledSquads = [];
+
+    /// <summary>
+    /// Last published seat selection views per faction index so unchanged selections keep the same list reference across sends.
+    /// </summary>
+    readonly ConcurrentDictionary<int, IReadOnlyList<SeatSelection>> _seatSelections = [];
+
+    /// <summary>
+    /// Reuses <paramref name="faction"/>'s previous led squad array when <paramref name="fresh"/> holds identical squad entries, avoiding
+    /// redundant faction overlay re-encoding on every send.
+    /// </summary>
+    public SquadView[] KeepLedSquads(int faction, SquadView[] fresh)
+    {
+        if (fresh.Length == 0)
+        {
+            _ledSquads[faction] = [];
+            return [];
+        }
+
+        if (_ledSquads.TryGetValue(faction, out var kept) && SameSquads(kept, fresh)) return kept;
+
+        _ledSquads[faction] = fresh;
+        return fresh;
+    }
+
+    /// <summary>
+    /// Reuses <paramref name="faction"/>'s previous seat selection list when <paramref name="fresh"/> holds identical entries.
+    /// </summary>
+    public IReadOnlyList<SeatSelection> KeepSeatSelections(int faction, IReadOnlyList<SeatSelection> fresh)
+    {
+        if (fresh.Count == 0)
+        {
+            _seatSelections[faction] = [];
+            return [];
+        }
+
+        if (_seatSelections.TryGetValue(faction, out var kept) && SameSelections(kept, fresh)) return kept;
+
+        _seatSelections[faction] = fresh;
+        return fresh;
+    }
+
+    /// <summary>
+    /// Whether two squad view arrays carry identical squad fields and member/controller arrays.
+    /// </summary>
+    static bool SameSquads(SquadView[] a, SquadView[] b)
+    {
+        if (a.Length != b.Length) return false;
+
+        for (int i = 0; i < a.Length; i++)
+        {
+            var x = a[i];
+            var y = b[i];
+            if (x.Id != y.Id || x.Shape != y.Shape || x.LeaderAhead != y.LeaderAhead || x.Leader != y.Leader
+                || x.OfflineControllers != y.OfflineControllers
+                || !string.Equals(x.Name, y.Name, StringComparison.Ordinal)
+                || !string.Equals(x.TemplateId, y.TemplateId, StringComparison.Ordinal)
+                || !SameIds(x.Members, y.Members)
+                || !SameInts(x.Controllers, y.Controllers)
+                || !SameInts(x.JoinedWithSeats, y.JoinedWithSeats))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Whether two seat selection lists hold identical seats, names and selected ids.
+    /// </summary>
+    static bool SameSelections(IReadOnlyList<SeatSelection> a, IReadOnlyList<SeatSelection> b)
+    {
+        if (a.Count != b.Count) return false;
+
+        for (int i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            var y = b[i];
+            if (x.Seat != y.Seat || !string.Equals(x.PlayerName, y.PlayerName, StringComparison.Ordinal) || !SameIds(x.Selected, y.Selected))
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Whether two character id lists match element for element.
+    /// </summary>
+    static bool SameIds(IReadOnlyList<CharacterId> a, IReadOnlyList<CharacterId> b)
+    {
+        if (a.Count != b.Count) return false;
+
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (a[i] != b[i]) return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Whether two nullable integer lists match element for element.
+    /// </summary>
+    static bool SameInts(IReadOnlyList<int>? a, IReadOnlyList<int>? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null || a.Count != b.Count) return false;
+
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (a[i] != b[i]) return false;
+        }
+
+        return true;
     }
 
     #endregion

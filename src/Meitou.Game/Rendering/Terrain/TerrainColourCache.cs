@@ -53,13 +53,26 @@ static class TerrainColourCache
             .Select(t => TerrainMaps.OverlayTile(install, "colour", t % TerrainMaps.OverlayTiles, t / TerrainMaps.OverlayTiles));
 
     /// <summary>
-    /// The tiles that exist but have no cache file (none with the caches off).
+    /// The tiles that exist but have no cache file (none with the caches off); the cache files that exist are marked used
+    /// (<see cref="TerrainCacheUpkeep.Touch"/>).
     /// </summary>
-    static string[] Uncached(GameInstall install) =>
-        LoadCaches.Disabled ? [] : [.. TilePaths(install).Where(p => File.Exists(p) && !File.Exists(CachePath(p)))];
+    static string[] Uncached(GameInstall install)
+    {
+        if (LoadCaches.Disabled) return [];
+
+        var missing = new List<string>();
+        foreach (string tile in TilePaths(install).Where(File.Exists))
+        {
+            string cache = CachePath(tile);
+            if (File.Exists(cache)) TerrainCacheUpkeep.Touch(cache);
+            else missing.Add(tile);
+        }
+
+        return [.. missing];
+    }
 
     /// <summary>
-    /// Whether a tile has no cache file yet (the first start, or a mod's new tile).
+    /// Whether a tile has no cache file yet (the first start, or a mod's new tile). Marks the others' files used.
     /// </summary>
     public static bool Missing(GameInstall install) => Uncached(install).Length > 0;
 
@@ -154,7 +167,7 @@ static class TerrainColourCache
     /// </summary>
     static Tile Encode(string path)
     {
-        var img = TextureLoader.LoadImage(File.ReadAllBytes(path));
+        var img = TextureLoader.LoadImageFile(path);
         if (img.Width != img.Height || img.Width % Granule != 0)
             throw new InvalidDataException($"{Path.GetFileName(path)} is {img.Width}x{img.Height}, not square with a side a multiple of {Granule}");
         var mips = TerrainTextures.Mips(img.Pixels, img.Width, img.Height, Levels);
@@ -184,16 +197,22 @@ static class TerrainColourCache
         try
         {
             if (!File.Exists(path)) return null;
-            var bytes = File.ReadAllBytes(path);
-            if (bytes.Length < 8 || BitConverter.ToInt32(bytes, 0) != Magic) return null;
-            int size = BitConverter.ToInt32(bytes, 4);
-            if (size <= 0 || size % Granule != 0 || bytes.Length != 8 + LevelBytes(size, Levels)) return null;
+            using var stream = File.OpenRead(path);
+            if (stream.Length < 8) return null;
+            Span<byte> header = stackalloc byte[8];
+            stream.ReadExactly(header);
+            if (BitConverter.ToInt32(header[..4]) != Magic) return null;
+            int size = BitConverter.ToInt32(header[4..8]);
+            if (size <= 0 || size % Granule != 0 || stream.Length != 8 + LevelBytes(size, Levels)) return null;
             var levels = new byte[Levels][];
-            for (int l = 0, at = 8; l < Levels; at += levels[l].Length, l++)
-                levels[l] = bytes.AsSpan(at, LevelBytes(size >> l, 1)).ToArray();
+            for (int l = 0; l < Levels; l++)
+            {
+                levels[l] = new byte[LevelBytes(size >> l, 1)];
+                stream.ReadExactly(levels[l]);
+            }
             return new Tile(size, levels);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or EndOfStreamException) { return null; }
     }
 
     /// <summary>

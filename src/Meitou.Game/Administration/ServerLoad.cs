@@ -1,4 +1,4 @@
-using System.Diagnostics;
+using Meitou.Game.Host;
 using Meitou.Simulation.Replication.Hub;
 using Meitou.Simulation.Session;
 using Microsoft.AspNetCore.Http;
@@ -6,25 +6,21 @@ using Microsoft.AspNetCore.Http;
 namespace Meitou.Game.Administration;
 
 /// <summary>
-/// The server's load since it started, for the dashboard's two charts: the world tick's cost and the sends to the players, the figures the
-/// hub's log line prints (<see cref="Host.ServerHubHost.Frame"/>) kept at the same pace. The frame thread samples, a request copies under the lock.
+/// History of the hub's completed profile windows. The frame thread samples, a request copies under the lock.
 /// </summary>
-sealed class ServerLoad(HubStats stats, int sendRate)
+sealed class ServerLoad(GameHost host, HubStats stats, int sendRate, ServerWorkload workload)
 {
     /// <summary>
-    /// One sample: when (Unix seconds), the world's average tick cost in ms, the sends a second since the sample before, and the clients connected.
+    /// A window ending at Unix time At. No tick cost is reported when the world stood still. ChatLines and ChatCharacters are the players' chat
+    /// delivered in the window (<see cref="HubStats.ChatLines"/>).
     /// </summary>
-    readonly record struct Sample(long At, double TickMs, double SendsPerSecond, int Clients);
+    readonly record struct Sample(long At, double? TickMs, double SendsPerSecond, int Clients, double BudgetMs, double EffectiveSpeed,
+        double? WorkMs, double? ThresholdMs, long ChatLines, long ChatCharacters);
 
     /// <summary>
-    /// The seconds between samples: the pace of the hub's log line, so the charts and the log tell the same.
+    /// A day of log windows.
     /// </summary>
-    const int EverySeconds = 10;
-
-    /// <summary>
-    /// The most samples kept, a day of them: a server up for longer shows its last day.
-    /// </summary>
-    const int MaxSamples = 24 * 3600 / EverySeconds;
+    static readonly int MaxSamples = (int)(TimeSpan.FromDays(1) / ServerHubHost.LogEvery);
 
     /// <summary>
     /// When this server started (Unix seconds): a page that has an earlier server's samples sees it change and starts over.
@@ -37,28 +33,30 @@ sealed class ServerLoad(HubStats stats, int sendRate)
     readonly Queue<Sample> _samples = new();
 
     /// <summary>
-    /// When the last sample was taken (<see cref="Stopwatch.GetTimestamp"/>).
+    /// The last window stored. The hub publishes a new object even when no ticks ran.
     /// </summary>
-    long _sampledAt = Stopwatch.GetTimestamp();
+    ServerHubHost.Report? _last;
 
     /// <summary>
-    /// The hub's count of sends at the last sample.
+    /// The hub's chat totals at the end of the last window stored, which the next window's counts are taken from.
     /// </summary>
-    long _sendsThen = stats.Sends;
+    (long Lines, long Characters) _chatBefore;
 
     /// <summary>
-    /// Takes a sample when one is due; <paramref name="tickMs"/> is the world's average tick time, as the log line has it. On the frame thread.
+    /// Records each completed interval once, on the frame thread.
     /// </summary>
-    internal void Measure(double tickMs)
+    internal void Measure()
     {
-        var elapsed = Stopwatch.GetElapsedTime(_sampledAt);
-        if (elapsed.TotalSeconds < EverySeconds) return;
+        var report = host.ServerHub?.LastReport;
+        if (report is null || ReferenceEquals(report, _last)) return;
 
-        long sends = stats.Sends;
-        double rate = (sends - _sendsThen) / elapsed.TotalSeconds;
-        var sample = new Sample(DateTimeOffset.UtcNow.ToUnixTimeSeconds(), tickMs, rate, stats.Clients);
-        _sampledAt = Stopwatch.GetTimestamp();
-        _sendsThen = sends;
+        _last = report;
+
+        double budget = report.BudgetMs ?? host.Session.Simulation.TickSeconds * 1000;
+        var reading = report.Profile is null ? null : workload.Read(host.LocalWorld, host.Session.Simulation);
+        var chat = TakeChat();
+        var sample = new Sample(report.At, report.Profile?.TickMs, report.SendsPerSecond, stats.Clients, budget, report.EffectiveSpeed,
+            reading?.WorkMs, reading?.ThresholdMs, chat.Lines, chat.Characters);
 
         lock (_samples)
         {
@@ -69,8 +67,21 @@ sealed class ServerLoad(HubStats stats, int sendRate)
     }
 
     /// <summary>
-    /// The samples after <paramref name="since"/> (Unix seconds; all of them without it) as rows of time, tick ms, sends a second and clients,
-    /// with what the page draws them against: the tick's budget at 1x and the sends a second the server aims for.
+    /// The players' chat lines and characters delivered since the last window stored.
+    /// </summary>
+    (long Lines, long Characters) TakeChat()
+    {
+        (long Lines, long Characters) now = (stats.ChatLines, stats.ChatCharacters);
+        var window = (now.Lines - _chatBefore.Lines, now.Characters - _chatBefore.Characters);
+        _chatBefore = now;
+
+        return window;
+    }
+
+    /// <summary>
+    /// The samples after <paramref name="since"/> (Unix seconds; all of them without it) as rows of time, tick ms, sends a second, clients,
+    /// mean tick budget at 1x, effective speed, loop work and the active threshold at the window's end, and the players' chat lines and
+    /// characters in the window. The reference budget is the unshifted one.
     /// </summary>
     internal IResult Samples(long? since)
     {
@@ -81,9 +92,9 @@ sealed class ServerLoad(HubStats stats, int sendRate)
         return Results.Json(new
         {
             started = _started,
-            every = EverySeconds,
+            every = ServerHubHost.LogEvery.TotalSeconds,
             most = MaxSamples,
-            tickBudget = 1000 / SimulationClock.TickRate,
+            tickBudget = Math.Round(1000 / SimulationClock.TickRate, 2),
             sendTarget = Math.Max(1, sendRate),
             samples = kept.Where(s => s.At > after).Select(Row),
         });
@@ -92,5 +103,17 @@ sealed class ServerLoad(HubStats stats, int sendRate)
     /// <summary>
     /// A sample as the page reads it, its figures rounded to what a chart shows.
     /// </summary>
-    static double[] Row(Sample s) => [s.At, Math.Round(s.TickMs, 2), Math.Round(s.SendsPerSecond, 2), s.Clients];
+    static double?[] Row(Sample s) =>
+    [
+        s.At,
+        s.TickMs is { } ms ? Math.Round(ms, 2) : null,
+        Math.Round(s.SendsPerSecond, 2),
+        s.Clients,
+        Math.Round(s.BudgetMs, 2),
+        Math.Round(s.EffectiveSpeed, 3),
+        s.WorkMs is { } work ? Math.Round(work, 2) : null,
+        s.ThresholdMs is { } threshold ? Math.Round(threshold, 2) : null,
+        s.ChatLines,
+        s.ChatCharacters,
+    ];
 }

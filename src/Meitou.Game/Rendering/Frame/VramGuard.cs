@@ -18,11 +18,12 @@ namespace Meitou.Game.Rendering.Frame;
 /// the ranges), until it grows by <see cref="RegrowRise"/>. Observed (#1429's save, 1080p, a 4000 MB budget): without these the ranges fell
 /// to x0.15 within 10 s and stayed, the held use going from 85% to 82% only; with them they held at x0.53 at 85%. What can do without memory
 /// gives it back before any range is cut (<see cref="YieldShare"/>: the traced grass shadows, so the grass drawn keeps its distance).</item>
-/// <item>Pressure ends under <see cref="Low"/> (80%); streaming resumes. The ranges come back, 4% a second, while the use less the room free
-/// in our own blocks (<see cref="HeldFraction"/>: holes the evictions left, empty blocks, spares; new allocations fill them before the driver's
-/// figure grows) has stayed under <see cref="Recover"/> (80%) for four seconds, up to a step below the scale the pressure began at, and to 1
-/// <see cref="CapSeconds"/> after it ended; meanwhile the caches keep their smaller marks and the optional enlargements wait (<see cref="Active"/>).
-/// Measured on the driver's figure against 74%, with full marks and the enlargements going on, a clamp stayed as long as watched (#1390).</item>
+/// <item>Pressure ends under <see cref="Low"/> (80%), or once nothing more comes back (<see cref="NothingMoreComesBack"/>); streaming resumes. The
+/// ranges come back, 4% a second, while the use less the room free in our own blocks (<see cref="HeldFraction"/>: holes the evictions left, empty
+/// blocks, spares; new allocations fill them before the driver's figure grows) has stayed under <see cref="Recover"/> (80%) for four seconds, up to a
+/// step below the scale the pressure began at, and to 1 <see cref="CapSeconds"/> after it ended; meanwhile the caches keep their smaller marks and
+/// the optional enlargements wait (<see cref="Active"/>). Measured on the driver's figure against 74%, with full marks and the enlargements going on,
+/// a clamp stayed as long as watched (#1390).</item>
 /// <item>Allocations that can be large call <see cref="Allows"/> first (a texture's image, a bigger scratch buffer or instance arena): it asks
 /// for a fresh sample and refuses what would take the use past <see cref="Ceiling"/> (92%), counting what was reserved since the sample, and a
 /// refusal puts the guard into pressure at once (not that of an enlargement the caller can do without, <see cref="AllowsGrowth"/>). Streaming
@@ -86,6 +87,14 @@ public sealed class VramGuard
     public const double SheddingFall = 0.01;
 
     /// <summary>
+    /// The driver's figure under which a pressure also ends when nothing more comes back (<see cref="NothingMoreComesBack"/>), and up to which
+    /// drawn textures are made sharp (<see cref="AllowsSharper"/>). Engine choice: a little under <see cref="High"/>, so neither begins the next
+    /// pressure. Observed on a 1550 MB budget: with 85% a pressure could last from one far jump to the next; with 88% it usually ended 25 to 33 s
+    /// after a jump, once after 129 s (the figure had settled at 89.9%).
+    /// </summary>
+    public const double SettledHigh = 0.88;
+
+    /// <summary>
     /// Steps down in a row that may leave the held use where they began (the evictions lag a cut by a couple of seconds) before the guard stops
     /// stepping.
     /// </summary>
@@ -144,6 +153,11 @@ public sealed class VramGuard
     double _heldAtStep = double.NegativeInfinity;
 
     /// <summary>
+    /// Under pressure: the driver's figure from which the last fall is measured, and when it was taken (<see cref="NothingMoreComesBack"/>).
+    /// </summary>
+    double _settledAt = double.PositiveInfinity, _settledSince;
+
+    /// <summary>
     /// The held use when the steps down that have not shed anything yet began.
     /// </summary>
     double _heldAtUnpaid;
@@ -183,6 +197,12 @@ public sealed class VramGuard
     /// The room free in the allocator's device-local blocks at the last sample (<see cref="Gpu.Core.GpuAllocator.Slack"/>; 0 without one).
     /// </summary>
     long _slack;
+
+    /// <summary>
+    /// The part of <see cref="_slack"/> lean textures fit into, and the room one fits into whatever slot size it needs
+    /// (<see cref="Gpu.Core.GpuAllocator.SlotRoom"/>).
+    /// </summary>
+    long _leanRoom, _leanFits;
 
     /// <summary>
     /// Whether the one log line was written.
@@ -334,6 +354,8 @@ public sealed class VramGuard
         var (u, b) = _sample();
         (_used, _budget, _reserved) = ((long)u, Usable((long)b), 0);
         _slack = FreeInBlocks();
+        var (room, least) = Allocator?.SlotRoom(WorldTextureCache.LeanBytes) ?? default;
+        (_leanRoom, _leanFits) = ((long)room, (long)least);
         if (_budget > 0)
             (LowestBudget, HighestBudget) = (LowestBudget == 0 ? _budget : Math.Min(LowestBudget, _budget), Math.Max(HighestBudget, _budget));
         Step(now);
@@ -381,37 +403,57 @@ public sealed class VramGuard
     public bool AllowsGrowth(ulong bytes) => Grants(bytes, 0, false);
 
     /// <summary>
+    /// Whether a sharper image of a texture that is already drawn may be loaded: with <paramref name="pending"/> (as in
+    /// <see cref="Allows(ulong, ulong)"/>) the use stays under <see cref="SettledHigh"/>. A refusal only puts the sharper image off. After a pressure
+    /// every softened texture asks for its sharper image at once; let up to <see cref="Ceiling"/>, they began the next pressure, which softened them
+    /// all again.
+    /// </summary>
+    public bool AllowsSharper(ulong bytes, ulong pending) => Fits(bytes, pending, SettledHigh);
+
+    /// <summary>
     /// Whether <paramref name="bytes"/> more (and <paramref name="pending"/> on their way) stay under <see cref="Ceiling"/>, reserving them if so;
     /// a refusal is counted and, when <paramref name="pressing"/>, enters pressure.
     /// </summary>
     bool Grants(ulong bytes, ulong pending, bool pressing)
     {
-        double now = _clock();
-        if (now - _lastSample >= FreshSeconds) Sample(now);
-        if (_budget <= 0) return true;
-
-        long wanted = _used + _reserved + (long)pending + (long)bytes;
-        if (wanted <= Ceiling * _budget)
-        {
-            _reserved += (long)bytes;
-            return true;
-        }
+        if (Fits(bytes, pending, Ceiling)) return true;
 
         Refusals++;
-        if (pressing && !_pressure) Enter(now, (double)wanted / _budget);
+        if (pressing && !_pressure) Enter(_clock(), (double)(_used + _reserved + (long)pending + (long)bytes) / _budget);
         return false;
     }
 
     /// <summary>
-    /// Whether a lean texture (a small image of something drawn now, <see cref="WorldTextureCache.LeanSize"/>) may be loaded, under pressure too: the
-    /// use with <paramref name="pending"/> stays under <see cref="PriorityCeiling"/>. Never enters pressure; reserves what it grants.
+    /// Whether <paramref name="bytes"/> more (and <paramref name="pending"/> on their way) stay under the fraction <paramref name="ceiling"/> of the
+    /// budget by a fresh sample, reserving them if so. An unknown budget fits everything.
+    /// </summary>
+    bool Fits(ulong bytes, ulong pending, double ceiling)
+    {
+        double now = _clock();
+        if (now - _lastSample >= FreshSeconds) Sample(now);
+        if (_budget <= 0) return true;
+        if (_used + _reserved + (long)pending + (long)bytes > ceiling * _budget) return false;
+
+        _reserved += (long)bytes;
+        return true;
+    }
+
+    /// <summary>
+    /// Whether a lean texture (a small image of something drawn now, <see cref="WorldTextureCache.LeanSize"/>) may be loaded, under pressure too:
+    /// with <paramref name="pending"/> it fits into the free slots of any size it may need, which takes nothing from the driver, or the driver's
+    /// figure less the room in those slots stays under <see cref="PriorityCeiling"/>. Not less all the free room (<see cref="HeldFraction"/>): most
+    /// of that is in blocks of buffers and render targets, where a texture never goes. By the driver's figure alone the slots the evictions free
+    /// kept out small images that fit into them: gear stayed white and houses unseen. Never enters pressure; reserves what it grants.
     /// </summary>
     public bool AllowsLean(ulong bytes, ulong pending)
     {
         double now = _clock();
         if (now - _lastSample >= FreshSeconds) Sample(now);
         if (_budget <= 0) return true;
-        if (_used + _reserved + (long)pending + (long)bytes > PriorityCeiling * _budget) return false;
+
+        long wanted = _reserved + (long)pending + (long)bytes;
+        if (wanted > _leanFits && _used - _leanRoom + wanted > PriorityCeiling * _budget) return false;
+
         _reserved += (long)bytes;
         LeanGrants++;
         return true;
@@ -485,6 +527,7 @@ public sealed class VramGuard
         _lastStep = now - StepDownSeconds;   // the first step at once
         _heldAtStep = double.NegativeInfinity;
         (_heldAtUnpaid, _unpaidSteps) = (HeldFraction, 0);
+        (_settledAt, _settledSince) = (fraction, now);
         if (_logged) return;
         _logged = true;
         _log?.Invoke(string.Create(CultureInfo.InvariantCulture,
@@ -494,8 +537,8 @@ public sealed class VramGuard
     }
 
     /// <summary>
-    /// Moves the state after a sample: enters pressure at <see cref="High"/> or on a refused allocation, leaves it under <see cref="Low"/>, steps the
-    /// ranges down under pressure and back up after the calm.
+    /// Moves the state after a sample: enters pressure at <see cref="High"/> or on a refused allocation, leaves it under <see cref="Low"/> or once
+    /// nothing more comes back (<see cref="NothingMoreComesBack"/>), steps the ranges down under pressure and back up after the calm.
     /// </summary>
     void Step(double now)
     {
@@ -507,7 +550,7 @@ public sealed class VramGuard
         bool failed = failures != _seenFailures;
         _seenFailures = failures;
         if (!_pressure && (f >= High || failed)) Enter(now, f);
-        else if (_pressure && f < Low)
+        else if (_pressure && (f < Low || NothingMoreComesBack(now, f)))
         {
             _pressure = false;
             if (Allocator is { } a) a.Lean = false;
@@ -519,6 +562,24 @@ public sealed class VramGuard
         if (_pressure) StepDownRanges(now);
         else if (_scale < 1f) StepUpRanges(now);
         else if (YieldShare < 1f) StepUpYield(now);
+    }
+
+    /// <summary>
+    /// Whether the pressure has given what it can: what is held (<see cref="HeldFraction"/>) is under <see cref="Low"/> and the driver's figure,
+    /// under <see cref="SettledHigh"/>, has not fallen by <see cref="SheddingFall"/> for <see cref="CalmSeconds"/>. The rest is room in our own
+    /// blocks, which nothing evicted gives back. Observed (a 1541 MB budget, standing still): without this the driver's figure stood at 82.5% with
+    /// 66% held for over two minutes and the object textures at 16 MB; with it the pressure ended after about 20 s, they grew to 57 and
+    /// 66 MB, and none began in the 160 s watched. A driver's figure that settles between the two marks still keeps the pressure.
+    /// </summary>
+    bool NothingMoreComesBack(double now, double driver)
+    {
+        if (HeldFraction >= Low || driver >= SettledHigh || driver <= _settledAt - SheddingFall)
+        {
+            (_settledAt, _settledSince) = (driver, now);
+            return false;
+        }
+
+        return now - _settledSince >= CalmSeconds;
     }
 
     /// <summary>

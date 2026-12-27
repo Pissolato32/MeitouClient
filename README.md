@@ -6,9 +6,9 @@
 
 C#/.NET 11 reimplementation of [Kenshi](https://lofigames.com/), aiming to run original content,
 mods and saves unchanged. **No game assets are shipped; an installed legal copy is required.**
-Architecture/research: [docs index](docs/README.md). Website: [meitou.kenshi.wiki](https://meitou.kenshi.wiki/).
+Architecture/research: [docs index](docs/README.md). Website: [meitou.martinvlcek.sk](https://meitou.martinvlcek.sk/).
 
-[![Contributors](assets/branding/contributors.png?v=e42edebd)](https://github.com/VlcekM/MeitouClient/graphs/contributors)
+[![Contributors](assets/branding/contributors.png?v=5dc93bfe)](https://github.com/VlcekM/MeitouClient/graphs/contributors)
 
 ## Modding
 
@@ -42,6 +42,8 @@ set KENSHI_PATH, or create git-ignored meitou.local.json in the repo/working/exe
 ```json
 { "kenshiPath": "<your Kenshi install directory>" }
 ```
+
+RX 9000 Vulkan frame generation, included in Windows releases: [FSR 4](docs/render-post.md#fsr-4-frame-generation).
 
 ## Build and run
 

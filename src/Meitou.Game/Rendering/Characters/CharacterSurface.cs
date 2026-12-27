@@ -18,6 +18,9 @@ static class CharacterSurface
         vec3 surfaceSun(vec3 sun, float sunScale, vec3 diffuseAlbedo, float share);
         vec3 surfaceSunTraced(vec3 sun, vec3 diffuseAlbedo);
         vec3 surfaceSpecular(vec3 l);
+        vec3 surfaceLampSpecular(vec3 l, vec3 glint);
+        float hairShare = 0.0;                    // how much of the fragment is hair, beard or fur, painted ones too, whatever parts are on
+        vec3 surfaceAlbedo = vec3(0.0);           // the fragment's albedo as it is lit (surfaceLampSpecular)
         vec3 surfaceAmbient(vec3 sky);
         float surfaceSkin();
 
@@ -47,7 +50,7 @@ static class CharacterSurface
     /// <summary>
     /// What the surface adds to a lamp's specular, after <see cref="LampAnchor"/>.
     /// </summary>
-    const string LampHook = "if (surfaceOn) specular += radiance * (surfaceSpecular(l) - surfaceSkin() * glint);";
+    const string LampHook = "if (surfaceOn || hairShare > 0.0) specular += radiance * surfaceLampSpecular(l, glint);";
 
     /// <summary>
     /// The atmosphere text with the two hooks only the character fragment has, so no other program's text changes.
@@ -252,6 +255,26 @@ static class CharacterSurface
 
         // What a light adds besides the game's lobes, per unit of its light (the sun's after its shadow, a lamp's radiance).
         vec3 surfaceSpecular(vec3 l) { return hairLight(l) + sheenLight(l) + eyeLight(l) + skinLight(l) + metalLight(l); }
+        // What a lamp adds beside the game's glint. The hair's lobes, the cloth's sheen and the glint on hair are sized against the albedo as the
+        // sun's encoded sum takes it. Linear lighting's lamps light the decoded one, a tenth of it on dark hair, and beside that they laid a grey
+        // film over the hair's own colour (#3624): so what they add there is the decoded sum less the decoded diffuse, as one lamp's encoded light
+        // would show them. radiance has the response's N.L already (LampShaders.lampLight): the sum has it too, so it is taken back.
+        vec3 surfaceLampSpecular(vec3 l, vec3 glint)
+        {
+            vec3 lobes = vec3(0.0), kept = vec3(0.0);
+            if (surfaceOn) { lobes = hairLight(l) + sheenLight(l); kept = eyeLight(l) + skinLight(l) + metalLight(l) - surfaceSkin() * glint; }
+            if (lampModel.y <= 0.5) return lobes + kept;
+            vec3 taken = glint * hairShare * (1.0 - surfaceSkin());
+            lobes += taken;
+            if (max(lobes.r, max(lobes.g, lobes.b)) > 0.0)
+            {
+                float nl = max(abs(dot(surfaceNormal, l)), 1e-3);
+                vec3 diffuse = surfaceAlbedo * nl;
+                lobes = ATMO_PI * (lightDecode(diffuse + lobes / ATMO_PI) - lightDecode(diffuse));
+                if (lampModel.z > 0.0) lobes *= pow(nl, 1.0 - lampModel.z);
+            }
+            return lobes - taken + kept;
+        }
 
         // What the sky adds besides the game's ambient: its sheen along the hair, the edge of skin and cloth, its reflection on the eye.
         vec3 surfaceAmbient(vec3 sky)
@@ -308,14 +331,14 @@ static class CharacterSurface
         // The game's wetness in the rain (common/wet.hlsl makeWet, character.hlsl: skin takes a fifth of the absorbance), as the world's objects have it; indoors dry; and the water's
         // line. In Meitou (wet world, PBR highlights or Advanced materials), wet cloth darkens without turning glossy like oiled plastic, leather takes a soft damp sheen, and bare
         // skin stays below the specular cube's sharp horizon so wet limbs never read as dipped in oil. The eye is wet already: it keeps its colour and takes the sky's wide lobe.
-        void wetSurface(inout vec3 albedo, inout float gloss, float metal, float bare, float cloth, float soak)
+        void wetSurface(inout vec3 albedo, inout float gloss, float metal, float bare, float cloth, float soak, float absorbance)
         {
             vec4 wet = vec4(albedo, gloss);
             if (view.fogDistance > 0.0)
             {
                 // By the weather out of doors and by the mark the water left (called dry too, character.hlsl); what is under the water now is darker and does not shine.
                 float amount = max(vInterior == 0u ? uWeatherWet.x : 0.0, soak), under = uWeatherWet.w - vWorld.y;
-                makeWet(wet, amount, max(1.0 - 2.0 * gloss, 0.0) * (1.0 - metal) * (1.0 - 0.8 * bare), under, 0.5);
+                makeWet(wet, amount, absorbance * (1.0 - metal), under, 0.5);
                 if (wet.a > gloss && (uWetWorld > 0.5 || uLightModel.x > 0.5 || surfaceOn))
                 {
                     // Porous cloth absorbs water into its weave (matte, dark); leather takes a soft damp sheen (cloth 0.35); bare skin stays low (~0.18)
@@ -331,6 +354,15 @@ static class CharacterSurface
                     wet.a = min(wet.a, max(gloss, cap));
                 }
             }
+            #ifndef CHAR_WORLD_ONLY
+            else if (view.fogDistance < -1.5)
+            {
+                // The original draws the character editor and the portraits with the same materials. In the editor the game sets the water's height far below
+                // (PlayerInterface::setCharacterEditMode): dry. A portrait (-6) stands at height 0, under the water's 100: darker, its gloss as painted.
+                makeWet(wet, 0.0, absorbance * (1.0 - metal), view.fogDistance == -6.0 ? 100.0 : -100.0, 0.5);
+                if (view.fogDistance == -4.0) wet.rgb = albedo;   // Meitou's studio has a brightness of its own
+            }
+            #endif
             albedo = mix(wet.rgb, albedo, eyeShare);
             gloss = mix(wet.a, 0.4, eyeShare);
         }

@@ -73,6 +73,18 @@ public static class TownLookup
     }
 
     /// <summary>
+    /// An outpost the faction owns in the live world, excluding placed towns and hibernated settlements.
+    /// </summary>
+    internal static bool IsOwnedOutpost(World world, PlayerTown town, int faction) =>
+        town.Owner == faction && IsActiveOutpost(world, town);
+
+    /// <summary>
+    /// A player-built settlement present in the live world.
+    /// </summary>
+    internal static bool IsActiveOutpost(World world, PlayerTown town) =>
+        !town.Twin && !world.Buildings.IsTownHibernated(town.Number);
+
+    /// <summary>
     /// The town a building belongs to: its <see cref="BuildSite.Town"/> while that outpost exists; a building of the level data without one is
     /// <see cref="LevelOwned"/> (its level town's, by its saved handle in the original), and so is a building whose saved handle names a live town that
     /// is no player outpost (<see cref="BuildSite.ForeignTown"/>: a level town or NO_TOWN); any other building (a handle that is null or dangling, as
@@ -154,16 +166,16 @@ public static class TownLookup
     }
 
     /// <summary>
-    /// Collects every faction's held plot outposts into <paramref name="byFaction"/> in a single pass over <see cref="BuildingRegistry.All"/>,
-    /// avoiding repeated full-building scans across factions.
+    /// Adds to <paramref name="byFaction"/> every faction's held plot outposts from the buildings <paramref name="from"/> up to
+    /// <paramref name="to"/> of <see cref="BuildingRegistry.All"/>: one pass for every faction.
     /// </summary>
-    internal static void CollectPlotOutposts(World world, Dictionary<int, HashSet<int>> byFaction)
+    internal static void CollectPlotOutposts(World world, Dictionary<int, HashSet<int>> byFaction, int from, int to)
     {
-        byFaction.Clear();
         if (!world.Landlords) return;
 
-        foreach (var site in world.Buildings.All)
+        for (int i = from; i < to; i++)
         {
+            var site = world.Buildings.All[i];
             if (site.Owner < 0 || site.Container is not null) continue;
 
             // The plot's own outpost, its root's, before its record tests, which cost more: nearly every building stands in none or its owner's.

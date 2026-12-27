@@ -41,7 +41,6 @@ File version: {info.Version}\nFaction name: {info.Faction}\n
 Funds: c.{info.Funds.ToString("N0", CultureInfo.InvariantCulture)}\nMembers size: {info.Members}\nLocation: {info.Area}
 Hunger {hungry.Hunger:0.00} / 3
 Light {Chosen + 1}{(Current.On ? "" : " (off)")}
-Max Capacity: {capacity}
 Meitou ({Meitou})
 Meitou draws every cell within Decal Range, up to {TerrainDecalRenderer.MaxSlots} (docs/game/blood-decals.md)
 Meitou draws objects to {MeitouObjectDistance:0}, 
@@ -143,7 +142,7 @@ world grid {coarseSize}² every {CoarseStep * WorldLayout.SampleSpacing} units;
 {Loc.Tr(locked ? "Locked" : "Unlocked")} ({Loc.Tr("lvl {1,num}", door.Level)})
 {PlayerCharacters().Count} members | {Selected().Count} selected
 {Prefix}problem {problem.ReplaceLineEndings(" ")}
-{Prefix}result {result.Total} {result.Installed} {result.Refused}
+{Prefix}result {result.Total} {result.Installed} {result.Refused} {stopped}
 {Preset}: aa {aa}, heat haze {heatHaze}, ssao {ssao}, contact {contact}, reflections {reflections}, 
 {TooltipRuntime.MainTag}{Loc.Tr("{1,num}", (int)total)}%
 {by} replaces the ground, so its map is used as it is and this fix does nothing.

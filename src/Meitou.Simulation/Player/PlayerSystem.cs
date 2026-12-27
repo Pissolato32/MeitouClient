@@ -16,6 +16,12 @@ namespace Meitou.Simulation.Player;
 public sealed record RenameFactionCommand(string Name) : SimCommand;
 
 /// <summary>
+/// Sets or clears the player faction's custom 3-letter tag shown before player names in multiplayer: <paramref name="Tag"/> is trimmed and cut to
+/// <see cref="PlayerSystem.FactionTagLength"/> letters or digits, or null/empty to revert to the first three letters of the faction's name.
+/// </summary>
+public sealed record SetFactionTagCommand(string? Tag) : SimCommand;
+
+/// <summary>
 /// Sets or clears the player faction's custom uniform dye colour (Meitou UI faction colour picker): <paramref name="ColourId"/> is a
 /// <c>COLOR_DATA</c> id (including synthetic <see cref="Meitou.Data.Gameplay.ItemColours.CustomPrefix"/> ids), or null/empty to clear.
 /// </summary>
@@ -83,6 +89,13 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
     public IReadOnlyList<UnstuckResult> UnstuckNow(World world, IReadOnlyList<CharacterId> ids) => _unstuck.ForceNow(world, data, ids);
 
     /// <summary>
+    /// Immediately relocates <paramref name="ids"/> to the nearest safe walkable spot on behalf of a server operator (RCON / web console),
+    /// releasing imprisoned characters too when <paramref name="release"/> is set.
+    /// </summary>
+    public IReadOnlyList<UnstuckResult> UnstuckNow(World world, IReadOnlyList<CharacterId> ids, bool release) =>
+        _unstuck.ForceNow(world, data, ids, release);
+
+    /// <summary>
     /// The code mods' additions, for their item uses (null: no mods).
     /// </summary>
     public SimulationExtensions? Extensions
@@ -108,6 +121,37 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
     public const int FactionNameLength = 64;
 
     /// <summary>
+    /// The maximum number of letters or digits in a faction's multiplayer tag (<see cref="PlayerFaction.FactionTag"/>).
+    /// </summary>
+    public const int FactionTagLength = 3;
+
+    /// <summary>
+    /// The default 3-letter faction tag derived from <paramref name="factionName"/>: up to <see cref="FactionTagLength"/> leading letters or
+    /// digits in uppercase, skipping spaces and punctuation (empty when none exist).
+    /// </summary>
+    public static string DefaultFactionTag(string? factionName) => NormalizeFactionTag(factionName) ?? "";
+
+    /// <summary>
+    /// Extracts up to <see cref="FactionTagLength"/> letters or digits from <paramref name="text"/> in uppercase; null when none remain.
+    /// </summary>
+    public static string? NormalizeFactionTag(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+
+        var sb = new System.Text.StringBuilder(FactionTagLength);
+        int count = 0;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (!System.Text.Rune.IsLetterOrDigit(rune)) continue;
+
+            sb.Append(System.Text.Rune.ToUpperInvariant(rune));
+            if (++count >= FactionTagLength) break;
+        }
+
+        return count == 0 ? null : sb.ToString();
+    }
+
+    /// <summary>
     /// The name the first player's faction goes by: the rename, else the data's.
     /// </summary>
     public string? PlayerFactionName(World world) => PlayerFactionName(world.Players.Factions[0]);
@@ -120,11 +164,11 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
                 && faction.Index < data.Factions.Count ? data.FactionRecord(faction.Index).Name : null);
 
     /// <summary>
-    /// Renames the faction of <paramref name="seat"/> (<see cref="RenameFactionCommand"/>), cut to <see cref="FactionNameLength"/>.
+    /// Renames <paramref name="faction"/> (<see cref="RenameFactionCommand"/>, <see cref="OperatorRenameCommand"/>), cut to
+    /// <see cref="FactionNameLength"/>.
     /// </summary>
-    void RenameFaction(World world, PlayerSeat seat, string text)
+    internal void RenameFaction(World world, PlayerFaction faction, string text)
     {
-        var faction = seat.Faction;
         string name = text;   // FUN_1404923d0 keeps the text as typed (no trim)
         if (name.Length > FactionNameLength) name = name[..FactionNameLength];
         if (!faction.Exists || name == PlayerFactionName(faction)) return;
@@ -138,10 +182,27 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
         // FUN_1402e7950: any other faction already named so. (The faction's own old name is free again.)
         if (ClanMembership.NameTaken(world, data?.Relations, name, faction))
         {
-            world.Post(seat.Faction, "This faction name already exists");
+            world.Post(faction, "This faction name already exists");
             return;
         }
         faction.FactionName = name == data?.FactionRecord(faction.Index).Name ? null : name;
+    }
+
+    /// <summary>
+    /// Sets or clears <paramref name="faction"/>'s 3-letter multiplayer tag (<see cref="SetFactionTagCommand"/>).
+    /// </summary>
+    internal void SetFactionTag(World world, PlayerFaction faction, string? text)
+    {
+        if (!faction.Exists) return;
+
+        string? normalized = NormalizeFactionTag(text);
+        if (normalized is not null && PlayerNames.ScriptError(world, normalized) is { } error)
+        {
+            world.Post(faction, error);
+            return;
+        }
+
+        faction.FactionTag = normalized;
     }
 
     /// <summary>
@@ -166,7 +227,7 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
         string newEffective = next ?? fallback;
         faction.FactionColour = next;
 
-        RedyeFactionMembers(world, faction, oldEffective, newEffective);
+        RedyeFactionMembers(world, faction, oldEffective, newEffective, reset: next is null);
     }
 
     /// <summary>
@@ -188,15 +249,19 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
 
         item.DyeEnabled = dye.Enabled;
         if (dye.Enabled && seat.Faction.FactionColour is { Length: > 0 } colour) item.ColourId = colour;
+        else if (!dye.Enabled && !Meitou.Data.Gameplay.ItemColours.HasDontColorise(record)
+            && Meitou.Data.Gameplay.ItemColours.Of(data.Db, record)?.StringId is { Length: > 0 } ownColour)
+            item.ColourId = ownColour;
 
         _assembly?.RefreshLook(target);
     }
 
     /// <summary>
     /// Re-dyes worn items of every non-animal member of <paramref name="faction"/> whose colour is empty or matches <paramref name="oldColour"/>,
-    /// then refreshes each changed character's look.
+    /// then refreshes each changed character's look. When <paramref name="reset"/> is true, items whose own record defines a <c>color</c> (such as
+    /// the Thieves' Backpack) revert to that record colour rather than clearing to undyed.
     /// </summary>
-    void RedyeFactionMembers(World world, PlayerFaction faction, string oldColour, string newColour)
+    void RedyeFactionMembers(World world, PlayerFaction faction, string oldColour, string newColour, bool reset)
     {
         if (_assembly is null) return;
 
@@ -211,9 +276,14 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
                 if (item.Section == "main") continue;
                 if (item.ColourId.Length != 0 && (oldColour.Length == 0 || !string.Equals(item.ColourId, oldColour, StringComparison.Ordinal)))
                     continue;
-                if (string.Equals(item.ColourId, newColour, StringComparison.Ordinal)) continue;
 
-                item.ColourId = newColour;
+                string target = newColour;
+                if (reset && data is not null
+                    && Meitou.Data.Gameplay.ItemColours.Of(data.Db, data.Db.Find(item.Record))?.StringId is { Length: > 0 } recordColour)
+                    target = recordColour;
+                if (string.Equals(item.ColourId, target, StringComparison.Ordinal)) continue;
+
+                item.ColourId = target;
                 changed = true;
             }
 
@@ -269,8 +339,8 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
     }
 
     /// <summary>
-    /// Applies a command of the selection, the squads, the discoveries, the inspected character or building, or the inventory and container
-    /// windows; false for any other.
+    /// Applies a command of the selection, the squads, the discoveries, the map pins, the inspected character or building, or the inventory and
+    /// container windows; false for any other.
     /// </summary>
     bool ApplyViewCommand(World world, PlayerSeat seat, SimCommand command)
     {
@@ -289,6 +359,9 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
                 break;
             case SeenDiscoveriesCommand:
                 faction.SeeDiscoveries();
+                break;
+            case AddMapPinCommand or RemoveMapPinCommand or UpdateMapPinCommand:
+                world.Players.Pins.Apply(world, command);
                 break;
             case InspectCommand inspect:
                 seat.Inspected = inspect.Target;
@@ -375,7 +448,10 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
                 RotateItem(world, rotate);
                 break;
             case RenameFactionCommand rename:
-                RenameFaction(world, seat, rename.Name);
+                RenameFaction(world, seat.Faction, rename.Name);
+                break;
+            case SetFactionTagCommand tag:
+                SetFactionTag(world, seat.Faction, tag.Tag);
                 break;
             case ChristmasCostume costume:
                 costume.Apply(world, seat);
@@ -407,36 +483,8 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
             case Scripting.ScriptCommand script:
                 Scripting.ScriptCommandRules.Apply(world, data, script);
                 break;
-            case Editing.FinishCreation:
-                if (seat.Id == 0 || (seat.OwnsFactionCreation && !seat.Starter.IsNone && faction.InCreation))
-                {
-                    if (faction.InCreation)
-                    {
-                        if (faction.InitialCreationMembers is { Length: > 0 } initial)
-                            Editing.CharacterEditing.EndCreation(world, _assembly, initial);
-                        else
-                            Editing.CharacterEditing.EndCreation(world, _assembly);
-                    }
-
-                    faction.InCreation = false;
-                    faction.InitialCreationMembers = null;
-                    foreach (var s in world.Players.Seats)
-                    {
-                        if (s.Faction == faction && s.OwnsFactionCreation)
-                        {
-                            s.OwnsFactionCreation = false;
-                            s.Starter = CharacterId.None;
-                            s.CreationMembers = null;
-                        }
-                    }
-                }
-                else if (seat.CreationMembers is { Length: > 0 } members)
-                {
-                    Editing.CharacterEditing.EndCreation(world, _assembly, members);
-                    seat.Starter = CharacterId.None;
-                    seat.CreationMembers = null;
-                    if (faction.InCreation) Population.SessionCommands.EnsureCoopCreator(world);
-                }
+            case Editing.FinishCreation finish:
+                FinishCreation(world, seat, finish.SpawnTown);
                 break;
             case Editing.InPlayEditorOpened opened:
                 Editing.CharacterEditing.GrowHair(world, _assembly, opened);
@@ -466,6 +514,67 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
                         _assembly?.RefreshLook(target);
                 }
                 break;
+            case Items.SetHeadgearHair hair:
+                if (Enum.IsDefined(hair.Mode)
+                    && table.TryResolveNext(hair.Character, out int hairSlot)
+                    && table.Cold(hairSlot) is { IsPlayer: true } hairTarget
+                    && seat.Faction.Includes(hairTarget)
+                    && hairTarget.HeadgearHair != hair.Mode)
+                {
+                    hairTarget.HeadgearHair = hair.Mode;
+                    _assembly?.RefreshLook(hairTarget);
+                }
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Applies a starting town while the server still owns the creation roster, then consumes this seat's offer.
+    /// </summary>
+    void FinishCreation(World world, PlayerSeat seat, int town)
+    {
+        var faction = seat.Faction;
+        if (!seat.Starter.IsNone && seat.CreationMembers is { Length: > 0 } starters)
+            seat.SpawnTowns?.Place(world, seat, starters, town);
+
+        if (seat.Id == 0 || seat.OwnsFactionCreation && !seat.Starter.IsNone && faction.InCreation)
+        {
+            FinishInitialCreation(world, faction);
+            return;
+        }
+
+        if (seat.CreationMembers is not { Length: > 0 } members) return;
+
+        Editing.CharacterEditing.EndCreation(world, _assembly, members);
+        seat.Starter = CharacterId.None;
+        seat.CreationMembers = null;
+
+        if (faction.InCreation) Population.SessionCommands.EnsureCoopCreator(world);
+    }
+
+    /// <summary>
+    /// Ends the initial faction editor without closing a cooperative joiner's independent squad editor.
+    /// </summary>
+    void FinishInitialCreation(World world, PlayerFaction faction)
+    {
+        if (faction.InCreation)
+        {
+            if (faction.InitialCreationMembers is { Length: > 0 } initial)
+                Editing.CharacterEditing.EndCreation(world, _assembly, initial);
+            else
+                Editing.CharacterEditing.EndCreation(world, _assembly);
+        }
+
+        faction.InCreation = false;
+        faction.InitialCreationMembers = null;
+
+        foreach (var creator in world.Players.Seats)
+        {
+            if (creator.Faction != faction || !creator.OwnsFactionCreation) continue;
+
+            creator.OwnsFactionCreation = false;
+            creator.Starter = CharacterId.None;
+            creator.CreationMembers = null;
         }
     }
 
@@ -629,6 +738,9 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
     {
         long cats = (long)(data?.Items.Info(item.Record)?.Value ?? 0) * units;
         faction.Money += cats;
+        if (cats > 0)
+            world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Inflow, Trading.EconomySource.CatsItem,
+                cats, -1, faction.Index, units));
         world.Post(faction, $"{cats} cats added.");
     }
 

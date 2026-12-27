@@ -91,6 +91,10 @@ sealed class FeedbackCapture(GameHost host)
     /// The check for a newer Meitou, started when the form opens (<see cref="LatestRelease"/>).
     /// </summary>
     Task<string?>? _feedbackNewer;
+    /// <summary>
+    /// Title of the report currently being sent, stored in <see cref="FeedbackActivity"/> when the issue opens.
+    /// </summary>
+    string _feedbackSentTitle = "";
 
     /// <summary>
     /// A feedback button's action: open takes the screenshot first (unless the navmesh one is under way), send asks for the send.
@@ -102,20 +106,26 @@ sealed class FeedbackCapture(GameHost host)
     }
 
     /// <summary>
-    /// In a world, singleplayer or multiplayer (host or client): there is a camera to report, a navmesh to draw and a save to attach (in
-    /// multiplayer the server's, <see cref="SaveMissing"/>).
+    /// In a world, singleplayer or multiplayer (host or client): there is a camera to report, a navmesh to draw and a save to attach (for a
+    /// multiplayer host the server's, <see cref="SaveMissing"/>).
     /// </summary>
     bool FeedbackInWorld => !host.Player.TitleOpen && host.Session.CurrentSnapshot.Viewer.Exists;
 
     /// <summary>
-    /// Why the form cannot attach a save now (translated), null when it can: outside a world, on a server that sends no feedback saves
-    /// (<see cref="Simulation.Session.WorldRules.NoFeedbackSaves"/>), or in singleplayer when <see cref="GameSaves.SavesAvailable"/> says no. In
-    /// multiplayer the server saves its world and uploads it to the report (<see cref="HostRequestKind.FeedbackSave"/>).
+    /// Why the form cannot attach a save now (translated), null when it can: outside a world, on another player's or a dedicated server (writing its
+    /// world stalls the game for everyone on it), on a server that sends no feedback saves (<see
+    /// cref="Simulation.Session.WorldRules.NoFeedbackSaves"/>), or in singleplayer when <see cref="GameSaves.SavesAvailable"/> says no. For the
+    /// player hosting, the server saves its world and uploads it to the report (<see cref="HostRequestKind.FeedbackSave"/>).
     /// </summary>
     string? SaveMissing(bool inWorld)
     {
         if (!inWorld) return Loc.Tr("only in a game");
-        if (host.Replica is not null) return host.Session.CurrentSnapshot.Rules.NoFeedbackSaves ? Loc.Tr("not on this server") : null;
+        if (host.Replica is { } replica)
+        {
+            bool offered = replica.IsHost && !host.Session.CurrentSnapshot.Rules.NoFeedbackSaves;
+            return offered ? null : Loc.Tr("not on this server");
+        }
+
         return host.Saves.SavesAvailable(out string reason) ? null : reason;
     }
 
@@ -274,10 +284,9 @@ sealed class FeedbackCapture(GameHost host)
             if (result.Error is { } error) host.Player.FeedbackPanel.FeedbackProgress(error, error: true);
             else
             {
-                Console.WriteLine(result.Discord
-                    ? $"feedback  sent: Discord {result.Url}"
-                    : $"feedback  sent: issue #{result.Number} {result.Url}");
-                host.Player.FeedbackPanel.FeedbackSent(result.Number, result.Url!, result.Discord);
+                Console.WriteLine($"feedback  sent: issue #{result.Number} {result.Url}");
+                FeedbackActivity.Record(result.Number, result.Url!, _feedbackSentTitle);
+                host.Player.FeedbackPanel.FeedbackSent(result.Number, result.Url!);
             }
         }
         else if (_feedbackSend is not null && Volatile.Read(ref _feedbackStatus) is var status && status != _feedbackStatusShown)
@@ -334,6 +343,7 @@ sealed class FeedbackCapture(GameHost host)
             form.Screenshot ? _feedbackPicture : null, form.Navmesh ? _feedbackNavPicture : null, _feedbackLocation, saveFolder, saveWritten,
             Logs(), names, _feedbackMode, host.Config.FeedbackJson(names), serverSave);
         _feedbackStatus = _feedbackStatusShown = saveFolder is not null ? "Saving the game..." : "Sending...";
+        _feedbackSentTitle = form.Title;
         host.Player.FeedbackPanel.FeedbackProgress(_feedbackStatus);
         host.Player.FeedbackPanel.FeedbackSending = true;
         _feedbackSend = Task.Run(() => FeedbackSender.Send(package, s => Volatile.Write(ref _feedbackStatus, s)));

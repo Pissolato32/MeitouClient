@@ -78,10 +78,10 @@ static class SightCrimes
     }
 
     /// <summary>
-    /// The town the character stands in for its status (<c>+0x88</c>, <see cref="CharacterCold.StatusTown"/>), else the one its position is in.
+    /// The town the character stands in for its status (<c>+0x88</c>, <see cref="Ai.AiSystem.HeldStatusTown(PopulationData, World, CharacterCold, Vector3)"/>).
     /// </summary>
     static CampaignTown TownOf(World world, PopulationData data, int slot, CharacterCold c) =>
-        !c.StatusTown.IsNone ? c.StatusTown : Ai.AiSystem.TownAt(data, world, world.Characters.Next[slot].Position);
+        Ai.AiSystem.HeldStatusTown(data, world, c, world.Characters.Next[slot].Position);
 
     /// <summary>
     /// Slot 125 (<c>isEnemy</c>, <c>FUN_14079c950</c>, <see cref="Bodies.CharacterFacts.RegardsEnemy(World, SquadMemory?, FactionRelations?, int, CharacterCold, int, CharacterCold)"/>).
@@ -129,9 +129,11 @@ static class SightCrimes
     /// </summary>
     static bool TownIntruder(World world, PopulationData data, int w, CharacterCold lc, int t, CharacterCold tc)
     {
-        if (lc.SquadId < 0 || world.Squads.Find(lc.SquadId) is not { TownOwn: true, Town: >= 0 } squad) return false;
-        if (TownOf(world, data, t, tc).Site != squad.Town || squad.Town >= data.Sites.Count) return false;
-        if (TownTwins.PublicOf(world.Buildings.Towns, data, data.Sites[squad.Town])) return false;
+        if (lc.SquadId < 0 || world.Squads.Find(lc.SquadId) is not { } squad) return false;
+
+        var home = Ai.SquadTown.Home(world, squad, squad.Ai);
+        if (home.Site < 0 || home.Site >= data.Sites.Count || TownOf(world, data, t, tc) != home) return false;
+        if (TownTwins.PublicOf(world.Buildings.Towns, data, data.Sites[home.Site])) return false;
         if (world.SystemOf<LockSystem>()?.Regions?.CodeAt(world.Characters.Next[t].Position) is 0) return false;
 
         bool looksSlave = world.SystemOf<Kidnap.CaptiveSystem>()?.LooksLikeASlave(lc, tc) == true;

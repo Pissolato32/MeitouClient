@@ -189,7 +189,7 @@ sealed class HeadlessGameLoop(GameHost host)
         _clockPolicy = new ServerClockPolicy(host.GameOptions.PauseWhenEmpty, host.GameOptions.ReleaseNormalSpeed ?? false);
         if (!host.GameOptions.StopWithHost) _workload = new ServerWorkload(host.GameOptions.Slowshift ?? true);
         _rcon = Multiplayer.RconServer.Start(host.GameOptions);
-        _site = Administration.AdminSite.Start(host, _hub.Hub);
+        _site = Administration.AdminSite.Start(host, _hub.Hub, _workload);
         if (_rcon is not null || _site is not null) _rconCommands = new Multiplayer.RconCommands(host, hostActions, _clockPolicy);
         if (_rconCommands is not null && _site is not null) _rconCommands.Audit = _site.Audit;
     }
@@ -336,7 +336,7 @@ sealed class HeadlessGameLoop(GameHost host)
         if (!BeginFrameTime(dt)) return false;
 
         AdvanceWorld(dt);
-        MoveCamera();
+        MoveCamera(dt);
         host.AgentChannel.PollControl();
         if (_rconCommands is not null)
         {
@@ -432,8 +432,8 @@ sealed class HeadlessGameLoop(GameHost host)
         if (host.LocalWorld is { } pubWorld) pubWorld.PublicOnlyPublish = headlessServer;
         if (!host.Transitions.Covered) host.Session.Advance(dt);   // a load preserves the loaded world's exact time
 
-        if (!host.Transitions.Covered && host.LocalWorld is { } hubWorld) _hub?.Frame(hubWorld, host.Session.TickMs);
-        _site?.Measure(host.Session.TickMs);
+        if (!host.Transitions.Covered && host.LocalWorld is { } hubWorld)
+            _hub?.Frame(hubWorld, host.Session.TickMs, _workload?.IsOverloaded(hubWorld, host.Session.Simulation) == true);
         if (_hub?.StopRequested == true && !_quit) _quit = (_hostedStop ??= new Multiplayer.HostedServerStop(host)).Step();   // saved first
 
         host.Duel.DuelHoldClock();
@@ -452,10 +452,10 @@ sealed class HeadlessGameLoop(GameHost host)
     }
 
     /// <summary>
-    /// The camera: the rig's, a timed control-channel move, the scenes that place it themselves (the sandbox, the editor, the title), then the
-    /// focus and the view the streaming and the simulation's far cadence read.
+    /// The camera: the rig's, a timed control-channel move, the mods' camera modifiers, the scenes that place it themselves (the sandbox, the
+    /// editor, the title), then the focus and the view the streaming and the simulation's far cadence read.
     /// </summary>
-    void MoveCamera()
+    void MoveCamera(double dt)
     {
         if (IsUnwatchedServer)
         {
@@ -465,6 +465,13 @@ sealed class HeadlessGameLoop(GameHost host)
 
         host.AgentWorld.ControlCameraMoveTick();
         host.CameraSync.ApplyCamera(host.Session.CameraAt());
+
+        // The code mods' camera modifiers (docs/modding.md "Camera modifiers"): no cinema, photo mode or camera effects without a renderer.
+        if (!host.TitleScreen.TitleVisible && host.Modding?.Mods?.CameraModifiers is { Any: true } cameraMods)
+        {
+            bool free = host.Session.Camera.IsFree;
+            cameraMods.Apply(host.Camera, dt, free, isCinemaActive: false, isPhotoModeActive: false, cinematicView: free);
+        }
         host.Session.ViewEye = null;
         host.Session.StorageLevelsApply = host.Player.UiMode == Data.Ui.UiMode.Meitou;   // the storages' own levels are the Meitou UI's
 
@@ -491,7 +498,12 @@ sealed class HeadlessGameLoop(GameHost host)
     /// </summary>
     void UpdateWorldFeeds()
     {
-        if (host.TitleScreen.TitleVisible || host.Player.CharacterEditor.EditorOpen) return;
+        if (host.TitleScreen.TitleVisible) return;
+        if (host.Player.CharacterEditor.EditorOpen)
+        {
+            host.Modding.UpdateModsEditorFrame();
+            return;
+        }
 
         bool unwatched = IsUnwatchedServer;
         if (!unwatched)
@@ -530,7 +542,7 @@ sealed class HeadlessGameLoop(GameHost host)
         if (host.ActiveWeather is not { } weather) return;
 
         float hour = host.FrameRunner.ShownHourOfDay();
-        weather.Update(host.Camera.Eye, hour, host.Scene.Clock, held: false);
+        weather.Update(host.Camera, hour, host.Scene.Clock, held: false);
     }
 
     /// <summary>
@@ -542,7 +554,7 @@ sealed class HeadlessGameLoop(GameHost host)
 
         var eye = host.Camera.Eye;
         double seconds = host.FrameRunner.ShownGameTime() * WorldFrame.SecondsPerTimeUnit;
-        _effects.Update(seconds, eye, host.Camera.Forward, eye.Y - host.ActiveGround(eye.X, eye.Z), host.ActiveWeather);
+        _effects.Update(seconds, host.Camera, eye.Y - host.ActiveGround(eye.X, eye.Z), host.ActiveWeather);
     }
 
     /// <summary>
@@ -560,7 +572,11 @@ sealed class HeadlessGameLoop(GameHost host)
 
         bool covered = host.Transitions.Covered;
         host.Player.UiVisible = !host.AgentChannel.InterfaceHidden && !covered && !host.GameOptions.NoPopulation;
-        if (!host.GameOptions.NoPopulation && !covered) host.Player.Steer();
+        if (!host.GameOptions.NoPopulation && !covered)
+        {
+            host.Input.UpdateSharedPress();
+            host.Player.Steer();
+        }
         host.Player.MoveMarker.FadeMarker();
 
         host.Player.PollFrame(host.WorldOptions.Width, host.WorldOptions.Height);
@@ -640,7 +656,11 @@ sealed class HeadlessGameLoop(GameHost host)
         host.DevConsoleHost.HeadlessMouse = _appliedMouse = at;
         host.DevConsoleHost.ConsolePointer = at;
         host.Session.Input.SetMousePosition(at.X, at.Y);
-        if (!host.Transitions.Covered) host.Player.MouseMove(at);
+        if (!host.Transitions.Covered)
+        {
+            host.Input.SharedPointerMove(at);
+            host.Player.MouseMove(at);
+        }
     }
 
     /// <summary>
@@ -650,7 +670,9 @@ sealed class HeadlessGameLoop(GameHost host)
     {
         host.Session.Input.SetPointer(button, true);
         host.Player.UiVisible = !host.AgentChannel.InterfaceHidden && !host.GameOptions.NoPopulation;
-        if (host.Player.MouseDown(host.Input.PlayerButton(button), at, false, false, host.Input.HighlightHeld())) return;
+        bool alt = host.Input.HighlightHeld();
+        if (host.Input.SharedPointerDown(button, at, false, false, alt)) return;
+        if (host.Player.MouseDown(host.Input.PlayerButton(button), at, false, false, alt)) return;
 
         host.Session.Input.SetMouseButton(button, true);
     }
@@ -661,7 +683,7 @@ sealed class HeadlessGameLoop(GameHost host)
     void PointerUp(MouseButton button, Vector2 at)
     {
         host.Session.Input.SetPointer(button, false);
-        host.Player.MouseUp(host.Input.PlayerButton(button), at, false);
+        if (!host.Input.SharedPointerUp(button)) host.Player.MouseUp(host.Input.PlayerButton(button), at, false);
         host.Session.Input.SetMouseButton(button, false);
     }
 

@@ -49,12 +49,14 @@ sealed class ModWindows(PlayerInterface player)
 
         try
         {
+            b.ShownTabNumbers = true;
             var bind = new UiWindowBind(b, new Vector2(player.Width, player.Height), player.UiScale, v => HudPanels.SpeedText(v, player.SpeedUnit))
             {
                 ItemCell = player.InventoryCell / player.UiScale,
                 Measure = player.ModWindowSlots.Measure,
                 SelectedTab = tabs => player.FaithfulScreens.GetTab(screen, tabs),
                 Select = (tabs, index) => player.FaithfulScreens.SetTab(screen, tabs, index),
+                Unpick = list => player.FaithfulScreens.ClearSelection(screen, list),
             };
             window.Bind(bind);
             player.ModWindowSlots.Declare(screen, bind.Slots, bind.Lines);

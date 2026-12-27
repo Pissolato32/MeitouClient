@@ -351,10 +351,11 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     /// <summary>
     /// Where the path is known to lead: the end of its navmesh part. A provisional route (the goal unreachable over the loaded zones: a medic shut in
     /// a locked house) runs on from the reachable point nearest the goal to the goal itself, so its last waypoint is the goal; the medic waited at
-    /// that point for ever.
+    /// that point for ever. A path to a locked door on the way is not the walk's last: the walk leads to its goal, as far as is known.
     /// </summary>
     public static Vector3 PathEnd(CharacterCold cold, in CharacterHot n) =>
-        cold.PathExact >= cold.Path.Length ? cold.Path[^1] : cold.PathExact > 0 ? cold.Path[cold.PathExact - 1] : n.Position;
+        cold.DoorSpot is not null ? new Vector3(n.Goal.X, cold.GoalHeightAt == n.Goal ? cold.GoalHeight : n.Position.Y, n.Goal.Y)
+        : cold.PathExact >= cold.Path.Length ? cold.Path[^1] : cold.PathExact > 0 ? cold.Path[cold.PathExact - 1] : n.Position;
 
     /// <summary>
     /// <see cref="GoTo"/> onto the floor at <paramref name="at"/>'s height (serial phases only). Furniture cuts holes in a building's floor mesh and
@@ -588,7 +589,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
             {
                 c.Flags = (ushort)(c.Flags & ~(ushort)MoveFlags.Pending);
                 cold.PathRequest = 0;
-                if (onRoad || cold.PathGoal != c.Goal)
+                if (onRoad || cold.PathGoal != LegGoal(c, cold))
                 {
                     cold.SplicePath = null;
                     c.Flags |= (ushort)MoveFlags.NeedPath;
@@ -662,9 +663,9 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
         foreach (var id in who)
         {
             if (!table.TryResolveNext(id, out int found)) continue;
-            if (world.Christmas.Rider == id)
+            if (world.Christmas.Aboard(id))
             {
-                world.Sleigh.Direct(TargetOf(order, id), order.Queued);
+                if (world.Christmas.Rider == id) world.Sleigh.Direct(id, order.Seat, TargetOf(order, id), order.Queued);
                 continue;
             }
 
@@ -1134,6 +1135,27 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
         _ = world.Fixtures.DoorPicks;   // the door spots and the doors by building, for the followers of a leader shut in (Think reads them)
         _ = world.Fixtures.DoorsByBuilding;
 
+        Paths.BeginBatch();
+        try
+        {
+            SubmitWanted(world, table, next);
+        }
+        finally
+        {
+            Paths.EndBatch();
+        }
+
+        // The synchronous service has the answers already.
+        if (Paths.IsSynchronous) ApplyAnswers(world);
+    }
+
+    /// <summary>
+    /// Submits the path of every character that wants one, in slot order; one whose goal is on a carrier's closed floor gives up its walk instead, and
+    /// one with a locked door on its way out, or into its own house, opens it first (<see cref="Locks.LockSystem.DoorFirst"/>).
+    /// </summary>
+    void SubmitWanted(World world, CharacterTable table, Span<CharacterHot> next)
+    {
+        var locks = world.SystemOf<Locks.LockSystem>();
         for (int i = 0; i < next.Length; i++)
         {
             if (!next[i].Alive || (next[i].Flags & (ushort)MoveFlags.NeedPath) == 0) continue;
@@ -1141,18 +1163,17 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
             var cold = table.Cold(i)!;
             if (cold.Aboard is not null) continue;   // one on a carrier's closed floor walks where its mod has it, not a path
             if (WaitsAfterGivingUp(world, next[i], cold)) continue;
-            if (_carriers.Floors.Count > 0 && _carriers.ClosedAt(next[i].Goal))
+            if (_carriers!.Floors.Count > 0 && _carriers.ClosedAt(next[i].Goal))
             {
                 // Nothing outside a carrier's closed floor reaches it (Carriers.CarrierSpaces.ClosedAt): no way there.
                 FailWalk(world, i);
                 continue;
             }
 
+            if (locks?.DoorFirst(world, i) == true) continue;
+
             SubmitPath(world, i, ref next[i], cold);
         }
-
-        // The synchronous service has the answers already.
-        if (Paths.IsSynchronous) ApplyAnswers(world);
     }
 
     /// <summary>
@@ -1162,19 +1183,24 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     void SubmitPath(World world, int slot, ref CharacterHot next, CharacterCold cold)
     {
         // The goal's floor: the height the order was given at (a follower's leader on another storey), else the character's own (a wander or
-        // follow goal on its level).
-        bool onFloor = cold.GoalHeightAt == next.Goal && !float.IsNaN(cold.GoalHeight);
-        float nearY = onFloor ? cold.GoalHeight : next.Position.Y;
+        // follow goal on its level); the leaf's foot for the leg to a locked door on the way.
+        var goal = LegGoal(next, cold);
+        bool toDoor = cold.DoorSpot is not null;
+        bool onFloor = toDoor || cold.GoalHeightAt == next.Goal && !float.IsNaN(cold.GoalHeight);
+        float nearY = cold.DoorSpot?.Y ?? (onFloor ? cold.GoalHeight : next.Position.Y);
         var splice = SpliceTarget(next, cold);
-        var to = splice ?? new Vector3(next.Goal.X, GoalHeight(world.Walkability, next.Goal, nearY, onFloor), next.Goal.Y);
+        if (cold.SpliceTo is not null && splice is { } onLeg)
+            splice = onLeg with { Y = world.Walkability.TerrainHeight(onLeg.X, onLeg.Z) };
+        var to = splice ?? new Vector3(goal.X, GoalHeight(world.Walkability, goal, nearY, onFloor), goal.Y);
 
         int roadStartIndex = 0;
         var roadWaypoints = splice is null ? NextRoadWaypoints(next, cold, out roadStartIndex) : null;
-        var route = splice is null && roadWaypoints is null ? cold.MoveRoute : null;
+        var route = splice is null && roadWaypoints is null && !toDoor ? cold.MoveRoute : null;
         cold.MoveRoute = null;
 
+        // The squad's shared route leads to the order's goal: the walk after the door takes it.
         SquadRoute? squad = null;
-        if (cold.OrderMove && cold.OrderQueue.Front is { SquadRoute: { } shared } order)
+        if (!toDoor && cold.OrderMove && cold.OrderQueue.Front is { SquadRoute: { } shared } order)
         {
             order.SquadRoute = null;
             if (splice is null && roadWaypoints is null && shared.Register(next.Position, to, cold.EffectiveRoadPreference))
@@ -1222,7 +1248,13 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     /// Whether <paramref name="cold"/> holds an active road route matching <paramref name="n"/>'s current walk goal.
     /// </summary>
     static bool HasRoadRoute(in CharacterHot n, CharacterCold cold) =>
-        cold.RoadRoute is { Length: > 0 } && Walks(n.Task) && cold.RoadGoal == n.Goal;
+        cold.RoadRoute is { Length: > 0 } && Walks(n.Task) && cold.RoadGoal == LegGoal(n, cold);
+
+    /// <summary>
+    /// The one place a walk's paths lead to: the spot at a locked door it opens first (<see cref="CharacterCold.DoorSpot"/>), else the walk's goal.
+    /// A path is asked for, followed and spliced by this, never by <see cref="CharacterHot.Goal"/>, which stays what the walk's owner set.
+    /// </summary>
+    internal static Vector2 LegGoal(in CharacterHot n, CharacterCold cold) => cold.DoorSpot is { } door ? new Vector2(door.X, door.Z) : n.Goal;
 
     /// <summary>
     /// Committed road waypoints and current continuation start index (<paramref name="startIndex"/>) for <paramref name="cold"/> without copying
@@ -1240,7 +1272,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
 
         // Within sqrt(300000) (~547.7) X/Z of the final goal, leave the road for the final goal (CharMovement::update 0x14065ffa0).
         var pos = new Vector2(n.Position.X, n.Position.Z);
-        if (Vector2.DistanceSquared(pos, n.Goal) < Navigation.NavmeshWalkability.RoadLeaveDistanceSq)
+        if (Vector2.DistanceSquared(pos, LegGoal(n, cold)) < Navigation.NavmeshWalkability.RoadLeaveDistanceSq)
         {
             ClearRoad(cold);
             return null;
@@ -1313,7 +1345,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     /// path every other tick, 20-130 ms a search). A player's move order asks at once.
     /// </summary>
     static bool WaitsAfterGivingUp(World world, in CharacterHot n, CharacterCold cold) =>
-        world.Tick < cold.GivenUpRetryTick && n.Task == (byte)CharacterTask.GoTo && !cold.OrderMove
+        world.Tick < cold.GivenUpRetryTick && n.Task == (byte)CharacterTask.GoTo && !cold.OrderMove && cold.DoorSpot is null
         && Vector2.DistanceSquared(n.Goal, cold.GivenUpGoal) < 1;
 
     /// <summary>
@@ -1359,7 +1391,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
                 TakePath(world.Walkability, ref n, cold, answer.Path);
                 RepathIfCrossedLoaded(ref n, cold, answer.Id);
             }
-            else if (RetryAfterZoneLoad(in n, answer.Id))
+            else if (RetryAfterZoneLoad(in n, cold, answer.Id))
             {
                 n.Flags |= (ushort)MoveFlags.NeedPath;
             }
@@ -1405,12 +1437,13 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     /// <summary>
     /// Whether a failed search submitted as <paramref name="requestId"/> may have missed a zone that went live at its start or goal while in flight.
     /// </summary>
-    bool RetryAfterZoneLoad(in CharacterHot n, long requestId)
+    bool RetryAfterZoneLoad(in CharacterHot n, CharacterCold cold, long requestId)
     {
         if (_pendingRepaths.Count == 0 || !Walks(n.Task)) return false;
 
         var fromZone = WorldLayout.ZoneOf(n.Position.X, n.Position.Z);
-        var toZone = WorldLayout.ZoneOf(n.Goal.X, n.Goal.Y);
+        var goal = LegGoal(n, cold);
+        var toZone = WorldLayout.ZoneOf(goal.X, goal.Y);
         for (int k = 0; k < _pendingRepaths.Count; k++)
         {
             var (maxId, zones) = _pendingRepaths[k];
@@ -1449,16 +1482,17 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
         // at the order's goal instead of losing the order: the ordinary step test still refuses what it cannot walk, and EscapesToward above
         // clears the step out of a hole that cuts the mesh. Only a short order with a goal on the mesh: a goal off it (a click that hit
         // nothing, an order restored from a save) would be walked at for ever, through walls, so it keeps the drop.
-        float toGoal = new Vector2(n.Goal.X - n.Position.X, n.Goal.Y - n.Position.Z).Length();
-        bool shortHop = toGoal <= StraightOrderReach && world.Walkability.IsWalkable(n.Goal.X, n.Goal.Y, n.Position.Y);
+        var goal = LegGoal(n, cold);
+        float toGoal = new Vector2(goal.X - n.Position.X, goal.Y - n.Position.Z).Length();
+        bool shortHop = toGoal <= StraightOrderReach && world.Walkability.IsWalkable(goal.X, goal.Y, n.Position.Y);
 
         if (cold.IsPlayer && n.Task == (byte)CharacterTask.GoTo && shortHop && !unreachable)
         {
             cold.PathFailed = false;
             ClearRoad(cold);
-            cold.Path = [new Vector3(n.Goal.X, n.Position.Y, n.Goal.Y)];
+            cold.Path = [new Vector3(goal.X, n.Position.Y, goal.Y)];
             cold.PathStart = n.Position;
-            cold.PathGoal = n.Goal;
+            cold.PathGoal = goal;
             cold.PathExact = int.MaxValue;
             n.PathCursor = 0;
             n.Flags |= (ushort)MoveFlags.HasPath;
@@ -1472,6 +1506,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
         n.Flags = (ushort)(n.Flags & ~(ushort)MoveFlags.HasPath);
         n.PathCursor = 0;
         n.TaskTime = FailedPathWait;
+        if (cold.DoorSpot is not null) return;   // no way to the door on its way: the lock system fails the walk (LockSystem.ReachDoor)
 
         if (n.Task == (byte)CharacterTask.GoTo)
         {
@@ -1490,7 +1525,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     {
         cold.Path = [.. path.Points.Skip(1)];
         cold.PathStart = path.Points[0];
-        cold.PathGoal = adoptRoad ? n.Goal : new Vector2(float.NaN, float.NaN);
+        cold.PathGoal = adoptRoad ? LegGoal(n, cold) : new Vector2(float.NaN, float.NaN);
         cold.PathExact = path.IsProvisional ? path.Exact - 1 : int.MaxValue;
         if (adoptRoad)
         {
@@ -1499,7 +1534,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
                 cold.RoadRoute = path.RoadWaypoints;
                 cold.RoadIndex = path.RoadStartIndex;
                 cold.RoadStopCursors = path.RoadStopCursors;
-                cold.RoadGoal = n.Goal;
+                cold.RoadGoal = cold.PathGoal;
                 cold.RoadExitChecked = path.RoadExitChecked;
             }
             else
@@ -1734,12 +1769,21 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     {
         if (n.Task is not ((byte)CharacterTask.Talk or (byte)CharacterTask.PickUp)) return false;
 
+        FailPath(ref n, cold);
+        return true;
+    }
+
+    /// <summary>
+    /// The path is dropped and noted as failed (<see cref="CharacterCold.PathFailed"/>), the next request <see cref="FailedPathWait"/> away; the
+    /// character keeps its task, whose owner reads the failure (a fight's chase: <see cref="Combat.PursuitSystem"/> gives the target up).
+    /// </summary>
+    internal static void FailPath(ref CharacterHot n, CharacterCold cold)
+    {
         n.Flags = (ushort)(n.Flags & ~(ushort)MoveFlags.HasPath);
         cold.OperateWalkSent = false;
         n.TaskTime = FailedPathWait;
         cold.PathFailed = true;
         ClearRoad(cold);
-        return true;
     }
 
     /// <summary>
@@ -2944,8 +2988,9 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
                     if (world.StepTicks(i) > 1 && s.Dt > 0 && s.Desired * s.Dt > dist) s.Desired = dist / s.Dt;
                 }
 
-                // One blocked there that must come right up to its corner brakes into it, or it steps past and back.
-                if (cold.BlockedRepaths > 0 && dist <= ArriveRadius && WallAhead(walk, p.Position, cold.Path[n.PathCursor + 1]))
+                // One blocked there, or come past it, that must come right up to its corner brakes into it, or it steps past and back.
+                if ((cold.BlockedRepaths > 0 || BeyondCorner(LegStart(n, cold), waypoint, to)) && dist <= ArriveRadius
+                    && WallAhead(walk, p.Position, cold.Path[n.PathCursor + 1]))
                     s.Desired = MathF.Min(s.Desired, StopSpeed(dist, PathAcceleration(cold), s.Dt));
             }
 
@@ -2969,7 +3014,8 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
     /// <summary>
     /// Whether a walker has passed the corner it heads for (a path point but the last), <paramref name="dist"/> away along
     /// <paramref name="to"/>: <paramref name="near"/> it and touching it or able to cut to the next point (<see cref="Cuts"/>), carried past it
-    /// (<see cref="CarriedPast"/>), with the next point at its feet (<see cref="AtFeet"/>), or past it on open ground (<see cref="PastOnGround"/>).
+    /// (<see cref="CarriedPast"/>), with the next point at its feet (<see cref="AtFeet"/>), past it on open ground (<see cref="PastOnGround"/>), or
+    /// beside a short leg it need not walk (<see cref="ShortLegPassed"/>).
     /// </summary>
     static bool CornerPassed(IWalkability walk, in CharacterHot p, in CharacterHot n, CharacterCold cold, Vector2 to, float dist, bool near,
         bool climbs, float pass, float dt)
@@ -2982,7 +3028,35 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
         return near && (touches || Cuts(walk, p.Position, next, climbs, pass))
             || CarriedPast(walk, p, to, dist, next, climbs, pass)
             || AtFeet(p.Position, next)
-            || PastOnGround(walk, p.Position, LegStart(n, cold), corner, next, dist);
+            || PastOnGround(walk, p.Position, LegStart(n, cold), corner, next, dist, OvershootReach(n.MaxSpeed, PathAcceleration(cold)))
+            || near && ShortLegPassed(walk, p.Position, cold, n.PathCursor, pass);
+    }
+
+    /// <summary>
+    /// Whether a walker lies beyond <paramref name="corner"/> along the leg to it from <paramref name="before"/>, <paramref name="to"/> being the way
+    /// back to the corner.
+    /// </summary>
+    static bool BeyondCorner(Vector3 before, Vector3 corner, Vector2 to) => (corner.X - before.X) * to.X + (corner.Z - before.Z) * to.Y < 0;
+
+    /// <summary>
+    /// Whether a walker near the corner <paramref name="cursor"/> may leave out the short leg after it: the next point is within
+    /// <paramref name="pass"/> on the walker's own floor too, and the walker can cut straight to the point after that one (<see cref="Cuts"/>),
+    /// on the same floor as well: the foot of a stair or ramp is walked to, as a climb's corner is passed only close by.
+    /// Engine choice: the original's agent passes every portal whose line it has crossed (<c>FUN_140144330</c>, <b>Verified</b>,
+    /// docs/game/pathfinding.md), and Meitou's path keeps no portals. Without it a runner in an L-House's doorway, whose path
+    /// turned square along the door's side for 5 units, ran past the corner with the wall's end between it and the next point, turned back and
+    /// passed the corner again, eight times over (#3663).
+    /// </summary>
+    static bool ShortLegPassed(IWalkability walk, Vector3 at, CharacterCold cold, int cursor, float pass)
+    {
+        if (cursor + 2 >= cold.Path.Length) return false;
+
+        var next = cold.Path[cursor + 1];
+        var way = new Vector2(next.X - at.X, next.Z - at.Z);
+        if (way.LengthSquared() > pass * pass || MathF.Abs(next.Y - at.Y) > CorridorSlack) return false;
+
+        var after = cold.Path[cursor + 2];
+        return MathF.Abs(after.Y - at.Y) <= CorridorSlack && Cuts(walk, at, after, false, pass);
     }
 
     /// <summary>
@@ -3196,6 +3270,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
         n.PathCursor = 0;
         s.Speed = 0;
         cold.AgentSpeed = 0;
+        if (cold.DoorSpot is not null) return;   // at the door on its way, not at its goal: the lock system goes on (LockSystem.ReachDoor)
 
         // The end of an old path while the new one is on its way (an order given on the move) leaves the task to the new path.
         bool replaced = ((MoveFlags)n.Flags & (MoveFlags.NeedPath | MoveFlags.Pending)) != 0;
@@ -3238,7 +3313,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
         // not restarted when a path ends.
         if (cold.InCombat && s.FollowStepLimit == 0)
         {
-            cold.SteerSpeed = MathF.Min(cold.SteerSpeed + Acceleration * s.Dt, MathF.Max(n.MaxSpeed, s.Desired));
+            CombatSteering.RampSpeed(cold, MathF.Max(n.MaxSpeed, s.Desired), s.Dt);
             s.Speed = cold.AgentSpeed = MathF.Min(s.Desired, cold.SteerSpeed);
         }
         else if (n.Task == (byte)CharacterTask.Follow && ((MoveFlags)n.Flags & MoveFlags.AnyPath) == 0 && s.Desired == 0)
@@ -3375,17 +3450,18 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
 
     /// <summary>
     /// A walker's step that would cross a wall (<see cref="CrossesWall"/>), made to keep to its side as the original's agent, which slides along the
-    /// wall it meets (docs/game/pathfinding.md "Walls"): pushed through it, the walker takes its own step alone; its own step crossing a wall that its
-    /// path's leg beside it does not (shoved off its path onto a floor beside it), it slides along the wall. False when that slide gains nothing
-    /// toward its next point: it stands and asks for the path again from where it is, as the original's agent off its path's faces does. A step
-    /// whose leg crosses the wall too is made as before, and so is a fighter's footwork (engine choices: the walls within <c>SnapRange</c> of the
-    /// walker's height take in the ground beside a stair, which the path walks over; footwork keeps #923's edge band).
+    /// wall it meets (docs/game/pathfinding.md "Walls"): a steering fighter keeps a step over a connected surface (a stair over a lower ground edge)
+    /// and otherwise slides along the wall (<see cref="SteerOffTheWall"/>); a path walker pushed through a wall takes its own step alone, and when
+    /// that crosses a wall its path's leg beside it does not (shoved off its path onto a floor beside it), it slides along the wall. False when that
+    /// slide gains nothing toward its next point (or nothing at all while steering): it stands and, on a path, asks for the path again from where it
+    /// is, as the original's agent off its path's faces does. A path step whose leg crosses the wall too is made as before (engine choice: the walls
+    /// within <c>SnapRange</c> of the walker's height take in the ground beside a stair, which the path walks over).
     /// </summary>
     static bool OffTheWall(IWalkability walk, Vector3 from, in CharacterHot n, CharacterCold cold, ref StepState s, ref Vector2 step, float dt)
     {
-        if (s.Steering) return true;
-
         var own = s.Dir * s.Speed * dt;
+        if (s.Steering) return SteerOffTheWall(walk, from, own, ref step);
+
         if (step != own && !CrossesWall(walk, from, own))
         {
             step = own;
@@ -3396,6 +3472,26 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
 
         var slid = walk.Slide(from, own, CutClearance);
         if (Vector2.Dot(slid, new Vector2(next.X - from.X, next.Z - from.Z)) <= 0) return false;
+
+        step = slid;
+        return true;
+    }
+
+    /// <summary>
+    /// A steering fighter's step that crosses a wall (<see cref="CrossesWall"/>): allowed when it walks across a connected surface (e.g. a stair over
+    /// a lower ground edge within <c>SnapRange</c>); otherwise slid along the wall with <see cref="CutClearance"/> (falling back to the unpushed step
+    /// <paramref name="own"/> when the push pins it dead-on), so combat footwork and separation cannot push fighters through thin walls or into the
+    /// edge band behind them.
+    /// </summary>
+    static bool SteerOffTheWall(IWalkability walk, Vector3 from, Vector2 own, ref Vector2 step)
+    {
+        float tx = from.X + step.X, tz = from.Z + step.Y;
+        if (walk.TryStand(tx, tz, from.Y, out float ty) && walk.IsOnSurface(tx, tz, ty) && walk.LineOfSight(from, new Vector3(tx, ty, tz)))
+            return true;
+
+        var slid = walk.Slide(from, step, CutClearance);
+        if (slid.LengthSquared() <= 1e-8f && step != own) slid = walk.Slide(from, own, CutClearance);
+        if (slid.LengthSquared() <= 1e-8f) return false;
 
         step = slid;
         return true;
@@ -3829,25 +3925,37 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
 
     /// <summary>
     /// Whether a walker at <paramref name="at"/> on open ground stands past the corner it heads for, <paramref name="dist"/> away: within
-    /// <see cref="ArriveRadius"/> of it and beyond the line through it square to the path's mean heading there (of the leg from
+    /// <paramref name="reach"/> of it (<see cref="OvershootReach"/>) and beyond the line through it square to the path's mean heading there (of the leg from
     /// <paramref name="before"/> and the leg on to <paramref name="next"/>). The original's agent passes a corner once its X/Z position has
     /// crossed the portal's line, at no radius and with no cut test (<c>FUN_140144330</c>, <b>Verified</b>, docs/game/pathfinding.md). Meitou's
     /// path keeps no portals, so that line stands in for the portal's (engine choice), and only where the walker, the corner and the next point
     /// are all on the terrain (<see cref="OnTerrain"/>): one layer lies there, so one past the line is through the portal, which one beside a
     /// stair's foot is not (#1671). Without it a corner whose cut is refused (<see cref="Cuts"/>) is passed only by touching it
-    /// (<see cref="CornerReachOf"/>), which walkers held apart by their footprints cannot all do: two or three circled it for good (#3008).
+    /// (<see cref="CornerReachOf"/>), which walkers held apart by their footprints cannot all do: two or three circled it for good (#3008). One
+    /// farther than <see cref="ArriveRadius"/> past it, a fast runner that turned wide, also needs a clear way toward the next point
+    /// (<see cref="CanCut"/>, up to <see cref="MaxMovedCut"/>: its path keeps no corridor to follow from there); it stopped, ran back to the corner
+    /// and turned round again.
     /// </summary>
-    static bool PastOnGround(IWalkability walk, Vector3 at, Vector3 before, Vector3 corner, Vector3 next, float dist)
+    static bool PastOnGround(IWalkability walk, Vector3 at, Vector3 before, Vector3 corner, Vector3 next, float dist, float reach)
     {
-        if (dist > ArriveRadius || !OnTerrain(walk, at) || !OnTerrain(walk, corner) || !OnTerrain(walk, next)) return false;
+        if (dist > reach) return false;
 
         var into = new Vector2(corner.X - before.X, corner.Z - before.Z);
         var onward = new Vector2(next.X - corner.X, next.Z - corner.Z);
         if (into.LengthSquared() < 1e-6f || onward.LengthSquared() < 1e-6f) return false;
 
         var heading = Vector2.Normalize(into) + Vector2.Normalize(onward);
-        return Vector2.Dot(new Vector2(at.X - corner.X, at.Z - corner.Z), heading) > 0;
+        if (Vector2.Dot(new Vector2(at.X - corner.X, at.Z - corner.Z), heading) <= 0) return false;
+        if (!OnTerrain(walk, at) || !OnTerrain(walk, corner) || !OnTerrain(walk, next)) return false;
+
+        return dist <= ArriveRadius || CanCut(walk, at, next, MaxMovedCut);
     }
+
+    /// <summary>
+    /// How far past a corner a walker of top speed <paramref name="maxSpeed"/> is still taken to have passed it (<see cref="PastOnGround"/>): the way
+    /// it needs to stop, past <see cref="ArriveRadius"/>.
+    /// </summary>
+    static float OvershootReach(float maxSpeed, float acceleration) => ArriveRadius + maxSpeed * maxSpeed / (2 * acceleration);
 
     /// <summary>
     /// Where the leg to the walker's next path point starts: the point before it, or where the path was asked from

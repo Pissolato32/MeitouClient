@@ -11,15 +11,21 @@ namespace Meitou.Simulation.Production;
 sealed class OwnedTownViews
 {
     /// <summary>
-    /// The sites holding an owned building, with the population data and owned set they were found for (a new set when ownership changes).
+    /// The sites holding an owned building, with the population data, its towns' version and the owned set they were found for (a new set when
+    /// ownership changes).
     /// </summary>
-    (PopulationData Data, IReadOnlySet<string> Owned, List<TownSite> Sites)? _sites;
+    (PopulationData Data, int Version, IReadOnlySet<string> Owned, List<TownSite> Sites)? _sites;
 
     /// <summary>
     /// Per site index, the power totals of a town with no frame of its own and the tick they were made, so a paused publish does not walk its
     /// buildings again.
     /// </summary>
     readonly Dictionary<int, (long Tick, TownPower Power)> _unframed = [];
+
+    /// <summary>
+    /// The ticks a server keeps an unframed total: a town's buildings are walked for each, and only wear and daylight move it.
+    /// </summary>
+    const int ServerUnframedTicks = 16;
 
     /// <summary>
     /// The list last handed out; never changed once published (the interface reads it on its own thread).
@@ -66,7 +72,8 @@ sealed class OwnedTownViews
     /// </summary>
     List<TownSite> SitesOf(PopulationData data, IReadOnlySet<string> owned)
     {
-        if (_sites is { } cached && ReferenceEquals(cached.Data, data) && ReferenceEquals(cached.Owned, owned)) return cached.Sites;
+        if (_sites is { } cached && ReferenceEquals(cached.Data, data) && cached.Version == data.SitesVersion && ReferenceEquals(cached.Owned, owned))
+            return cached.Sites;
 
         var matched = new List<TownSite>();
         foreach (var site in data.Sites)
@@ -74,7 +81,7 @@ sealed class OwnedTownViews
             if (site.Town.Radius > 0 && HasOwnedBuilding(site, owned)) matched.Add(site);
         }
 
-        _sites = (data, owned, matched);
+        _sites = (data, data.SitesVersion, owned, matched);
         _unframed.Clear();
         return matched;
     }
@@ -93,16 +100,24 @@ sealed class OwnedTownViews
     }
 
     /// <summary>
-    /// The unframed totals of site <paramref name="index"/>, made by <paramref name="unframed"/> once a tick.
+    /// The unframed totals of site <paramref name="index"/>, made by <paramref name="unframed"/> once a tick, on a server once in
+    /// <see cref="ServerUnframedTicks"/>, each site on a tick of its own.
     /// </summary>
     TownPower UnframedPower(World world, int index, Func<int, TownPower> unframed)
     {
-        if (_unframed.TryGetValue(index, out var kept) && kept.Tick == world.Tick) return kept.Power;
+        if (_unframed.TryGetValue(index, out var kept) && (kept.Tick == world.Tick || KeepsUnframed(world, index, kept.Tick))) return kept.Power;
 
         var power = unframed(index);
         _unframed[index] = (world.Tick, power);
         return power;
     }
+
+    /// <summary>
+    /// Whether a server still shows the unframed totals site <paramref name="index"/> had at <paramref name="tick"/>.
+    /// </summary>
+    static bool KeepsUnframed(World world, int index, long tick) =>
+        world.Settings.Server is not null && !world.RepeatedPublish && tick <= world.Tick
+        && (tick + index) / ServerUnframedTicks == (world.Tick + index) / ServerUnframedTicks;
 
     /// <summary>
     /// <see cref="_published"/> while it holds exactly <paramref name="fresh"/>, else a new published copy of it.

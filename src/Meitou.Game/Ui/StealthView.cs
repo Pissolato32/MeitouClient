@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
 using Meitou.Data.Ui;
@@ -5,6 +6,7 @@ using Meitou.Game.Rendering.Overlays;
 using Meitou.Game.Rendering.Ui;
 using Meitou.Simulation;
 using Meitou.Simulation.Player;
+using Tag = Meitou.Game.Ui.MultiplayerNameTags.Tag;
 
 namespace Meitou.Game.Ui;
 
@@ -67,6 +69,11 @@ sealed class StealthView(PlayerInterface player)
     #region Name tags
 
     /// <summary>
+    /// The current server frame's nameplate layout. Single-player draws at the original anchors.
+    /// </summary>
+    MultiplayerNameTags? _multiplayer;
+
+    /// <summary>
     /// The original's name-tag fallback colours (NameTagStealthHidden / AlmostSeen / Seen). Hidden.
     /// </summary>
     static readonly Vector4 TagHidden = new(0.25f, 0.521f, 0.745f, 1);
@@ -122,9 +129,39 @@ sealed class StealthView(PlayerInterface player)
     const string DisconnectedColour = "0.6 0.6 0.6";
 
     /// <summary>
+    /// Overhead muted voice icon colour when the local player muted that speaker.
+    /// </summary>
+    static readonly Vector4 LocalMutedColour = new(0.95f, 0.34f, 0.34f, 1f);
+
+    /// <summary>
+    /// Overhead muted voice icon colour when a player muted themselves or disabled voice chat.
+    /// </summary>
+    static readonly Vector4 SelfMutedColour = new(0.82f, 0.84f, 0.86f, 1f);
+
+    /// <summary>
     /// A line under a name tag as a share of the tag's height (<see cref="TagHeight"/>): the smaller font needs less, so the lines sit close.
     /// </summary>
     const float SubtitleShare = 0.62f;
+
+    /// <summary>
+    /// Alpha change per second when another clan's overhead tag fades in or out on entering or leaving <see cref="PlayerInterface.PlayerTagRange"/>.
+    /// </summary>
+    const float RangeFadeRate = 4f;
+
+    /// <summary>
+    /// Previous frame's range-fade alpha for other clans' characters, swapped with <see cref="_rangeAlpha"/> each frame so gone characters drop out.
+    /// </summary>
+    Dictionary<CharacterId, float> _prevRangeAlpha = [];
+
+    /// <summary>
+    /// This frame's range-fade alpha for other clans' characters.
+    /// </summary>
+    Dictionary<CharacterId, float> _rangeAlpha = [];
+
+    /// <summary>
+    /// Timestamp of the previous <see cref="AddNameTags"/> call for range-fade stepping; 0 on the first frame.
+    /// </summary>
+    long _lastTagTick;
 
     /// <summary>
     /// Ground positions shared by all nearby tag checks in one frame.
@@ -177,12 +214,55 @@ sealed class StealthView(PlayerInterface player)
     /// </summary>
     internal void AddNameTags(List<UiControl> controls)
     {
-        if (player.CharacterEditor.EditorOpen) return;
+        if (player.PlaysOnServer) (_multiplayer ??= new()).Begin();
+        else _multiplayer = null;
+
+        if (player.CharacterEditor.EditorOpen)
+        {
+            _prevRangeAlpha.Clear();
+            _rangeAlpha.Clear();
+            _lastTagTick = 0;
+            return;
+        }
+
+        int onScreenPlayers = GatherTags(controls);
+        if (_multiplayer is null) return;
+
+        bool useDots = player.PlayerTagDots < Host.UserConfig.MaxPlayerTagDots && onScreenPlayers > player.PlayerTagDots;
+
+        // Reserve the pointed tag first but paint it last, above even a fixed carrier stack.
+        Tag? pointed = null;
+        foreach (var tag in _multiplayer.Ordered())
+        {
+            if (tag.Priority == 0)
+            {
+                _multiplayer.Reserve(tag, Bounds(tag));
+                pointed = tag;
+            }
+            else PlaceTag(controls, tag, _multiplayer, useDots);
+        }
+
+        if (pointed is { } hovered) DrawTag(controls, hovered, 0);
+    }
+
+    /// <summary>
+    /// Single-player draws each tag immediately. A server frame collects only tags that passed the same visibility checks, returning the number
+    /// of visible player characters on screen.
+    /// </summary>
+    int GatherTags(List<UiControl> controls)
+    {
+        bool firstFrame = _lastTagTick == 0;
+        long now = Stopwatch.GetTimestamp();
+        float dt = firstFrame ? 0 : MathF.Min((float)Stopwatch.GetElapsedTime(_lastTagTick, now).TotalSeconds, 0.1f);
+        _lastTagTick = now;
+        (_prevRangeAlpha, _rangeAlpha) = (_rangeAlpha, _prevRangeAlpha);
+        _rangeAlpha.Clear();
 
         _clanPositions.Clear();
         _clanPositionsGathered = false;
         bool hasModTags = player.HasModNameTags;
         int n = 0;
+        int onScreenPlayers = 0;
         foreach (var c in player.Session.CurrentSnapshot.Characters)
         {
             if (c.Body is { Dead: true } || HiddenBySneak(c)) continue;
@@ -190,8 +270,9 @@ sealed class StealthView(PlayerInterface player)
 
             bool own = player.IsViewers(c);
             bool speaking = player.Voice.IsCharacterSpeaking(c.Id);
+            bool fadingOut = !own && _prevRangeAlpha.ContainsKey(c.Id);
             if (!hasModTags && !own && !speaking
-                && (!player.ShowNames || player.Viewer.Mode != PlayerMode.FreeClans || player.PlayerTagRange <= 0 || !IsDrawn(c.Id)))
+                && (!player.ShowNames || player.Viewer.Mode != PlayerMode.FreeClans || (player.PlayerTagRange <= 0 && !fadingOut) || !IsDrawn(c.Id)))
                 continue;
             if (hasModTags && !own && !speaking && !IsDrawn(c.Id)) continue;
 
@@ -203,7 +284,11 @@ sealed class StealthView(PlayerInterface player)
             if (Vector3.DistanceSquared(player.Eye, feet) >= NameTagRangeSquared) continue;
             if (player.Project(TagAnchor(anchor, feet)) is not { } head) continue;
 
-            bool visible = ResolveTag(c, feet, own, out var over);
+            float rangeAlpha = StepRangeAlpha(c, feet, own, speaking, firstFrame, dt);
+            bool defaultVisible = own
+                ? c.IsPlayer && c.Name.Length > 0 && (speaking || player.ShowNames)
+                : rangeAlpha > 0f;
+            bool visible = ResolveTag(c, own, defaultVisible, out var over);
             if (!visible)
             {
                 if (own && c.Stealth is { } stealth && over?.Visible != false)
@@ -212,8 +297,45 @@ sealed class StealthView(PlayerInterface player)
             }
             if (over?.Caption is null && c.Name.Length == 0) continue;
 
-            AddTag(controls, c, anchor, feet, head, own, over, n++);
+            if (c.IsPlayer && head.X >= 0 && head.X <= player.Width && head.Y >= 0 && head.Y <= player.Height)
+                onScreenPlayers++;
+
+            float alpha = over?.Visible == true && rangeAlpha <= 0f ? 1f : rangeAlpha;
+            var tag = PrepareTag(c, anchor, feet, head, own, over, n++, speaking, alpha);
+            if (_multiplayer is null) DrawTag(controls, tag, 0);
+            else _multiplayer.Add(tag);
         }
+
+        return onScreenPlayers;
+    }
+
+    /// <summary>
+    /// Steps the range-fade alpha for another clan's character on entering or leaving <see cref="PlayerInterface.PlayerTagRange"/>.
+    /// Returns 1 for own characters and speakers, and 0 when hidden or fully faded out.
+    /// </summary>
+    float StepRangeAlpha(CharacterSnapshot c, Vector3 feet, bool own, bool speaking, bool firstFrame, float dt)
+    {
+        if (own) return 1f;
+        if (!c.IsPlayer || c.Name.Length == 0 || NameHidden(c.Faction)) return 0f;
+
+        bool canShowByRange = player.ShowNames && player.Viewer.Mode == PlayerMode.FreeClans && InClosedBuilding?.Invoke(feet) != true;
+        bool inRange = canShowByRange && player.PlayerTagRange > 0 && NearClan(feet);
+        if (speaking)
+        {
+            if (inRange) _rangeAlpha[c.Id] = 1f;
+            return 1f;
+        }
+        if (!canShowByRange) return 0f;
+
+        float prev = _prevRangeAlpha.GetValueOrDefault(c.Id);
+        float alpha = inRange
+            ? (firstFrame || player.NoAnimations ? 1f : MathF.Min(1f, prev + dt * RangeFadeRate))
+            : (player.NoAnimations ? 0f : MathF.Max(0f, prev - dt * RangeFadeRate));
+
+        if (alpha > 0.001f) _rangeAlpha[c.Id] = alpha;
+        else alpha = 0f;
+
+        return alpha;
     }
 
     /// <summary>
@@ -226,13 +348,23 @@ sealed class StealthView(PlayerInterface player)
         bool speaking = player.Voice.IsCharacterSpeaking(c.Id);
         bool defaultVisible = c.IsPlayer && c.Name.Length > 0 && (own || !NameHidden(c.Faction))
             && (speaking || (player.ShowNames && (own || player.Viewer.Mode == PlayerMode.FreeClans && player.PlayerTagRange > 0 && OthersTagShown(feet))));
+        return ResolveTag(c, own, defaultVisible, out over);
+    }
+
+    /// <summary>
+    /// Resolves any mod override on top of <paramref name="defaultVisible"/>.
+    /// </summary>
+    bool ResolveTag(CharacterSnapshot c, bool own, bool defaultVisible, out UiNameTagOverride? over)
+    {
         if (!player.HasModNameTags)
         {
             over = null;
             return defaultVisible;
         }
 
-        var ctx = new UiNameTagContext(c, defaultVisible, own, player.ShowNames, defaultVisible, null, null, null, null);
+        // The sources start from the name the tag would show, so one that adds to it keeps what the mods' text sources made of it.
+        string shown = player.ShownName(c, ShownPlace.Label);
+        var ctx = new UiNameTagContext(c, defaultVisible, own, player.ShowNames, defaultVisible, shown, null, null, null);
         over = player.ModNameTag(in ctx);
         return over?.Visible ?? defaultVisible;
     }
@@ -264,35 +396,178 @@ sealed class StealthView(PlayerInterface player)
     }
 
     /// <summary>
-    /// Lay out one visible tag and its subtitle above the carrier's tag, if any.
+    /// Collects the text and the height of any carrier's tag before resolving collisions.
     /// </summary>
-    void AddTag(List<UiControl> controls, CharacterSnapshot c, CharacterSnapshot anchor, Vector3 feet, Vector2 head, bool own,
-        UiNameTagOverride? over, int n)
+    Tag PrepareTag(CharacterSnapshot c, CharacterSnapshot anchor, Vector3 feet, Vector2 head, bool own, UiNameTagOverride? over, int n, bool speaking,
+        float alpha)
     {
-        float layoutWidth = player.Width * NameTagWidth, height = TagHeight, scale = player.UiScale;
-        float icons = layoutWidth * (StealthIconShare + LightIconShare);
-        bool carried = !c.CarriedBy.IsNone && !HiddenBySneak(anchor);
-        string name = over?.Caption ?? player.ShownName(c, ShownPlace.Label), caption = c.Selected ? $"[{name}]" : name;
-        float width = PanelWidth(caption, layoutWidth, icons);
-        float x = head.X - width / 2;
-
-        // The lines stack up from the anchor: a carried character's carrier's lines and tag, then the character's lines, then its tag.
+        string name = over?.Caption ?? player.ShownName(c, ShownPlace.Label);
+        string caption = c.Selected ? $"[{name}]" : name;
         var lines = Subtitles(c, over);
         float anchorLift = 0;
-        if (carried)
+        if (!c.CarriedBy.IsNone && !HiddenBySneak(anchor))
         {
             bool anchorOwn = player.IsViewers(anchor);
             bool anchorShown = ResolveTag(anchor, feet, anchorOwn, out var anchorOver);
-            if (anchorShown) anchorLift = height + Subtitles(anchor, anchorOver).Count * SubtitleHeight;
-            else if (anchorOwn && anchor.Stealth is not null && anchorOver?.Visible != false) anchorLift = height;
+            if (anchorShown) anchorLift = TagHeight + Subtitles(anchor, anchorOver).Count * SubtitleHeight;
+            else if (anchorOwn && anchor.Stealth is not null && anchorOver?.Visible != false) anchorLift = TagHeight;
         }
-        float under = lines.Count * SubtitleHeight + anchorLift;
-        float y = head.Y - 4 * scale - height - under;
-        AddNameText(controls, c, caption, n, new UiRect(x + layoutWidth * StealthIconShare, y, width - icons, height), over?.TextColour);
-        for (int i = 0; i < lines.Count; i++)
-            AddSubtitle(controls, lines[i], $"{n}-{i}", head.X, y + height + i * SubtitleHeight);
 
-        if (own && c.Stealth is { } state) AddSneakIconsAt(controls, c, state, n, x, x + width - layoutWidth * LightIconShare, y);
+        head.Y -= 4 * player.UiScale;
+        int priority = c.Id == player.Session.Pointed ? 0
+            : c.Selected ? 1
+            : speaking ? 2
+            : own ? 3
+            : 4;
+
+        return new(c, head, n, priority, own, caption, over, anchorLift, lines, alpha);
+    }
+
+    /// <summary>
+    /// Keeps carried pairs aligned and preserves explicit mod labels, voice activity and stealth feedback.
+    /// </summary>
+    void PlaceTag(List<UiControl> controls, Tag tag, MultiplayerNameTags layout, bool useDots)
+    {
+        var c = tag.Character;
+        var full = Bounds(tag);
+        if (!c.CarriedBy.IsNone || !c.Carrying.IsNone)
+        {
+            layout.Reserve(tag, full);
+            DrawTag(controls, tag, 0);
+            return;
+        }
+
+        if (layout.TryPlace(tag, full, TagHeight, 0, out float lift))
+        {
+            DrawTag(controls, tag, lift);
+            return;
+        }
+
+        if (!useDots || tag.Override is not null || tag.Own && c.Stealth is not null || player.Voice.IsCharacterSpeaking(c.Id))
+        {
+            layout.Reserve(tag, full);
+            DrawTag(controls, tag, 0);
+            return;
+        }
+
+        if (tag.Lines.Count > 0)
+        {
+            tag.Lines.Clear();
+
+            if (!tag.Own && FactionPlayers(c.Faction).Count >= 2 && player.ShownFactionTag(c.Faction) is { Length: > 0 } shortName)
+                tag.Lines.Add(($"[{shortName}]", FormatRgb(MultiplayerNameTags.Colour(c.Faction)), null));
+
+            if (layout.TryPlace(tag, Bounds(tag), TagHeight, 3, out lift))
+            {
+                DrawTag(controls, tag, lift);
+                return;
+            }
+        }
+
+        AddMarker(controls, tag, layout);
+    }
+
+    /// <summary>
+    /// The text's actual width, including any wider subtitle and the space taken by icons.
+    /// </summary>
+    UiRect Bounds(Tag tag)
+    {
+        float layout = player.Width * NameTagWidth;
+        float icons = layout * (StealthIconShare + LightIconShare);
+        float panel = PanelWidth(tag.Caption, layout, icons);
+        float width = TextWidth(NameTagFont, tag.Caption) ?? panel - icons;
+        float centre = tag.Head.X + layout * (StealthIconShare - LightIconShare) / 2;
+        float left = centre - width / 2, right = centre + width / 2;
+        if (tag.Own && tag.Character.Stealth is not null)
+        {
+            left = tag.Head.X - panel / 2;
+            right = tag.Head.X + panel / 2;
+        }
+
+        if (player.Voice.IsCharacterVoiceMuted(tag.Character, tag.Own, out _)) right += TagHeight;
+
+        foreach (var line in tag.Lines)
+        {
+            float half = (SubtitleWidth(line.Text) + (line.SpeakingLevel.HasValue ? SubtitleHeight * 1.2f : 0)) / 2;
+            left = MathF.Min(left, tag.Head.X - half);
+            right = MathF.Max(right, tag.Head.X + half);
+        }
+
+        float height = TagHeight + tag.Lines.Count * SubtitleHeight;
+        return new(left, tag.Head.Y - tag.CarrierHeight - height, right - left, height);
+    }
+
+    /// <summary>
+    /// A small, dark-rimmed faction marker when text cannot fit. Never cover another label with it.
+    /// </summary>
+    void AddMarker(List<UiControl> controls, Tag tag, MultiplayerNameTags layout)
+    {
+        float size = MathF.Max(6, MathF.Round(TagHeight * 0.4f));
+        var box = new UiRect(MathF.Round(tag.Head.X - size / 2), tag.Head.Y - size, size, size);
+        if (!layout.TryPlace(tag, box, size, 6, out float lift)) return;
+
+        box = box with { Y = box.Y - lift };
+        var fill = new UiRect(box.X + 1, box.Y + 1, size - 2, size - 2);
+        var rim = tag.Character.Selected ? Vector4.One : new Vector4(0, 0, 0, 0.85f);
+        var colour = MultiplayerNameTags.Colour(tag.Character.Faction);
+        var props = new Dictionary<string, string>();
+        ApplyAlpha(props, tag.Alpha);
+        controls.Add(new($"nametag-rim-{tag.Number}", "Widget", box, "", "", "", true, props, rim, Pickable: false));
+        controls.Add(new($"nametag-marker-{tag.Number}", "Widget", fill, "", "", "", true, props, colour, Pickable: false));
+    }
+
+    /// <summary>
+    /// Draws the chosen name, subtitle lines and icons together at the final position.
+    /// </summary>
+    void DrawTag(List<UiControl> controls, Tag tag, float lift)
+    {
+        var c = tag.Character;
+        float layoutWidth = player.Width * NameTagWidth, height = TagHeight;
+        float icons = layoutWidth * (StealthIconShare + LightIconShare);
+        float width = PanelWidth(tag.Caption, layoutWidth, icons);
+        float x = tag.Head.X - width / 2;
+        float under = tag.Lines.Count * SubtitleHeight + tag.CarrierHeight;
+        float y = tag.Head.Y - lift - height - under;
+        var box = new UiRect(x + layoutWidth * StealthIconShare, y, width - icons, height);
+        AddNameText(controls, c, tag.Caption, tag.Number, box, tag.Override?.TextColour, tag.Alpha);
+
+        for (int i = 0; i < tag.Lines.Count; i++)
+            AddSubtitle(controls, tag.Lines[i], $"{tag.Number}-{i}", tag.Head.X, y + height + i * SubtitleHeight, tag.Alpha);
+
+        if (tag.Own && c.Stealth is { } state)
+            AddSneakIconsAt(controls, c, state, tag.Number, x, x + width - layoutWidth * LightIconShare, y);
+
+        if (player.Voice.IsCharacterVoiceMuted(c, tag.Own, out bool locallyMuted))
+            AddMutedIcon(controls, tag.Caption, tag.Number, x, y, width, height, icons, layoutWidth, locallyMuted, tag.Alpha);
+    }
+
+    /// <summary>
+    /// Draws a muted speaker icon immediately to the right of another player's overhead name.
+    /// </summary>
+    void AddMutedIcon(List<UiControl> controls, string caption, int n, float x, float y, float width, float height, float icons,
+        float layoutWidth, bool locallyMuted, float alpha)
+    {
+        float iconSize = MathF.Round(height * 0.68f);
+        float iconGap = MathF.Max(3f, MathF.Round(height * 0.14f));
+        float textLeft = x + layoutWidth * StealthIconShare;
+        float textBoxWidth = width - icons;
+        float captionWidth = MathF.Min(textBoxWidth, TextWidth(NameTagFont, caption) ?? textBoxWidth);
+        float textRight = textLeft + (textBoxWidth + captionWidth) * 0.5f;
+        float iconX = textRight + iconGap;
+        float iconY = y + (height - iconSize) * 0.5f;
+        var tint = locallyMuted ? LocalMutedColour : SelfMutedColour;
+        var props = new Dictionary<string, string>
+        {
+            [UiPainter.SpeakerLevel] = "0",
+            [UiPainter.SpeakerMuted] = "true",
+        };
+        ApplyAlpha(props, alpha);
+
+        // 1px dark shadow keeps the vector icon readable against bright terrain, matching the name text shadow.
+        controls.Add(new($"nametag-muted-shadow-{n}", UiPainter.SpeakerIconType, new UiRect(iconX + 1f, iconY + 1f, iconSize, iconSize),
+            "", "", "", true, props, new Vector4(0f, 0f, 0f, 0.65f), Pickable: false));
+        controls.Add(new($"nametag-muted-{n}", UiPainter.SpeakerIconType, new UiRect(iconX, iconY, iconSize, iconSize),
+            "", "", "", true, props, tint, Pickable: false));
     }
 
     /// <summary>
@@ -318,6 +593,8 @@ sealed class StealthView(PlayerInterface player)
     internal float TagClearance(CharacterSnapshot c)
     {
         if (!player.UiVisible || c.Body is { Dead: true } || HiddenBySneak(c)) return 0;
+
+        if (_multiplayer is not null) return _multiplayer.Clearance(c.Id);
 
         bool own = player.IsViewers(c);
         if (player.HasModNameTags && !own && !IsDrawn(c.Id)) return 0;
@@ -369,9 +646,8 @@ sealed class StealthView(PlayerInterface player)
     }
 
     /// <summary>
-    /// The lines under a player character's tag (with the names shown): for the viewer's own, the other players who select it; for another player's,
-    /// the players who play it, led by its faction in brackets when they are two or more ("[Faction] names"), then, on the one under the pointer, "[disconnected]" when none of
-    /// them is connected (such a character is still in the world only until it may leave, docs/simulation.md "Logging off").
+    /// The full subtitle lines before placement. Own characters list other selectors, other clans list players and the faction tag.
+    /// Hovering adds the disconnected status when no player of that clan is connected (docs/simulation.md "Logging off").
     /// </summary>
     List<(string Text, string Colour, float? SpeakingLevel)> Subtitles(CharacterSnapshot c, UiNameTagOverride? over = null)
     {
@@ -391,11 +667,15 @@ sealed class StealthView(PlayerInterface player)
             return lines;
         }
 
-        // The faction leads the line only for a clan of two or more players; a lone player's line is its name.
+        // Multi-player factions lead with their 3-letter faction tag; a lone player shows only their name.
         var (names, count, connected) = FactionPlayers(c.Faction);
-        string faction = player.ShownFactionName(c.Faction) ?? "";
-        if (count >= 2) lines.Add((Loc.Tr("[{1}] {2}", faction, names), SelectorsColour, null));
-        else if (count == 1) lines.Add((names, SelectorsColour, null));
+        if (count >= 1)
+        {
+            string colour = _multiplayer is null ? SelectorsColour : FormatRgb(MultiplayerNameTags.Colour(c.Faction));
+            string tag = count >= 2 ? player.ShownFactionTag(c.Faction) : "";
+            if (tag.Length > 0) lines.Add((Loc.Tr("[{1}] {2}", tag, names), colour, null));
+            else lines.Add((names, colour, null));
+        }
         if (!connected && c.Id == player.Session.Pointed) lines.Add(("[" + Loc.Tr("disconnected") + "]", DisconnectedColour, null));
 
         return lines;
@@ -464,12 +744,18 @@ sealed class StealthView(PlayerInterface player)
     }
 
     /// <summary>
+    /// The text box shared by subtitle measurement and drawing.
+    /// </summary>
+    float SubtitleWidth(string text) => MathF.Ceiling(TextWidth(SelectorsFont, text) ?? player.Width * NameTagWidth) + 1;
+
+    /// <summary>
     /// One line under a character's tag (<see cref="Subtitles"/>), centred on <paramref name="centreX"/>, as wide as its text needs (<b>engine</b>,
     /// multiplayer).
     /// </summary>
-    void AddSubtitle(List<UiControl> controls, (string Text, string Colour, float? SpeakingLevel) line, string key, float centreX, float top)
+    void AddSubtitle(List<UiControl> controls, (string Text, string Colour, float? SpeakingLevel) line, string key, float centreX, float top,
+        float alpha)
     {
-        float width = MathF.Ceiling(TextWidth(SelectorsFont, line.Text) ?? player.Width * NameTagWidth) + 1;
+        float width = SubtitleWidth(line.Text);
         var style = new Dictionary<string, string>
         {
             ["FontName"] = SelectorsFont,
@@ -477,6 +763,7 @@ sealed class StealthView(PlayerInterface player)
             ["TextShadow"] = "true",
             ["TextColour"] = line.Colour,
         };
+        ApplyAlpha(style, alpha);
 
         if (line.SpeakingLevel is { } level)
         {
@@ -485,6 +772,7 @@ sealed class StealthView(PlayerInterface player)
             float left = centreX - (iconSize + iconGap + width) * 0.5f;
             var iconBox = new UiRect(left, top + (SubtitleHeight - iconSize) * 0.5f, iconSize, iconSize);
             var iconProps = new Dictionary<string, string> { [UiPainter.SpeakerLevel] = level.ToString("0.###", CultureInfo.InvariantCulture) };
+            ApplyAlpha(iconProps, alpha);
             controls.Add(new($"nametag-voice-{key}", UiPainter.SpeakerIconType, iconBox, "", "", "", true, iconProps,
                 new Vector4(0.45f, 0.95f, 0.55f, 1f), Pickable: false));
             controls.Add(new($"nametag-sub-{key}", "TextBox", new UiRect(left + iconSize + iconGap, top, width, SubtitleHeight),
@@ -497,6 +785,14 @@ sealed class StealthView(PlayerInterface player)
     }
 
     /// <summary>
+    /// Sets <c>Alpha</c> on <paramref name="properties"/> when <paramref name="alpha"/> is below 1.
+    /// </summary>
+    static void ApplyAlpha(Dictionary<string, string> properties, float alpha)
+    {
+        if (alpha < 1f) properties["Alpha"] = Math.Clamp(alpha, 0f, 1f).ToString("0.###", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
     /// A colour's red, green and blue, each clamped to 0..1, as the text box style's "r g b".
     /// </summary>
     static string FormatRgb(Vector4 c) =>
@@ -505,7 +801,7 @@ sealed class StealthView(PlayerInterface player)
     /// <summary>
     /// The name of a player character (<paramref name="caption"/>: in square brackets while selected) in its name tag's text box.
     /// </summary>
-    void AddNameText(List<UiControl> controls, CharacterSnapshot c, string caption, int n, UiRect box, Vector4? textColour = null)
+    void AddNameText(List<UiControl> controls, CharacterSnapshot c, string caption, int n, UiRect box, Vector4? textColour = null, float alpha = 1f)
     {
         string colour = textColour is { } tc ? FormatRgb(tc) : c.Selected ? "1 1 1" : "0.702 0.702 0.702";
         var style = new Dictionary<string, string>
@@ -515,6 +811,7 @@ sealed class StealthView(PlayerInterface player)
             ["TextShadow"] = "true",
             ["TextColour"] = colour,
         };
+        ApplyAlpha(style, alpha);
         controls.Add(new($"nametag-{n}", "TextBox", box, caption, "", "", true, style, Vector4.Zero, Pickable: false));
     }
 
@@ -590,9 +887,11 @@ sealed class StealthView(PlayerInterface player)
         {
             var c = all[i];
             if (c.Bar is not { } bar || c.CarriedBy != CharacterId.None) continue;
-            if (!player.IsViewers(c) && !IsDrawn(c.Id)) continue;
+            bool own = player.IsViewers(c);
+            if (!own && !IsDrawn(c.Id)) continue;
 
             var feet = player.Where(c);
+            if (own && ShutAway(c, feet)) continue;
             if (Vector3.DistanceSquared(player.Eye, feet) >= NameTagRangeSquared) continue;
             if (player.Project(feet) is not { } ground) continue;
 
@@ -601,6 +900,14 @@ sealed class StealthView(PlayerInterface player)
             AddTaskBar(controls, TaskBarLayout, root, root.Position with { X = x, Y = y }, bar, $"taskbar-{n++}-");
         }
     }
+
+    /// <summary>
+    /// Whether one of the viewer's own characters at <paramref name="feet"/> is hidden in a building a mod keeps it from opening
+    /// (<see cref="UiRegistration.AddInteriorOpenerFilter"/>): its bar would stand over the closed roof, and a selection box over the roof does not
+    /// take it.
+    /// </summary>
+    internal bool ShutAway(CharacterSnapshot c, Vector3 feet) =>
+        player.HasModInteriorOpeners && HiddenInWorld?.Invoke(c.Id) == true && InClosedBuilding?.Invoke(feet) == true;
 
     /// <summary>
     /// Whether another character's bar may show: it is not hidden indoors or above the viewed floor, and is drawn (within the NPC view range).

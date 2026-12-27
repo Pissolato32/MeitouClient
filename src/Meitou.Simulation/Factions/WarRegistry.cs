@@ -266,6 +266,14 @@ public sealed class WarRegistry
                 continue;
             }
 
+            if (removedA || removedB)
+            {
+                foreach (int key in w.Casualties.Keys.ToList())
+                {
+                    if (!IsActiveFaction(world, key)) w.Casualties.Remove(key);
+                }
+            }
+
             if (!w.SideA.Contains(w.LeaderA)) w.LeaderA = w.SideA[0];
             if (!w.SideB.Contains(w.LeaderB)) w.LeaderB = w.SideB[0];
         }
@@ -386,12 +394,19 @@ public sealed class WarRegistry
             return;
         }
 
+        if (world.Offline.WarBlocked(target.Index))
+        {
+            if (!automatic) world.Post(own, Loc.Tr("{1} is offline.", Label(data, target)));
+            return;
+        }
+
         List<int> sideA;
         List<int> sideB;
         if (includeAllies)
         {
             var active = ActiveFactions(world);
             (sideA, sideB) = ComputeDefaultBelligerents(own.Index, target.Index, active, data.Relations.IsTacticalAlly);
+            sideB.RemoveAll(f => f != target.Index && world.Offline.WarBlocked(f));
         }
         else
         {

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Aplica o tuning de servidor P1-P5 no container Meitou ARM64.
-# P1 (simThreads=1) e P5 (memory 18g/swap 2g) ja estao aplicados sem downtime.
-# P2 (DOTNET_GCHeapCount=4, GCNoAffinitize=0), P3 (--nav-prebake towns) e
-# P4 (--max-players 0) exigem recreate do container.
+# P1 (simThreads=1), P2 (DOTNET_GCHeapCount=4, GCNoAffinitize=0),
+# P3 (--nav-prebake towns), P4 (--max-players 0) e P5 (memory 18g/swap 2g)
+# sao aplicados ao container recriado.
 # Uso: ./apply-meitou-tuning.sh [--dry-run] [--warn-seconds N] [--max-players N]
 set -euo pipefail
 
 exec python3 - "$@" <<'PY'
-import argparse, atexit, datetime, fcntl, json, os, re, secrets, subprocess, sys, time
+import argparse, atexit, datetime, fcntl, json, os, re, secrets, subprocess, sys, tempfile, time
 from pathlib import Path
 
 parser = argparse.ArgumentParser(description="Apply Meitou server tuning (P1-P5) via safe atomic recreate.")
@@ -138,14 +138,9 @@ rcon_pw = env.get("MEITOU_RCON_PASSWORD", "")
 print("=== P1: simThreads ===")
 print("  alvo: 1 (o jogo regrava meitou.user.json no boot; sera ajustado com o container parado)")
 
-# P5: memoria (pode ser aplicada em runtime via docker update, sem restart)
+# P5: memoria aplicada ao candidato, junto com P2-P4
 print("=== P5: limites de memoria ===")
-print(f"  --memory {args.memory} --memory-swap {args.memory_swap} (aplicavel via docker update sem restart)")
-if args.dry_run:
-    print("  [dry-run] docker update --memory ... --memory-swap ...")
-else:
-    docker("update", "--memory", args.memory, "--memory-swap", args.memory_swap, NAME)
-    print("  aplicado em runtime")
+print(f"  --memory {args.memory} --memory-swap {args.memory_swap} (aplicado na recriacao)")
 
 # P2, P3, P4: exigem recreate
 new_env = dict(env)
@@ -180,18 +175,18 @@ if host.get("NanoCpus"): run += ["--cpus", str(host["NanoCpus"]/1e9)]
 if host.get("CpusetCpus"): run += ["--cpuset-cpus", host["CpusetCpus"]]
 if host.get("CpuShares"): run += ["--cpu-shares", str(host["CpuShares"])]
 run += ["--memory", args.memory, "--memory-swap", args.memory_swap]
-# I3: todas as env vars (inclusive senhas) via --env-file 0600, nunca na CLI
-env_path = Path(f"/tmp/meitou-tuning-{stamp}.env")
-env_path.write_text("\n".join(f"{k}={v}" for k, v in new_env.items()) + "\n")
-os.chmod(env_path, 0o600)
-state["env_file"] = str(env_path)
-run += ["--env-file", str(env_path)]
-run += [cfg["Image"], *new_cmd]
-
 if args.dry_run:
     print("  [dry-run] comando de criacao preparado; nenhuma alteracao feita")
-    print("  [dry-run] para aplicar, execute sem --dry-run (requer autorizacao para reiniciar o servidor)")
     sys.exit(0)
+
+# I3: todas as env vars (inclusive senhas) via --env-file 0600, nunca na CLI
+fd, env_name = tempfile.mkstemp(prefix="meitou-tuning-", suffix=".env")
+env_path = Path(env_name)
+state["env_file"] = str(env_path)
+with os.fdopen(fd, "w", encoding="utf-8") as env_file:
+    for key, value in new_env.items():
+        env_file.write(f"{key}={value}\n")
+run += ["--env-file", str(env_path), cfg["Image"], *new_cmd]
 
 def rcon(container, command):
     if not rcon_pw: return "(RCON nao configurado)"

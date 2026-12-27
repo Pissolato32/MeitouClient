@@ -1,3 +1,4 @@
+using Meitou.Data;
 using Meitou.Simulation.Locks;
 using Meitou.Simulation.Population;
 using Meitou.Simulation.Production;
@@ -147,9 +148,9 @@ internal sealed class PropertyScope
         if (reg.FindTown(property.Town) is not { Twin: false } town || town.Owner != owner) return null;
 
         var scope = new PropertyScope { Property = property, Owner = owner, Name = town.Name, Town = town };
-        foreach (var site in reg.All)
+        foreach (var site in reg.OwnedBy(owner))
         {
-            if (site.Owner == owner && site.LevelPlacement is null && TownOf(reg, site) == town.Number) scope.Sites.Add(site);
+            if (site.LevelPlacement is null && TownOf(reg, site) == town.Number) scope.Sites.Add(site);
         }
 
         if (world.SystemOf<ProductionSystem>() is { } production) scope.Rocks.AddRange(production.RocksOf(town.Number, owner));
@@ -164,7 +165,7 @@ internal sealed class PropertyScope
     /// <summary>
     /// The scope of a building of an outpost: its root site and what stands in or on it.
     /// </summary>
-    static PropertyScope? PlotScope(World world, PropertyRef property, int owner)
+    internal static PropertyScope? PlotScope(World world, PropertyRef property, int owner)
     {
         var reg = world.Buildings;
         if (reg.Find(property.Building) is not { } root || !IsPlot(world, root, owner)) return null;
@@ -203,7 +204,7 @@ internal sealed class PropertyScope
     /// The canonical key of the building <paramref name="building"/> is, or stands in or on: <paramref name="building"/> itself when it is no site,
     /// else its <see cref="BuildingRegistry.TownRoot"/>'s resolved container key (<see cref="TownLookup.ContainerKeyOf"/>) or site id.
     /// </summary>
-    static string RootKey(World world, BuildingRegistry reg, BuildSite? site, string building)
+    internal static string RootKey(World world, BuildingRegistry reg, BuildSite? site, string building)
     {
         if (site is null) return building;
 
@@ -217,9 +218,9 @@ internal sealed class PropertyScope
     /// </summary>
     static void AddSubtree(World world, BuildingRegistry reg, PropertyScope scope, string key, int owner)
     {
-        foreach (var site in reg.All)
+        foreach (var site in reg.OwnedBy(owner))
         {
-            if (site.Owner == owner && reg.TownRoot(site) is var root && InBuilding(world, root, key)) scope.Sites.Add(site);
+            if (InBuilding(world, reg.TownRoot(site), key)) scope.Sites.Add(site);
         }
     }
 
@@ -269,13 +270,18 @@ internal sealed class PropertyScope
     /// Whether the BUILDING record <paramref name="record"/> is a house (<see cref="FixtureRegistry.IsHouse"/>), neither a wall piece nor a gate;
     /// true without game data.
     /// </summary>
-    static bool IsHouseRecord(World world, string record)
+    internal static bool IsHouseRecord(World world, string record)
     {
         if (world.SystemOf<PopulationSystem>()?.Data is not { } data) return true;
 
-        return data.Db.Find(record) is { } r && !r.GetBool("is wall gate") && !r.GetBool("links together")
-            && FixtureRegistry.IsHouse(data.Db, r, []);
+        return data.PlotHouses.GetOrAdd(record, IsHouseRecord, data.Db);
     }
+
+    /// <summary>
+    /// <see cref="IsHouseRecord(World, string)"/> read from <paramref name="db"/>.
+    /// </summary>
+    static bool IsHouseRecord(string record, GameDatabase db) =>
+        db.Find(record) is { } r && !r.GetBool("is wall gate") && !r.GetBool("links together") && FixtureRegistry.IsHouse(db, r, []);
 
     /// <summary>
     /// The player town <paramref name="site"/> belongs to by membership (<see cref="TownLookup.MemberKey"/>).

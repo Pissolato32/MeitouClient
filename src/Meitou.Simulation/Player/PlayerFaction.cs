@@ -51,10 +51,35 @@ public sealed class PlayerFaction
     public bool Exists => Index >= 0;
 
     /// <summary>
+    /// Backing field for <see cref="Dissolved"/>.
+    /// </summary>
+    bool _dissolved;
+
+    /// <summary>
     /// Whether the clan was dissolved (<see cref="ClanDissolution"/>): nobody was left in it. It keeps its place in the faction list, so its corpses
     /// and buildings still name it, but no seat plays it again and what it owns is abandoned. Saved in the clans' sidecar; hashed only while set.
     /// </summary>
-    public bool Dissolved { get; internal set; }
+    public bool Dissolved
+    {
+        get => _dissolved;
+        internal set
+        {
+            if (_dissolved == value) return;
+
+            _dissolved = value;
+            Roster?.NoteDissolved();
+        }
+    }
+
+    /// <summary>
+    /// Last observation of a connected member, in Unix seconds. Zero until first seen.
+    /// </summary>
+    public long LastOnlineUtc { get; internal set; }
+
+    /// <summary>
+    /// Start of the abandoned property claim period in Unix seconds, zero until observed dissolved by a server.
+    /// </summary>
+    internal long DissolvedUtc { get; set; }
 
     /// <summary>
     /// Whether no living player character of the faction is in the table, as of the last look (<see cref="ClanDissolution.Step"/>): its player is
@@ -88,6 +113,13 @@ public sealed class PlayerFaction
     /// and the player platoons' faction name. Hashed only while set.
     /// </summary>
     public string? FactionName { get; set; }
+
+    /// <summary>
+    /// The custom 3-letter tag shown before player names in multiplayer (<see cref="SetFactionTagCommand"/>); null uses the first three letters of
+    /// the faction's name (<see cref="PlayerSystem.DefaultFactionTag"/>). Saved as CAMERA string <c>meitou faction tag</c> and in the clans sidecar.
+    /// Hashed only while set.
+    /// </summary>
+    public string? FactionTag { get; set; }
 
     /// <summary>
     /// The custom COLOR_DATA id chosen for the player faction's uniform dye (Meitou UI faction colour picker, <see cref="SetFactionColourCommand"/>);
@@ -145,6 +177,11 @@ public sealed class PlayerFaction
     /// The faction's messages (<see cref="World.Post(PlayerFaction, string)"/>), taken by the host that shows them.
     /// </summary>
     internal FactionMessages Messages { get; } = new();
+
+    /// <summary>
+    /// Ingredients refunded from admin bulk dismantles and pending removed-buildings notice (<see cref="Construction.DismantleStash"/>).
+    /// </summary>
+    public DismantleStash DismantleStash { get; } = new();
 
     /// <summary>
     /// The formation of a clan's squads (<c>SquadFormation</c>); null: not set (random). The game data's factions' formations are
@@ -288,6 +325,14 @@ public sealed class PlayerFaction
     public IReadOnlyList<CampView> Camps { get; private set; } = [];
 
     /// <summary>
+    /// A relocated nest must be discovered again at its new position.
+    /// </summary>
+    internal void ForgetCamp(int site)
+    {
+        if (Camps.Any(c => c.Site == site)) Camps = [.. Camps.Where(c => c.Site != site)];
+    }
+
+    /// <summary>
     /// Adds <paramref name="flags"/> to a camp's knowledge (adding the camp when new) and fills in its position when it has none; true when that
     /// changed it.
     /// </summary>
@@ -376,6 +421,11 @@ public sealed class PlayerFaction
             h.Add(0x464E616D);
             h.Add(Rng.StableHash(renamed));
         }
+        if (FactionTag is { } tag)
+        {
+            h.Add(0x46546167);
+            h.Add(Rng.StableHash(tag));
+        }
         if (Home is { } home)
         {
             h.Add(0x486f6d65);
@@ -387,6 +437,8 @@ public sealed class PlayerFaction
             h.Add(0x4D617073 + MapsRead.Count);
             foreach (string map in MapsRead) h.Add(Rng.StableHash(map));
         }
+
+        DismantleStash.Hash(ref h);
     }
 
     #endregion

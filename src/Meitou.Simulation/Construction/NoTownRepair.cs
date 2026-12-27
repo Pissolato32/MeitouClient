@@ -49,7 +49,7 @@ sealed class NoTownRepair
             if (world.Walkability.AwaitsMesh(town.Position.X, town.Position.Z)) continue;
 
             _pending.RemoveAt(i);
-            if (world.Buildings.FindTown(town.Number) == town) TownRefit.Reassess(world, town, construction);
+            if (world.Buildings.FindTown(town.Number) == town) TownRefit.Reassess(world, town, town.Owner, construction);
         }
     }
 
@@ -74,6 +74,7 @@ sealed class NoTownRepair
         site.Town = town;
         site.ForeignTown = null;
         site.InNoTown = false;
+        world.Buildings.TouchTown();
 
         if (world.Buildings.FindTown(town) is { } outpost && !_pending.Contains(outpost)) _pending.Add(outpost);
     }

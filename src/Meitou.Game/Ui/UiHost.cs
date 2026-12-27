@@ -27,6 +27,12 @@ public sealed record UiMapMarker(System.Numerics.Vector2 At, string Group, Syste
 }
 
 /// <summary>
+/// A line an extension draws on the world map (<see cref="UiRegistration.AddMapLines"/>): the world points it goes through (X, Z; fewer than two
+/// draw nothing), its colour (RGBA, 0 to 1), its width in pixels at UI scale 1 and the least zoom level it shows at (0, the whole map, to 2).
+/// </summary>
+public sealed record UiMapLine(Vector2[] Points, Vector4 Colour, float Width = 2, int FromLevel = 0);
+
+/// <summary>
 /// Which of the game's own world map markers a map marker filter is asked about (<see cref="UiMapMarkerAsk"/>).
 /// </summary>
 public enum UiMapMarkerKind
@@ -64,7 +70,7 @@ public readonly record struct UiMapMarkerAsk(UiMapMarkerKind Kind, string Name, 
     System.Numerics.Vector4 Colour, Simulation.CharacterId Character, bool Selected);
 
 /// <summary>
-/// What an extension's map markers get: the snapshot the map is drawn from and its zoom level (0, the whole map, to 2).
+/// What an extension's map markers and lines get: the snapshot the map is drawn from and its zoom level (0, the whole map, to 2).
 /// </summary>
 public sealed class UiMapContext(Simulation.WorldSnapshot snapshot, int level)
 {
@@ -525,6 +531,11 @@ public sealed partial class UiHost
     internal NameTagOverrides NameTags { get; } = new();
 
     /// <summary>
+    /// The extensions' filters over which characters open the building they stand in (<see cref="UiRegistration.AddInteriorOpenerFilter"/>).
+    /// </summary>
+    internal InteriorOpenerFilters InteriorOpeners { get; } = new();
+
+    /// <summary>
     /// The extensions' world map input handlers (<see cref="UiRegistration.AddMapInput"/>).
     /// </summary>
     internal MapInputs Map { get; } = new();
@@ -560,6 +571,11 @@ public sealed partial class UiHost
     readonly List<(string Owner, Func<UiMapContext, IEnumerable<UiMapMarker>> Markers)> _mapMarkers = [];
 
     /// <summary>
+    /// The world map line sources, with their owners, in registration order.
+    /// </summary>
+    readonly List<(string Owner, Func<UiMapContext, IEnumerable<UiMapLine>> Lines)> _mapLines = [];
+
+    /// <summary>
     /// The extensions' filters over the game's own map markers, in registration order (<see cref="UiRegistration.AddMapMarkerFilter"/>).
     /// </summary>
     readonly List<(string Owner, Func<UiMapMarkerAsk, System.Numerics.Vector4?> Filter)> _mapFilters = [];
@@ -570,7 +586,7 @@ public sealed partial class UiHost
     UiFrameContext? _frame;
 
     /// <summary>
-    /// An extension failed (a contribution's build, an action, a map marker source, a right-click menu row source or a row's action, a squad
+    /// An extension failed (a contribution's build, an action, a map marker or line source, a right-click menu row source or a row's action, a squad
     /// AI option source or press, a building panel button source or press, a town panel line, character panel line or job panel button source or
     /// press, or lines or buttons past a panel's limit).
     /// </summary>
@@ -721,6 +737,11 @@ public sealed partial class UiHost
     internal void AddMapMarkers(string owner, Func<UiMapContext, IEnumerable<UiMapMarker>> markers) => _mapMarkers.Add((owner, markers));
 
     /// <summary>
+    /// Adds a world map line source for <paramref name="owner"/>.
+    /// </summary>
+    internal void AddMapLines(string owner, Func<UiMapContext, IEnumerable<UiMapLine>> lines) => _mapLines.Add((owner, lines));
+
+    /// <summary>
     /// Registers a filter over the game's own map markers (<see cref="UiRegistration.AddMapMarkerFilter"/>).
     /// </summary>
     internal void AddMapMarkerFilter(string owner, Func<UiMapMarkerAsk, System.Numerics.Vector4?> filter) => _mapFilters.Add((owner, filter));
@@ -744,6 +765,7 @@ public sealed partial class UiHost
         TargetVerbs.Remove(owner);
         MenuRows.Remove(owner);
         NameTags.Remove(owner);
+        InteriorOpeners.Remove(owner);
         Map.Remove(owner);
         KeyInput.Remove(owner);
         _texts.Remove(owner);
@@ -754,6 +776,7 @@ public sealed partial class UiHost
         _controlOverrides.RemoveAll(o => o.Owner == owner);
         _contributions.RemoveAll(c => c.Owner == owner);
         _mapMarkers.RemoveAll(m => m.Owner == owner);
+        _mapLines.RemoveAll(l => l.Owner == owner);
         _mapFilters.RemoveAll(f => f.Owner == owner);
         _markerImages.Remove(owner);
         RemovePointerState(owner);
@@ -768,6 +791,15 @@ public sealed partial class UiHost
     /// Diagnostic label for world map marker sources.
     /// </summary>
     static readonly UiHookDiagnostic MapMarkersDiagnostic = new("map markers");
+
+    /// <summary>
+    /// Diagnostic texts for world map line sources.
+    /// </summary>
+    static readonly UiHookDiagnostic MapLinesDiagnostic = new("map lines")
+    {
+        Invalid = static () =>
+            new InvalidOperationException("A map line needs finite points, a finite colour, a width above 0 and a zoom level from 0 to 2."),
+    };
 
     /// <summary>
     /// Diagnostic texts for squad AI tab option sources.
@@ -838,6 +870,16 @@ public sealed partial class UiHost
     /// The extensions' changes to one character's overhead name tag (<see cref="NameTagOverrides.For"/>); null for none.
     /// </summary>
     public UiNameTagOverride? NameTagOverride(in UiNameTagContext context) => NameTags.For(in context, Diagnostic);
+
+    /// <summary>
+    /// Whether any extension filters which characters open interiors (<see cref="OpensInterior"/>).
+    /// </summary>
+    public bool HasInteriorOpenerFilters => InteriorOpeners.Any;
+
+    /// <summary>
+    /// Whether a character opens the building it stands in after the extensions' filters (<see cref="InteriorOpenerFilters.Opens"/>).
+    /// </summary>
+    public bool OpensInterior(in UiInteriorOpenerContext context) => InteriorOpeners.Opens(in context, Diagnostic);
 
     /// <summary>
     /// Whether any extension handles world map input (<see cref="MapInput"/>).
@@ -1010,6 +1052,27 @@ public sealed partial class UiHost
             Diagnostic?.Invoke(new UiDiagnostic(owner, "map marker image (left out)", new InvalidOperationException($"{m.Image}: {problem}")));
         return null;
     }
+
+    /// <summary>
+    /// Whether any extension adds lines to the world map (<see cref="MapLines"/>).
+    /// </summary>
+    public bool HasMapLines => _mapLines.Count > 0;
+
+    /// <summary>
+    /// The lines the extensions add to the world map, in registration order (a copy of the sources is walked, so a source may register or
+    /// dispose). A source that throws, or gives a line <see cref="ValidLine"/> refuses, is reported once as a <see cref="Diagnostic"/> and dropped
+    /// (it is asked every frame the map is shown).
+    /// </summary>
+    public IReadOnlyList<UiMapLine> MapLines(UiMapContext context) =>
+        UiHookSources.Collect(_mapLines, context, MapLinesDiagnostic, ValidLine, static (_, line) => line, Diagnostic);
+
+    /// <summary>
+    /// Whether a map line has points, all finite, a finite colour, a finite width above 0 and a zoom level from 0 to 2.
+    /// </summary>
+    static bool ValidLine(UiMapLine? line) =>
+        line is { Points: not null, Width: > 0, FromLevel: >= 0 and <= 2 } && float.IsFinite(line.Width)
+        && float.IsFinite(line.Colour.X + line.Colour.Y + line.Colour.Z + line.Colour.W)
+        && Array.TrueForAll(line.Points, static p => float.IsFinite(p.X) && float.IsFinite(p.Y));
 
     /// <summary>
     /// Whether any extension adds squad AI tab options (<see cref="SquadAiOptions"/>).
@@ -1952,6 +2015,19 @@ public sealed class UiRegistration : IDisposable
     }
 
     /// <summary>
+    /// Decides which characters open the interior of the building they stand in (docs/modding.md "Interior opener filter"): <paramref name="filter"/>
+    /// is asked on the host's thread each frame for each character inside a loaded building, and answers true (it opens the building, whoever it
+    /// is), false (it does not) or null (keep: the viewer's own characters do, or an earlier extension's answer). Must be cheap and must not touch
+    /// the world.
+    /// </summary>
+    public void AddInteriorOpenerFilter(Func<UiInteriorOpenerContext, bool?> filter)
+    {
+        Check();
+        ArgumentNullException.ThrowIfNull(filter);
+        _host.InteriorOpeners.Add(Id, filter);
+    }
+
+    /// <summary>
     /// Handles input on the world map (docs/modding.md "World map input"): <paramref name="input"/> gets presses over the map, keys while it shows
     /// and its closing, with the map as drawn (<see cref="UiWorldMapView"/>), on the host's thread; true takes the press or key from the game (no
     /// pan, no move order). It must not touch the world; it queues commands.
@@ -2006,6 +2082,17 @@ public sealed class UiRegistration : IDisposable
         Check();
         ArgumentNullException.ThrowIfNull(markers);
         _host.AddMapMarkers(Id, markers);
+    }
+
+    /// <summary>
+    /// Adds lines to the world map (docs/modding.md "Map lines"): <paramref name="lines"/> is asked on the host's thread each frame the map is shown
+    /// and what it gives is drawn over the map and its roads, under every marker. It must not touch the world; it reads the snapshot it is given.
+    /// </summary>
+    public void AddMapLines(Func<UiMapContext, IEnumerable<UiMapLine>> lines)
+    {
+        Check();
+        ArgumentNullException.ThrowIfNull(lines);
+        _host.AddMapLines(Id, lines);
     }
 
     /// <summary>

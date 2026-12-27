@@ -38,6 +38,11 @@ sealed class MachineViewCache
     int _shownRevision;
 
     /// <summary>
+    /// The view last made; null before the first.
+    /// </summary>
+    internal MachineSnapshot? Last => _view;
+
+    /// <summary>
     /// The view of <paramref name="m"/> now: the last one while nothing it shows changed, else a new one. Its storage's items are recorded and
     /// published only while <paramref name="shown"/>, with their stolen marks for the storage's owner (<paramref name="holders"/>; null: none); an
     /// unshown storage is reused whatever its items, by its size and emptiness alone.
@@ -231,10 +236,12 @@ sealed class MachineViewCache
     void RecordCraft(CraftState craft)
     {
         Number(craft.QueueRevision);
+        Ref(craft.BillStock);
         Number(craft.Queue.Count);
         foreach (var job in craft.Queue)
         {
             Ref(job.Recipe);
+            Ref(job.Bill);
             Real(job.Progress);
         }
 

@@ -148,14 +148,16 @@ public sealed partial class DialogueSystem
 
     /// <summary>
     /// A campaign's <c>dialog announcement</c> (docs/game/factions-squads-towns.md "Campaigns", announcement): <paramref name="dialogueId"/> fired as
-    /// event 2 by <paramref name="npc"/> with no target. Its lines are said one after another as speech bubbles. Their effects run as said (an
-    /// <c>interrupt</c> makes the next talk with the speaker that dialogue). An animal never announces (in the original only the leader's AI package
-    /// does). Returns whether it started.
+    /// event 2 by <paramref name="npc"/> with no target. The lines' conditions ask about the player of the campaign's target faction when it is a
+    /// played one, else about any player's (<see cref="Conversation.Side"/>). Its lines are said one after another as speech bubbles. Their effects
+    /// run as said (an <c>interrupt</c> makes the next talk with the speaker that dialogue). An animal never announces (in the original only the
+    /// leader's AI package does). Returns whether it started.
     /// </summary>
     public bool Announce(World world, CharacterId npc, string dialogueId) =>
         world.Characters.TryResolveNext(npc, out int slot) && world.Characters.Cold(slot) is { } c && !SquadRegistry.IsAnimal(c)
         && _dialogue.Node(dialogueId) is { IsRoot: true } root
-            && StartBubbles(world, npc, CharacterId.None, root, DialogueEvents.Announcement, now: false);
+            && StartBubbles(world, npc, CharacterId.None, root, DialogueEvents.Announcement, now: false,
+                side: Bodies.CharacterFacts.Campaign(world, c) is { } campaign ? world.Players.Of(campaign.Enemy) : null);
 
     /// <summary>
     /// <c>isMessageDelivered</c> (state 76, <c>FUN_140792190</c> -> <c>FUN_140673830(dialogue, 2)</c>, <b>Verified</b>): an ANNOUNCEMENT conversation of
@@ -208,9 +210,11 @@ public sealed partial class DialogueSystem
     /// talking or caged; what it was saying is dropped without the end step (no counter), as the original overwrites the state (a character in the
     /// open player conversation is still refused: engine choice). <paramref name="checkRoot"/>: the root itself must first pass the line check, its
     /// <c>repetition limit</c> included, as the arrival banter's <c>scoreCustomDialog</c> (<c>FUN_14067e060</c>) runs it on the DIALOGUE.
+    /// <paramref name="side"/>: <see cref="Conversation.Side"/>.
     /// </summary>
     internal bool StartBubbles(
-        World world, CharacterId npc, CharacterId whom, DialogueNode root, int ev, bool now = true, bool force = false, bool checkRoot = false)
+        World world, CharacterId npc, CharacterId whom, DialogueNode root, int ev, bool now = true, bool force = false, bool checkRoot = false,
+        PlayerFaction? side = null)
     {
         if (!world.Characters.TryResolveNext(npc, out int n)) return false;
         if (force)
@@ -219,12 +223,12 @@ public sealed partial class DialogueSystem
             DropBubbles(npc);
         }
         else if (!Awake(world.Characters, n) || BubbleOf(npc)) return false;
-        var c = new Conversation { Npc = npc, Player = whom, Event = ev, Root = root };
+        var c = new Conversation { Npc = npc, Player = whom, Event = ev, Root = root, Side = side };
         IReadOnlyList<DialogueNode> from = checkRoot ? [root] : root.Children;
         if (Pick(world, c, from) is not { } first) return false;
 
         // An announcement cuts the camera to its speaker once a line of it is picked (FUN_140683f90, Verified).
-        if (ev == DialogueEvents.Announcement) _cuts.Started(world, npc);
+        if (ev == DialogueEvents.Announcement) _cuts.Started(world, npc, side);
         if (!force && Busy(first.Speaker, c)) return false;
 
         _starters.Started(npc, whom);
@@ -299,11 +303,12 @@ public sealed partial class DialogueSystem
     /// picker who opened it and 14 at one whose roll failed, are said from inside the cage: <c>Task_PickLock</c> fires them at the captive still held
     /// (<c>FUN_140359160</c>), and <c>FUN_140684990</c> and its cut-in <c>FUN_140685660</c> test only the dead and out-cold bytes (<c>+0x5bc</c>,
     /// <c>+0x5b9</c>), so a picked prisoner's thanks is said (Espher's <c>Vault break</c>, whose AI change gets him out of the cage and runs his
-    /// escape; <b>Verified</b>, decompile).
+    /// escape; <b>Verified</b>, decompile). So is event 11: a captive killed, eaten or racked screams from its cage.
     /// </summary>
     static bool AwakeFor(CharacterTable table, int slot, int ev, bool awakeAtSource)
     {
-        if (ev is UnlockMyCageOrShackles or UnlockMyCageAttempt) return CanSpeak(table, slot, awakeAtSource);
+        if (ev is UnlockMyCageOrShackles or UnlockMyCageAttempt or Kidnap.CaptiveSystem.ScreamingTorture)
+            return CanSpeak(table, slot, awakeAtSource);
 
         return awakeAtSource ? table.Cold(slot) is { IsImprisoned: false } : Awake(table, slot);
     }
@@ -588,8 +593,16 @@ public sealed partial class DialogueSystem
                 continue;
             }
 
+            // One a standing order stood gets up only once its 65 starts; an order that cleared it leaves no start to fire at.
+            bool waits = medical.Standing && c.GetUpWait != Combat.GetUpWait.None;
+            if (waits && !Combat.BodyOrders.QueuesGetUp(c))
+            {
+                ClearDown(i);
+                continue;
+            }
+
             var id = table.IdOf(i);
-            if (!medical.Standing)
+            if (!medical.Standing || waits)
             {
                 _downGen[i] = id.Generation;
                 _downSlots[write++] = i;
@@ -833,6 +846,11 @@ public sealed partial class DialogueSystem
     {
         foreach (var child in line.Children)
         {
+            if (child.Interjection)
+            {
+                if (FindInterjector(world, c, child) is not null) return true;
+                continue;
+            }
             if (!SpeakerOf(world, c, child, out var speaker)) continue;
             if (!Check(world, c, child, IsNpcSide(child.Speaker) ? speaker : c.Npc, c.Player, retarget: false)) continue;
             if (child.Speaker == Talker.Me || child.Texts.Any(t => t.Length > 0) || MoneySuffix(child).Length > 0) return true;

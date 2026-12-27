@@ -91,18 +91,22 @@ public sealed partial class CarrySystem
     /// </summary>
     void IGoalSource.Publish(World world, SquadGoals goals)
     {
+        // A finder asks for the list per character, so the bodies' own column is walked, not every slot (the task column names no dead slot).
         var table = world.Characters;
-        for (int i = 0; i < table.HighWater; i++)
-            if (table.Next[i].Alive && table.Next[i].Task is (byte)CharacterTask.PickUp or (byte)CharacterTask.Loot
-                && table.Cold(i) is { CarryTarget.IsNone: false } c)
+        var tasks = table.NextTaskColumn;
+        foreach (int i in table.Slots(ColdColumn.CarryTarget))
+        {
+            if (tasks[i] is (byte)CharacterTask.PickUp or (byte)CharacterTask.Loot && table.Cold(i) is { CarryTarget.IsNone: false } c)
                 goals.Add(c.SquadId, table.IdOf(i), GoalTarget.Of(c.CarryTarget));
+        }
     }
 
     /// <summary>
     /// The lootable characters (carried ones too: a looter that starts may drop its load), in slot order: what <see cref="LootTarget"/> tests,
     /// collected once a pass.
     /// </summary>
-    internal List<int> LootableBodies(World world) => [.. _lootable.Find(world, IsLootable)];
+    internal List<int> LootableBodies(World world) =>
+        [.. _lootable.Find(world, new SlotGate(PostureBits.Incapacitated, ColdColumn.Carried), IsLootable)];
 
     /// <summary>
     /// Whether the character at <paramref name="s"/> is alive in the table and lootable (<see cref="CanBeLooted"/>).
@@ -228,10 +232,43 @@ public sealed partial class CarrySystem
     }
 
     /// <summary>
+    /// Whether <paramref name="looter"/> has room to confiscate at least one movable stolen item from <paramref name="victim"/> (#3771). Safe for
+    /// parallel AI reads (no allocations, no mutation).
+    /// </summary>
+    public bool CanConfiscate(CharacterCold looter, CharacterCold victim, bool carriedBags)
+    {
+        if (looter.Inventory is not { } into || victim.Inventory is not { } from) return false;
+        if (HasConfiscatableIn(into, looter, from, victim.Faction)) return true;
+        if (!carriedBags) return false;
+        if (from.Backpack?.Contents is { } wornBag && HasConfiscatableIn(into, looter, wornBag, victim.Faction)) return true;
+
+        foreach (var item in from.Items)
+            if (item.Section != "backpack" && item.Contents is { } bag && HasConfiscatableIn(into, looter, bag, victim.Faction)) return true;
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="source"/> holds any movable item stolen for <paramref name="victimFaction"/> that fits in <paramref name="into"/>.
+    /// </summary>
+    bool HasConfiscatableIn(Inventory into, CharacterCold looter, Inventory source, int victimFaction)
+    {
+        foreach (var item in source.Items)
+        {
+            if (item.LockedOn || !InventoryCommands.IsMovableSection(item.Section)) continue;
+            if (!item.IsStolenFor(victimFaction, Data)) continue;
+            if (InventoryCommands.HasRoomFor(into, item, bagFirst: false, looter)) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// A law-enforcement looter's take (<c>Task_Loot_AI</c> update with the confiscate flag, <c>Inventory::getAllStolenItems(inventory, false)</c>;
     /// <b>Observed</b>): one unit of each item of the victim's own inventory (worn gear included, not what is inside its backpack) that is stolen for
     /// it, in list order, into the looter's inventory, with <paramref name="carriedBags"/> then those inside its worn backpack and the bags carried in
-    /// its grid (Meitou fix, <see cref="World.BagSearchFix"/>); the first that does not fit stays and ends the take. Returns the items moved.
+    /// its grid (Meitou fix, <see cref="World.BagSearchFix"/>); items that do not fit are skipped so a wide weapon does not block smaller contraband
+    /// (#3771). Returns the items moved.
     /// </summary>
     public int Confiscate(CharacterCold looter, CharacterCold victim, bool carriedBags)
     {
@@ -243,7 +280,7 @@ public sealed partial class CarrySystem
         {
             if (item.LockedOn || !InventoryCommands.IsMovableSection(item.Section)) continue;
             bool gear = InventoryCommands.IsEquipmentSection(item.Section);
-            if (InventoryCommands.MoveInto(owner, item, 1, into, bagFirst: false, out bool equipped, looter) == 0) break;
+            if (InventoryCommands.MoveInto(owner, item, 1, into, bagFirst: false, out bool equipped, looter) == 0) continue;
             moved++;
             worn |= gear;
             wear |= equipped;

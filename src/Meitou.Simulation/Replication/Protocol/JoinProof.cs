@@ -11,6 +11,15 @@ namespace Meitou.Simulation.Replication.Protocol;
 public static class JoinProof
 {
     /// <summary>
+    /// DER header of the uncompressed P-256 SubjectPublicKeyInfo exported by PlayerKey, followed by two 32-byte coordinates.
+    /// </summary>
+    static ReadOnlySpan<byte> PublicKeyHeader =>
+    [
+        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+        0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04
+    ];
+
+    /// <summary>
     /// The bytes of a challenge.
     /// </summary>
     public const int NonceBytes = 32;
@@ -61,6 +70,11 @@ public static class JoinProof
     static readonly byte[] AdminContext = Encoding.ASCII.GetBytes("Meitou admin proof\0");
 
     /// <summary>
+    /// What a server join-password answer hashes before the challenge.
+    /// </summary>
+    static readonly byte[] PasswordContext = Encoding.ASCII.GetBytes("Meitou server password\0");
+
+    /// <summary>
     /// A new random challenge.
     /// </summary>
     public static byte[] NewNonce() => RandomNumberGenerator.GetBytes(NonceBytes);
@@ -107,13 +121,18 @@ public static class JoinProof
     /// </summary>
     public static bool Verify(ReadOnlySpan<byte> publicKey, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> signature)
     {
+        // Only pass the game's named curve to the provider. Unsupported curves can throw outside CryptographicException.
+        if (publicKey.Length != PublicKeyHeader.Length + 64 || !publicKey.StartsWith(PublicKeyHeader)) return false;
+        if (signature.Length != 64) return false;
+
         using var key = PlayerKeyAlgorithm.New();
+
         try
         {
             key.ImportSubjectPublicKeyInfo(publicKey, out int read);
             return read == publicKey.Length && key.KeySize == 256 && key.VerifyData(Signed(nonce), signature, HashAlgorithmName.SHA256);
         }
-        catch (CryptographicException)
+        catch (Exception e) when (e is CryptographicException or NotSupportedException or ArgumentException)
         {
             return false;
         }
@@ -128,6 +147,23 @@ public static class JoinProof
     /// The answer that proves the admin password <paramref name="password"/> for <paramref name="nonce"/>.
     /// </summary>
     public static byte[] AdminAnswer(string password, ReadOnlySpan<byte> nonce) => Answer(AdminContext, password, nonce);
+
+    /// <summary>
+    /// The answer that proves the server join password <paramref name="password"/> for <paramref name="nonce"/>.
+    /// </summary>
+    public static byte[] PasswordAnswer(string password, ReadOnlySpan<byte> nonce) => Answer(PasswordContext, password, nonce);
+
+    /// <summary>
+    /// Whether <paramref name="answer"/> proves the server join password <paramref name="password"/> for <paramref name="nonce"/>, compared in
+    /// constant time; never for an empty password.
+    /// </summary>
+    internal static bool ProvesPassword(string password, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> answer)
+    {
+        if (password.Length == 0) return false;
+
+        byte[] expected = Answer(PasswordContext, password, nonce);
+        return CryptographicOperations.FixedTimeEquals(expected, answer);
+    }
 
     /// <summary>
     /// Whether <paramref name="answer"/> proves <paramref name="secret"/> for <paramref name="nonce"/>, compared in constant time; never for an empty

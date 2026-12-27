@@ -109,6 +109,12 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
         /// 216's building.
         /// </summary>
         public WatchPick? Raid;
+
+        /// <summary>
+        /// A look that found nothing only has to forget a previous pick.
+        /// </summary>
+        public readonly bool Empty => Intruder is null && Guest is null && Corpse is null && Disposal is null && Load is null
+            && Food is null && Loot is null && Stash is null && Prisoner is null && Stranger is null && Raid is null;
     }
 
     /// <summary>
@@ -224,8 +230,7 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     readonly SortedDictionary<int, WatchPick> _raids = [];
 
     /// <summary>
-    /// The slots a look has run for since their picks were last forgotten: the only ones that may hold a pick, so forgetting any other is a flag test
-    /// (the look forgets every slot it does not serve, every tick).
+    /// Slots whose last look kept at least one pick. Forgetting any other slot is a flag test.
     /// </summary>
     bool[] _looked = [];
 
@@ -245,7 +250,7 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     long _prunedRemovals = -1;
 
     /// <summary>
-    /// Notes that the slot's look runs, so its picks are dropped when it is forgotten.
+    /// Notes that the slot's look found something, so its picks are dropped when it is forgotten.
     /// </summary>
     void MarkLooked(int slot)
     {
@@ -256,9 +261,9 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
 
     /// <summary>
     /// The finders' look (the town duty step), for each NPC with a full mind of its own in a squad on its slot's turn every
-    /// <paramref name="every"/> ticks, and every tick for a carrier no goal holds (it chooses its body's goal at once): the finders of the goals its
-    /// role, slave or race list holds in the hour (<see cref="AiSystem.WeighsGoal"/>) keep what they find; the think's desire, finder and states read
-    /// the picks (engine: the original's finders run at each score, so a pick is at most a look period old). Serial in slot order; a server's runs
+    /// <paramref name="every"/> ticks, and every tick (a server: <see cref="ServerSpread"/>) for a carrier no goal holds (it chooses its
+    /// body's goal at once): the finders of the goals its role, slave or race list holds in the hour (<see cref="AiSystem.WeighsGoal"/>) keep what
+    /// they find; the think's desire, finder and states read the picks (engine: the original's finders run at each score, so a pick is at most a look period old). Serial in slot order; a server's runs
     /// as a look round (<see cref="LookRound{T}"/>): no finder reads another slot's pick, so each slot's picks are what the serial look keeps,
     /// as of the pass's start.
     /// </summary>
@@ -301,6 +306,11 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     }
 
     /// <summary>
+    /// Over how many ticks a server spreads the slots' tests for a mind and the carriers' looks out of turn (<see cref="CollectDue"/>).
+    /// </summary>
+    const int ServerSpread = 4;
+
+    /// <summary>
     /// Forgets slots the look no longer serves and collects the minded slots due this tick into <see cref="_dueSlots"/> in slot order.
     /// </summary>
     void CollectDue(World world, int every)
@@ -314,6 +324,10 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
         var mindCol = table.ColumnOf(ColdColumn.Mind);
         var carrying = table.ColumnOf(ColdColumn.Carrying);
 
+        // A server spreads what is asked of the character's own record, and a carrier that found nothing asks again some ticks later, not on the
+        // next (engine: with a few hundred bodies carried, the carriers' cage searches were most of this look).
+        int spread = world.Settings.Server is null ? 1 : ServerSpread;
+
         // Minded admits player-side minds for Getting food (243), including directly controlled characters.
         int forgetLimit = Math.Min(_looked.Length, table.HighWater);
         for (int s = 0; s < forgetLimit; s++)
@@ -321,7 +335,7 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
             if (!_looked[s]) continue;
             if (nextTask[s] == HotColumns.DeadTask || mindCol[s] == 0
                 || (posture[s] & (byte)PostureBits.Incapacitated) != 0 || held[s] == (byte)Locks.HeldState.Imprisoned || carried[s] != 0
-                || Minded(world, s) is null)
+                || (world.Tick + s) % spread == 0 && Minded(world, s) is null)
             {
                 Forget(s);
             }
@@ -330,7 +344,7 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
         // Test turn arithmetic and the carrying column BEFORE touching CharacterCold or AiMind.
         foreach (int s in table.Slots(ColdColumn.Mind))
         {
-            if (carrying[s] == 0 && !world.RoutineTurn(s, every)) continue;
+            if ((carrying[s] == 0 || (world.Tick + s) % spread != 0) && !world.RoutineTurn(s, every)) continue;
             if (nextTask[s] == HotColumns.DeadTask
                 || (posture[s] & (byte)PostureBits.Incapacitated) != 0 || held[s] == (byte)Locks.HeldState.Imprisoned || carried[s] != 0)
             {
@@ -542,13 +556,17 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     {
         var (world, slot, cold) = (me.World, me.Slot, me.Cold);
 
-        // 243 and 131 search the blackboard's target town (Blackboard.Destination), else the current one, else the 3 x 3 zone cells round the member
+        // 243 and 131 search the blackboard's target town (SquadTown.Target), else the current one, else the 3 x 3 zone cells round the member
         // (FUN_1408cb650).
-        var foodTown = me.Squad.Ai is { Destination.IsNone: false } target ? target.Destination : me.Town;
-        if (me.Weighs(BitAquireFoodAtHomebase))
-            look.Food = StorePickOf(me.Id, owner.FoodPick(world, slot, cold, me.At, me.Town, foodTown));
+        if (me.Weighs(BitAquireFoodAtHomebase | BitLootFoodAndStuff))
+        {
+            var foodTown = Ai.SquadTown.Target(world, me.Squad.Ai) is { IsNone: false } target ? target : me.Town;
+            if (me.Weighs(BitAquireFoodAtHomebase))
+                look.Food = StorePickOf(me.Id, owner.FoodPick(world, slot, cold, me.At, me.Town, foodTown));
 
-        if (me.Weighs(BitLootFoodAndStuff)) look.Loot = StorePickOf(me.Id, owner.LootPick(world, cold, me.At, foodTown));
+            if (me.Weighs(BitLootFoodAndStuff))
+                look.Loot = StorePickOf(me.Id, owner.LootPick(world, cold, me.At, foodTown));
+        }
 
         bool stash = !me.Town.IsNone && me.Weighs(BitPutLootInStorage)
             && MayRegister(me, me.ReadOnly && owner.StashRegistered(world, me.Squad, me.Town), ref look);
@@ -578,17 +596,16 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     void FindWatches(in Looker me, ref TownLook look)
     {
         var (world, slot) = (me.World, me.Slot);
-        bool mine = !me.Town.IsNone && owner.MyTown(world, me.Squad, me.Town);
-        bool confiscates = mine && me.Weighs(BitLootStolenGoods)
+        bool confiscates = me.Weighs(BitLootStolenGoods) && !me.Town.IsNone && owner.MyTown(world, me.Squad, me.Town)
             && MayRegister(me, me.ReadOnly && TownDutySystem.SiteRegistered(world, me.Town), ref look);
-        if (confiscates && owner.Contraband(world, me.Town) is ({ } cage, var prisoner))
+        if (confiscates && owner.Contraband(world, me.Town, me.Cold, me.ReadOnly) is ({ } cage, var prisoner))
             look.Prisoner = new WatchPick(me.Id, prisoner, cage.Position, cage.Id, null);
 
         bool shoos = me.Weighs(BitShooStrangers | BitShooStrangersPrivate);
         var stranger = shoos ? owner.Stranger(world, slot, me.Squad) : CharacterId.None;
         if (!stranger.IsNone) look.Stranger = new WatchPick(me.Id, stranger, world.Characters.Next[stranger.Slot].Position, null, null);
 
-        if (me.Weighs(BitRunAroundTown) && owner.RansackTarget(world, me.Squad, slot) is var (key, raid, door))
+        if (me.Weighs(BitRunAroundTown) && owner.RansackTarget(world, me.Squad, slot, me.ReadOnly) is var (key, raid, door))
             look.Raid = new WatchPick(me.Id, CharacterId.None, raid, key, door);
     }
 
@@ -597,6 +614,12 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     /// </summary>
     void Keep(int slot, in TownLook look)
     {
+        if (look.Empty)
+        {
+            Forget(slot);
+            return;
+        }
+
         MarkLooked(slot);
         Set(_intruders, slot, look.Intruder);
         Set(_guests, slot, look.Guest);
@@ -646,33 +669,17 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     /// </summary>
     void PruneAll(CharacterTable table)
     {
-        Prune(table, _intruders, p => p.Id);
-        Prune(table, _guests, p => p.Id);
-        Prune(table, _corpses, p => p.Id);
-        Prune(table, _disposals, p => p.Id);
-        Prune(table, _loads, p => p.Id);
-        Prune(table, _food, p => p.Id);
-        Prune(table, _loot, p => p.Id);
-        Prune(table, _stash, p => p.Id);
-        Prune(table, _prisoners, p => p.Id);
-        Prune(table, _strangers, p => p.Id);
-        Prune(table, _raids, p => p.Id);
-    }
-
-    /// <summary>
-    /// Drops the picks in <paramref name="picks"/> whose looker no longer stands in their slot.
-    /// </summary>
-    static void Prune<T>(CharacterTable table, SortedDictionary<int, T> picks, Func<T, CharacterId> looker)
-    {
-        if (picks.Count == 0) return;
-
-        List<int>? stale = null;
-        foreach (var (slot, pick) in picks)
-        {
-            if (!table.TryResolveNext(looker(pick), out int at) || at != slot) (stale ??= []).Add(slot);
-        }
-
-        if (stale is not null) foreach (int slot in stale) picks.Remove(slot);
+        GoalPicks.Prune(table, _intruders, static p => p.Id);
+        GoalPicks.Prune(table, _guests, static p => p.Id);
+        GoalPicks.Prune(table, _corpses, static p => p.Id);
+        GoalPicks.Prune(table, _disposals, static p => p.Id);
+        GoalPicks.Prune(table, _loads, static p => p.Id);
+        GoalPicks.Prune(table, _food, static p => p.Id);
+        GoalPicks.Prune(table, _loot, static p => p.Id);
+        GoalPicks.Prune(table, _stash, static p => p.Id);
+        GoalPicks.Prune(table, _prisoners, static p => p.Id);
+        GoalPicks.Prune(table, _strangers, static p => p.Id);
+        GoalPicks.Prune(table, _raids, static p => p.Id);
     }
 
     /// <summary>
@@ -843,7 +850,7 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
     /// a lift goal has 112, so only a mod's package comes to this.
     /// </summary>
     internal static bool NowhereToTake(World world, int slot) =>
-        world.SystemOf<Crime.ArrestSystem>() is not { Settings.LiftFix: false }
+        world.SystemOf<Crime.ArrestSystem>() is not { LiftFix: false }
         && !AiSystem.WeighsGoal(world, slot, TaskType.FindCageAndPutIn) && !TakesAnyBodyOn(world, slot);
 
     /// <summary>
@@ -1380,9 +1387,10 @@ internal sealed class TownGoals(TownDutySystem owner) : IRoundLook<TownGoals.Tow
             if (ask.Target is not { Kind: PlanTarget.Found, Character: { } prisoner }) return null;
 
             var table = world.Characters;
+            var guard = table.Cold(ask.Slot);
             var held = table.IsAlive(prisoner) ? table.Cold(prisoner.Slot) : null;
             var cage = held?.InWhat is { } id ? world.Fixtures.Find(id) : null;
-            bool stolen = held is { Inventory: { } inv } && goals.Owner.CarriesStolen(inv, held.Faction);
+            bool stolen = guard is not null && held is { Inventory: not null } && goals.Owner.CanConfiscate(world, guard, held);
             return state switch
             {
                 StateType.IsAtLocation => cage is not null && world.Fixtures.AtCage(cage, table.Previous[ask.Slot].Position, false, world.Walkability),

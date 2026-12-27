@@ -111,7 +111,7 @@ internal static class WarSave
         Dictionary<CampaignInstance, int> leaders, Dictionary<CampaignInstance, double> legacyCarry)
     {
         var data = population.Data;
-        bool kept = population.Settings.KeepCampaignClocks;
+        bool kept = population.KeepCampaignClocks;
         for (int i = 0, n = war.Ints.GetValueOrDefault("num actives"); i < n; i++)
         {
             string id = war.Strings.GetValueOrDefault($"dat c{i}", "");
@@ -130,7 +130,7 @@ internal static class WarSave
                 Reached = war.Bools.GetValueOrDefault($"rd c{i}"),
                 Trig = war.Bools.GetValueOrDefault($"trig c{i}"),
                 PhaseStart = Clock(war, PhaseStartKey + i, kept) ?? now,
-                Required = (int)(c.NumForces * population.Settings.RaidSizeMult),
+                Required = c.ForceThreshold(population.Settings.RaidSizeMult),
                 FightStart = Clock(war, FightStartKey + i, kept) ?? -1,
                 ArrivedAt = Clock(war, ArrivedKey + i, kept) ?? -1,
                 AnnouncedAt = Clock(war, AnnouncedKey + i, kept) ?? -1,
@@ -199,7 +199,7 @@ internal static class WarSave
             p.Campaign = inst;
             inst.Platoons.Add(p.Id);
             inst.Men += population.LivingOf(world, p);
-            double? carry = Clock(war, CarryPlatoonKey + i, population.Settings.KeepCampaignClocks);
+            double? carry = Clock(war, CarryPlatoonKey + i, population.KeepCampaignClocks);
             if (carry is null && legacyCarry.TryGetValue(inst, out double legacy)) carry = legacy;
             if (carry is { } stamp) inst.CarryStarts[p.Id] = stamp;
         }

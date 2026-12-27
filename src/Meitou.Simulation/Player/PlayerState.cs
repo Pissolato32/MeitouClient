@@ -98,6 +98,15 @@ public sealed class PlayerState
     }
 
     /// <summary>
+    /// The faction's <see cref="PlayerFaction.FactionTag"/>.
+    /// </summary>
+    public string? FactionTag
+    {
+        get => Seat.Faction.FactionTag;
+        set => Seat.Faction.FactionTag = value;
+    }
+
+    /// <summary>
     /// The faction's <see cref="PlayerFaction.FactionColour"/>.
     /// </summary>
     public string? FactionColour
@@ -376,6 +385,15 @@ public sealed class PlayerState
     {
         get => Seat.HighlightReach;
         set => Seat.HighlightReach = value;
+    }
+
+    /// <summary>
+    /// The seat's <see cref="PlayerSeat.VoiceMuted"/>.
+    /// </summary>
+    public bool VoiceMuted
+    {
+        get => Seat.VoiceMuted;
+        set => Seat.VoiceMuted = value;
     }
 
     /// <summary>

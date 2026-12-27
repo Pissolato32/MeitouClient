@@ -35,6 +35,12 @@ public sealed unsafe class VulkanDisplay : IDisposable
     /// The window; null when headless.
     /// </summary>
     public IWindow? Window { get; }
+
+    /// <summary>
+    /// The window's behaviour on macOS, the same as the Metal path's; null elsewhere and when headless.
+    /// </summary>
+    internal IMacWindow? MacWindow { get; }
+
     /// <summary>
     /// The 1-based monitor requested for this display's full-screen window; null selects the primary monitor.
     /// </summary>
@@ -99,21 +105,24 @@ public sealed unsafe class VulkanDisplay : IDisposable
         };
 
         // Both vendors' frame generation are made ready where they can be, whatever the setting says now, so that it is followed without a
-        // restart (ApplyFrameGeneration). DLSS's goes through Streamline (Windows, a window): its feature is loaded with DLSS, and unloaded until
+        // restart (ApplyDisplayMode). DLSS's goes through Streamline (Windows, a window): its feature is loaded with DLSS, and unloaded until
         // asked for. FSR 3's needs AMD's library and queues of its own, after Streamline's (a compute family's where the graphics family lacks
-        // them); its swapchain is made when asked for. Not with HDR output, which keeps the plain swapchain.
-        bool ready = options is not null && !hdr;
+        // them); its swapchain is made when asked for.
+        bool ready = options is not null;
         string? layerWhy = OperatingSystem.IsMacOS() ? "the FFX library is not available for Metal" : null;
         _layerLoads = ready && layerWhy is null && FfxSwapchain.LibraryLoads(out _, out layerWhy);
         _layerWhy = layerWhy;
         (Ngx, Streamline) = LoadDlss(dlss, dlss && ready && OperatingSystem.IsWindows(), deviceOptions);
         _layerFirstQueue = deviceOptions.ExtraGraphicsQueues;
-        if (_layerLoads)
+        if (_layerLoads || ready && OperatingSystem.IsWindows() && FfxApi.Fsr4FrameGenerationLibraryThere)
         {
             deviceOptions.ExtraGraphicsQueues += FfxSwapchain.WantedExtraQueues;
             deviceOptions.ExtraComputeQueues += FfxSwapchain.WantedExtraQueues;
         }
-        if (options is not null) Window = OpenWindow(options.Value, deviceOptions, hdr);
+        if (options is not null) Window = OpenWindow(options.Value, deviceOptions);
+#if MEITOU_METAL
+        if (Window is not null && OperatingSystem.IsMacOS()) MacWindow = new Mac.MacWindow(Window);
+#endif
         Device = VulkanDevice.Create(deviceOptions);
         ReportDevice();
 
@@ -121,7 +130,7 @@ public sealed unsafe class VulkanDisplay : IDisposable
         if (options is not null)
         {
             _presenter = CreatePresenter(vsync, hdr);
-            ApplyFrameGeneration(hdr ? FrameGenerationMethod.Off : frameGeneration);
+            ApplyDisplayMode(frameGeneration, hdr);
         }
     }
 
@@ -150,29 +159,32 @@ public sealed unsafe class VulkanDisplay : IDisposable
     readonly int _layerFirstQueue;
 
     /// <summary>
-    /// Sets the window's swapchain up for <paramref name="method"/>'s frame generation, between two frames (also the first): AMD's layer made
-    /// or destroyed, DLSS's feature loaded or unloaded, and the swapchain dropped for the next frame to make it anew through the right one
-    /// (<see cref="VulkanPresenter.DropSwapchain"/>). Nothing when it is set up so already. False when the method cannot be had here (logged):
-    /// the plain swapchain is in use then.
+    /// Sets the window's swapchain up for <paramref name="method"/>'s frame generation, keeping the current HDR output setting.
     /// </summary>
-    public bool ApplyFrameGeneration(FrameGenerationMethod method)
+    public bool ApplyFrameGeneration(FrameGenerationMethod method) => ApplyDisplayMode(method, WantHdr);
+
+    /// <summary>
+    /// Sets the window's swapchain up for <paramref name="method"/>'s frame generation and <paramref name="hdr"/> output, between two frames (also
+    /// the first): AMD's layer made or destroyed, DLSS's feature loaded or unloaded, HDR toggled, and the swapchain dropped for the next frame to make
+    /// it anew with the right format and provider (<see cref="VulkanPresenter.DropSwapchain"/>). Nothing when it is set up so already. False when the
+    /// method cannot be had here (logged): the plain swapchain is in use then.
+    /// </summary>
+    internal bool ApplyDisplayMode(FrameGenerationMethod method, bool hdr)
     {
         if (_presenter is null) return method == FrameGenerationMethod.Off;
 
-        bool wantLayer = method == FrameGenerationMethod.Fsr, wantDlss = method == FrameGenerationMethod.Dlss;
+        bool wantMl = method == FrameGenerationMethod.Fsr4;
+        bool wantLayer = method == FrameGenerationMethod.Fsr || wantMl, wantDlss = method == FrameGenerationMethod.Dlss;
         var sl = Streamline is { FrameGenerationSupported: true } ? Streamline : null;
         bool hasLayer = _presenter.FrameGeneration is not null, hasDlss = sl is { FrameGenerationOn: true };
-        if (wantLayer != hasLayer || (sl is not null && wantDlss != hasDlss))
+        bool layerChanges = wantLayer != hasLayer || (hasLayer && _presenter.FrameGeneration!.MachineLearning != wantMl);
+        bool hdrChanges = _presenter.WantHdr != hdr;
+        if (hdrChanges || layerChanges || (sl is not null && wantDlss != hasDlss))
         {
             _presenter.DropSwapchain();
+            _presenter.SetWantHdr(hdr);
             sl?.SetFrameGenerationLoaded(wantDlss);
-            if (wantLayer)
-            {
-                string? why = _layerWhy;
-                var layer = _layerLoads ? FfxSwapchain.TryCreate(Device, _layerFirstQueue, out why) : null;
-                if (layer is null) Console.WriteLine($"frame generation  FSR 3 unavailable: {why}");
-                else _presenter.FrameGeneration = layer;
-            }
+            if (wantLayer) _presenter.FrameGeneration = CreateFrameGenerationLayer(wantMl);
         }
 
         if (wantDlss && sl is null)
@@ -180,12 +192,35 @@ public sealed unsafe class VulkanDisplay : IDisposable
             Console.WriteLine("frame generation  DLSS unavailable: "
                 + (OperatingSystem.IsWindows() ? "see the frame generation and upscaler lines above" : "it needs Streamline, which is Windows only"));
         }
+
         return method switch
         {
-            FrameGenerationMethod.Fsr => _presenter.FrameGeneration is not null,
+            FrameGenerationMethod.Fsr or FrameGenerationMethod.Fsr4 => _presenter.FrameGeneration is not null,
             FrameGenerationMethod.Dlss => sl is { FrameGenerationOn: true },
             _ => true,
         };
+    }
+
+    /// <summary>
+    /// Selects the ML layer where available and falls back to the SDK 1.1.4 layer otherwise.
+    /// </summary>
+    FfxSwapchain? CreateFrameGenerationLayer(bool ml)
+    {
+        string? why = _layerWhy;
+        if (ml)
+        {
+            if (Upscalers.FrameGeneration.TryLoadMl(Device, out _, out _, out why)
+                && FfxSwapchain.TryCreate(Device, _layerFirstQueue, true, out why) is { } mlLayer)
+                return mlLayer;
+
+            Console.WriteLine($"frame generation  FSR 4 unavailable, trying FSR 3: {why}");
+        }
+
+        why = _layerWhy;
+        var layer = _layerLoads ? FfxSwapchain.TryCreate(Device, _layerFirstQueue, out why) : null;
+        if (layer is null) Console.WriteLine($"frame generation  FSR 3 unavailable: {why}");
+
+        return layer;
     }
 
     /// <summary>
@@ -221,10 +256,10 @@ public sealed unsafe class VulkanDisplay : IDisposable
     /// <summary>
     /// The window (shown, with its icon), its Vulkan surface's instance extensions and surface factory added to <paramref name="deviceOptions"/>.
     /// </summary>
-    IWindow OpenWindow(WindowOptions options, VulkanDeviceOptions deviceOptions, bool hdr)
+    IWindow OpenWindow(WindowOptions options, VulkanDeviceOptions deviceOptions)
     {
         VulkanDevice.RequireMacLoader();
-        GlfwStartup.KeepWorkingDirectory();
+        GlfwStartup.Prepare();
         var window = Silk.NET.Windowing.Window.Create(options with { API = GraphicsAPI.DefaultVulkan, VSync = false });
         WaylandDesktop.Initialize(window);
         if (window.Native?.Wayland is null) SetWindowIcon(window);
@@ -233,9 +268,8 @@ public sealed unsafe class VulkanDisplay : IDisposable
         var extensions = new string[count];
         for (int i = 0; i < count; i++) extensions[i] = SilkMarshal.PtrToString((nint)names[i])!;
 
-        // Only then do the drivers list HDR colour spaces; a request stays a request where the loader has no such extension (no window on such a
-        // system offers HDR).
-        string[] hdrExtensions = hdr && HasInstanceExtension("VK_EXT_swapchain_colorspace") ? ["VK_EXT_swapchain_colorspace"] : [];
+        // Always enable VK_EXT_swapchain_colorspace where offered so HDR output can be toggled at run time without restarting.
+        string[] hdrExtensions = HasInstanceExtension("VK_EXT_swapchain_colorspace") ? ["VK_EXT_swapchain_colorspace"] : [];
         deviceOptions.InstanceExtensions = [.. extensions, .. hdrExtensions, .. deviceOptions.InstanceExtensions ?? []];
         deviceOptions.CreateSurface = instance => surface.Create<AllocationCallbacks>(instance.ToHandle(), null).ToSurface();
 
@@ -248,7 +282,7 @@ public sealed unsafe class VulkanDisplay : IDisposable
 
     /// <summary>
     /// Every Vulkan device with its kind and why one was skipped, why the GPU asked for is not in use, and a warning when the device in use is a
-    /// software renderer (docs/renderer-native.md "Which GPU"), in log.txt.
+    /// software renderer (docs/renderer-native.md "Which GPU"), and the memory a small integrated GPU shares with the system, in log.txt.
     /// </summary>
     void ReportGpus()
     {
@@ -258,6 +292,12 @@ public sealed unsafe class VulkanDisplay : IDisposable
         }
 
         if (Device.GpuProblem is { } problem) Console.WriteLine($"gpu       the GPU asked for is not in use: {problem}");
+        if (Device.Allocator.SharesSystemHeap)
+        {
+            ulong own = Device.LocalMemory().Budget, all = Device.VideoMemory().Budget;
+            Console.WriteLine($"gpu       {own >> 20} MB of video memory of its own: up to {(all - own) >> 20} MB of system memory is used with it");
+        }
+
         if (Device.IsSoftware) Console.WriteLine($"warning   {SoftwareRendererLog}");
         SoftwareRendererNotice.Report(Device);
     }
@@ -328,6 +368,11 @@ public sealed unsafe class VulkanDisplay : IDisposable
             Console.WriteLine($"window icon  {e.Message}");
         }
     }
+
+    /// <summary>
+    /// Whether an HDR10 swapchain is asked for (<see cref="VulkanPresenter.WantHdr"/>).
+    /// </summary>
+    public bool WantHdr => _presenter?.WantHdr ?? false;
 
     /// <summary>
     /// The window shows HDR10: draw with <see cref="Meitou.Game.Rendering.Frame.UiLayer.CompositeHdr"/>. Known after the first
@@ -480,6 +525,13 @@ public sealed unsafe class VulkanDisplay : IDisposable
     /// fallback).
     /// </summary>
     public bool FrameGeneration => _presenter?.FrameGeneration is not null;
+
+    /// <summary>
+    /// The actual method the replacement swapchain was configured for, including fallback.
+    /// </summary>
+    internal FrameGenerationMethod ActiveFrameGeneration => DlssFrameGeneration ? FrameGenerationMethod.Dlss
+        : _presenter?.FrameGeneration is { MachineLearning: true } ? FrameGenerationMethod.Fsr4
+        : FrameGeneration ? FrameGenerationMethod.Fsr : FrameGenerationMethod.Off;
 
     /// <summary>
     /// The frame-interpolation layer itself (null for the plain swapchain); frame generation is configured on top of it.

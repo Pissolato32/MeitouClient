@@ -262,6 +262,9 @@ public sealed class PickUps : ITaskHandler, IOrderOwner
             // Under Learn in place a blueprint, or a bag holding one, stays where it lies (Trading.BlueprintReading).
             if (Trading.BlueprintReading.Pinned(world, item.Item)) continue;
 
+            // War rules keep non-war clans from stealing each other's owned loose items outside the PvP zone.
+            if (item.OwnedBy >= 0 && item.OwnedBy != c.Faction && ClanShield.ShieldsProperty(world, c, item.OwnedBy, next[s].Position)) continue;
+
             // Another faction's item is stolen from its owner (the "Steal" pick-up); what stays on the ground keeps its old mark.
             int before = item.Item.Quantity;
             var mark = item.Item.Mark;
@@ -279,7 +282,12 @@ public sealed class PickUps : ITaskHandler, IOrderOwner
 
                 // Task_Pickup: another faction's item taken inside a building is a Theft.
                 if (item.OwnedBy >= 0 && item.OwnedBy != c.Faction && world.Sight.BuildingOf(s) is { } inside)
-                    world.SystemOf<Crime.CrimeSystem>()?.StolePickUp(world, s, item.OwnedBy, owner, inside);
+                {
+                    // Dropping stolen goods preserves their mark. Only a new theft earns experience.
+                    bool newTheft = mark.Faction != item.OwnedBy;
+                    world.SystemOf<Crime.CrimeSystem>()?.StolePickUp(world, s, item.OwnedBy, owner, inside, newTheft);
+                }
+
                 if (wear) assembly?.RefreshEquipment(c);
                 world.EmitSound(SoundKind.PickedUp, s, next[s].Position);
 

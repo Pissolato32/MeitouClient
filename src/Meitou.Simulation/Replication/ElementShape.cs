@@ -35,6 +35,11 @@ internal abstract class ElementShape
     public abstract bool IdentifiesElements { get; }
 
     /// <summary>
+    /// Machine lists retain the wire bytes of each element for sparse changes.
+    /// </summary>
+    public bool IsMachineList => this is ListShape<Production.MachineSnapshot>;
+
+    /// <summary>
     /// The elements of <paramref name="collection"/> in order (none for null).
     /// </summary>
     public abstract IReadOnlyList<object> Split(object? collection);
@@ -48,6 +53,17 @@ internal abstract class ElementShape
     /// Reads one element.
     /// </summary>
     public abstract object Read(WireReader r);
+
+    /// <summary>
+    /// Reads one element from a reader bounded to its bytes.
+    /// </summary>
+    internal object ReadExact(WireReader r)
+    {
+        var value = Read(r);
+        if (!r.IsAtEnd) throw new WireException("Trailing data after an element.");
+
+        return value;
+    }
 
     /// <summary>
     /// The collection the elements make.
@@ -228,6 +244,20 @@ internal abstract class ElementShape
         /// <inheritdoc/>
         public override void WriteWhole(WireWriter w, object collection, WireWriter scratch)
         {
+            if (collection is Dictionary<TKey, TValue> dict)
+            {
+                w.WriteVarUInt((ulong)dict.Count + 1);
+                foreach (var pair in dict)
+                {
+                    scratch.Reset();
+                    _key.Write(scratch, pair.Key);
+                    _value.Write(scratch, pair.Value);
+                    EndElement(w, scratch);
+                }
+
+                return;
+            }
+
             if (collection is not IEnumerable<KeyValuePair<TKey, TValue>> pairs || !pairs.TryGetNonEnumeratedCount(out int count))
             {
                 WriteSplit(w, collection, scratch);

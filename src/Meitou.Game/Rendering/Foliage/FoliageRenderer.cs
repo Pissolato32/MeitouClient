@@ -98,6 +98,11 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     readonly ReflectedProgram _depthMesh, _prepassMesh, _prepassSolidMesh, _grassProgram, _grassMotionProgram;
 
     /// <summary>
+    /// Specialized CPU grass colour programs cached by <see cref="LightingMode"/> (<see cref="LeanLighting.Mode"/>).
+    /// </summary>
+    readonly Dictionary<LightingMode, ReflectedProgram> _grassColourPrograms = [];
+
+    /// <summary>
     /// The meshes' colour programs. Solid: without the discards (EarlyDepth). With the texture feedback writes (only with
     /// <see cref="_feedback"/>): drawn only by the view that samples the feedback (<see cref="FeedbackView"/>); a fragment program that stores to
     /// a buffer is tested for depth after it ran unless it forces the early tests, which the one with the discards cannot, so every other view
@@ -431,14 +436,14 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     /// </summary>
     public bool GpuCull { get; set; } = true;
     /// <summary>
-    /// How long a plant takes to fade in once its zone is laid out and its mesh is in, in seconds (0: at once; the offscreen pictures). Engine
-    /// choice, as the objects' (docs/render-foliage.md "Fade in").
+    /// How long a plant takes to fade in once its zone is laid out and its mesh and textures are in, in seconds (0: at once; the offscreen pictures).
+    /// Engine choice, as the objects' (docs/render-foliage.md "Fade in").
     /// </summary>
     public float AppearFade;
 
     /// <summary>
-    /// Counts the groups first laid out and the meshes come in: the traced scene gathers its foliage again when it changes, so a new plant's
-    /// shadow comes with it.
+    /// Counts the groups first laid out and the meshes come in with their textures: the traced scene gathers its foliage again when it changes, so a
+    /// new plant's shadow comes with it.
     /// </summary>
     internal int AppearGeneration { get; private set; }
 
@@ -522,7 +527,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     /// <summary>
     /// Streaming diagnostics (the fly benchmark), ground distances from the eye, infinity when none: the nearest zone within the
     /// <see cref="NearReach"/> not laid out whole yet, the nearest within the <see cref="FarReach"/> not laid out at all, and the nearest zone with a
-    /// group in range whose mesh is not resident (since the last <see cref="Update"/>).
+    /// group in range whose mesh or textures are not in (since the last <see cref="Update"/>).
     /// </summary>
     public float NearestIncompleteZone { get; private set; } = float.PositiveInfinity;
     /// <summary>
@@ -530,7 +535,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     /// </summary>
     public float NearestUnlaidZone { get; private set; } = float.PositiveInfinity;
     /// <summary>
-    /// See <see cref="NearestIncompleteZone"/>: the nearest zone with a group in range whose mesh is not resident.
+    /// See <see cref="NearestIncompleteZone"/>: the nearest zone with a group in range whose mesh or textures are not in.
     /// </summary>
     public float NearestMissingMesh { get; private set; } = float.PositiveInfinity;
     /// <summary>
@@ -872,8 +877,9 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
         _updates++;
         var watch = Stopwatch.StartNew();
 
-        // Uploads get 2 ms a frame (texture decodes are never waited for) except while settling for a screenshot.
-        double budget = settling ? 1e9 : Covered ? CoveredBudgetMs : 2.0;
+        // Live frames cap total FoliageRenderer.Update work (uploads, grass completions, trim, impostors) so p99 stays <= 2.0 ms.
+        bool live = !settling && !Covered;
+        double budget = settling ? 1e9 : Covered ? CoveredBudgetMs : LiveUpdateBudgetMs;
         int layouts = Covered ? Math.Max(_workers, 4 * BackgroundWork.Threads) : _workers;
 
         // Two tiers (docs/render-foliage.md): within the near reach (the MEDIUM layers and the grass) a zone is laid out whole; beyond it, out
@@ -884,7 +890,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
         float nearReach = NearReach, farReach = FarReach, wholeReach = WholeReach;
         FollowTerrain();
         FlushGrassSlotMoves();
-        AcceptLayouts();
+        AcceptLayouts(settling || Covered);
         if (OnlyLoadedZones) _loadedZones.Refresh(eye, settling ? [] : Kept, settling ? null : Ahead);
         else _loadedZones.Reset();   // the range switch turned back off later starts from the camera, not from where it was left
         DropFarZones(eye, settling, nearReach, farReach);
@@ -902,15 +908,16 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
         StartLayouts(layouts, eye);
         NearestMissingMesh = float.PositiveInfinity;
 
-        UpdateGrassPages(eye, settling, keptPoints);
-        PumpMeshes();
+        UpdateGrassPages(eye, settling, keptPoints, watch, live);
+        PumpMeshes(watch, live);
         PumpLods();
         Prune();
-        TrimResident(eye, force: settling);
-        _textures.Pump(wait: settling, max: settling ? 64 : Covered ? 8 : 1);
-        RunUploadSteps(watch, budget);
+        if (!live || watch.Elapsed.TotalMilliseconds < 0.50) TrimResident(eye, force: settling);
+        if (!live || watch.Elapsed.TotalMilliseconds < 0.90) _textures.Pump(wait: settling, max: settling ? 64 : Covered ? 8 : 1);
+        RunUploadSteps(watch, budget, live);
+        NoteDrawable();
         FlushMessages();
-        UpdateImpostors(eye, settling);
+        if (!live || watch.Elapsed.TotalMilliseconds < 0.95) UpdateImpostors(eye, settling);
         PollTimers(wait: false);
         if (!settling && watch.Elapsed.TotalMilliseconds > 8)
             SpikeLog.Note("slow foliage update", ms: watch.Elapsed.TotalMilliseconds);
@@ -918,14 +925,57 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     }
 
     /// <summary>
+    /// The meshes that came in with all their textures since the last update, and those whose textures went, into
+    /// <see cref="FoliageMeshAsset.Drawable"/>: without its textures a plant would be a white card, uncut (docs/render-foliage.md "Fade in").
+    /// </summary>
+    void NoteDrawable()
+    {
+        foreach (var a in _assetsByMesh.Values)
+        {
+            bool drawable = a.Resident && a.TexturesSettled;
+            if (drawable == a.Drawable) continue;
+
+            a.Drawable = drawable;
+            if (!drawable) continue;
+
+            a.DrawableAt = Environment.TickCount64;
+            AppearGeneration++;
+        }
+    }
+
+    /// <summary>
+    /// Maximum total <see cref="Update(Vector3, bool)"/> duration (ms) during live gameplay before upload/impostor steps defer to the next frame.
+    /// </summary>
+    const double LiveUpdateBudgetMs = 1.35;
+
+    /// <summary>
+    /// Elapsed budget (ms) and completion cap for queueing finished grass pages during live gameplay.
+    /// </summary>
+    const double LiveGrassPageBudgetMs = 0.70;
+
+    /// <summary>
+    /// See <see cref="LiveGrassPageBudgetMs"/>.
+    /// </summary>
+    const int MaxGrassCompletionsPerFrame = 2;
+
+    /// <summary>
+    /// Maximum finished foliage zone layouts accepted per frame during live gameplay (<see cref="AcceptLayouts"/>).
+    /// </summary>
+    const int AcceptLayoutBudget = 1;
+
+    /// <summary>
     /// The finished layout jobs into their zones.
     /// </summary>
-    void AcceptLayouts()
+    void AcceptLayouts(bool unlimited)
     {
         _dropping.Clear();
+        int accepted = 0;
         foreach (var state in _zones.Values)
         {
             if (state.Job is not { IsCompleted: true } job) continue;
+            if (!unlimited && accepted >= AcceptLayoutBudget) break;
+
+            accepted++;
 
             if (state.JobTier != FoliageZoneTier.Far) _runningWhole--;
             else
@@ -1180,6 +1230,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
             foreach (int key in stalePages)
             {
                 _grass.FreePage(state.Pages[key]);
+                state.GrassVersion++;
                 state.Pages.Remove(key);
             }
         }
@@ -1402,35 +1453,37 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     /// <see cref="UpdateGrass"/> with its pages' writes in one command buffer (<see cref="IGpuUploads.Scope"/>): a batch each for the pages
     /// freed and written on a zone change used up Metal's 64 and held the render thread for 16 to 41 ms.
     /// </summary>
-    void UpdateGrassPages(Vector3 eye, bool settling, IReadOnlyList<Vector3> keptPoints)
+    void UpdateGrassPages(Vector3 eye, bool settling, IReadOnlyList<Vector3> keptPoints, Stopwatch watch, bool live)
     {
         using var scope = Gpu.Uploads.Scope();
-        UpdateGrass(eye, _guard?.Pressure == true ? [] : keptPoints, settling);
+        UpdateGrass(eye, _guard?.Pressure == true ? [] : keptPoints, settling, watch, live);
     }
 
     /// <summary>
     /// <see cref="RunUploads"/> with the steps' writes in one command buffer, as <see cref="UpdateGrassPages"/>.
     /// </summary>
-    void RunUploadSteps(Stopwatch watch, double budget)
+    void RunUploadSteps(Stopwatch watch, double budget, bool live)
     {
         using var scope = Gpu.Uploads.Scope();
-        RunUploads(watch, budget);
+        RunUploads(watch, budget, live);
     }
 
     /// <summary>
-    /// The queued upload steps within the frame's budget. The budget counts from here: the work before can take it all on a slower machine, and the
-    /// uploads would then never run.
+    /// The queued upload steps within the frame's budget. During live gameplay the budget counts from the start of <see cref="Update(Vector3, bool)"/>
+    /// so uploads never stack on top of grass-page queueing, trim, or impostor work.
     /// </summary>
-    void RunUploads(Stopwatch watch, double budget)
+    void RunUploads(Stopwatch watch, double budget, bool live)
     {
         int ranSteps = 0;
         double uploadStart = watch.Elapsed.TotalMilliseconds;
-        while (_uploads.Count > 0 && (ranSteps == 0 || watch.Elapsed.TotalMilliseconds - uploadStart < budget))
+        bool hasImpostorWork = ImpostorPending > 0 || _impostorRefining.Count > 0;
+        double uploadBudget = live && hasImpostorWork ? Math.Min(budget, 0.90) : budget;
+        while (_uploads.Count > 0)
         {
-            // The first step always runs; a later one waits for the next frame when steps of its kind have cost more than what is left plus
-            // StepCosts.Slack.
-            if (ranSteps > 0 && !_stepCosts.Fits(_uploads.Peek().Method, watch.Elapsed.TotalMilliseconds - uploadStart, budget))
-                break;
+            double elapsed = live ? watch.Elapsed.TotalMilliseconds : watch.Elapsed.TotalMilliseconds - uploadStart;
+            bool allowFirst = ranSteps == 0 && (!live || elapsed < 0.90);
+            if (!allowFirst && elapsed >= uploadBudget) break;
+            if (ranSteps > 0 && !_stepCosts.Fits(_uploads.Peek().Method, elapsed, uploadBudget)) break;
 
             var step = _uploads.Dequeue();
             var one = Stopwatch.StartNew();
@@ -1652,9 +1705,9 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     }
 
     /// <summary>
-    /// When a group's plants became drawable: laid out and their mesh in, the later.
+    /// When a group's plants became drawable: laid out, and their mesh and its textures in, the later.
     /// </summary>
-    internal static long AppearedAt(FoliageGroup g) => Math.Max(g.LaidOut, g.Asset.ResidentAt);
+    internal static long AppearedAt(FoliageGroup g) => Math.Max(g.LaidOut, g.Asset.DrawableAt);
 
     /// <summary>
     /// How much of a plant that became drawable at <paramref name="appeared"/> shows <paramref name="now"/>: 0 then, 1 from
@@ -1709,6 +1762,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     {
         FreeArena(state.Groups);
         foreach (var page in state.Pages.Values) _grass.FreePage(page);
+        state.GrassVersion++;
         state.Pages.Clear();
         _grass.ReleaseZone(state);
         _zones.Remove(state.Zone);
@@ -1772,6 +1826,17 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     /// The kept points of the last page walk.
     /// </summary>
     Vector3[] _grassWalkKept = [];
+    /// <summary>
+    /// How far from the eye the store can hold grass, as the last walk that found it full and unable to grow saw it: a page nearer than the farthest
+    /// held one gets its place (<see cref="MakeRoomForNearest"/>), one past this has none until the eye moves. Infinite until then (<see
+    /// cref="_grassReachFrom"/>). A loading screen waits for no page past it (<see cref="LoadingPending"/>). It is kept through the frames in which
+    /// the exchange has just made some room: counting the pages past it again then held the screen up for minutes.
+    /// </summary>
+    float _grassReach = float.PositiveInfinity;
+    /// <summary>
+    /// What <see cref="_grassReach"/> was found from: the eye, the grass range, and the store.
+    /// </summary>
+    (Vector3 Eye, float Range, int Store) _grassReachFrom;
     /// <summary>
     /// How far the eye or a kept point may move before the page walk runs again: a quarter page, well inside the half page by which a page is wanted
     /// before its grass range and the two by which it is freed after.
@@ -1857,6 +1922,11 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
         public bool Completed;
 
         /// <summary>
+        /// Completed page jobs queued into the store during this walk.
+        /// </summary>
+        public int CompletedQueued;
+
+        /// <summary>
         /// The kept page to free for a waiting eye page, its zone and key.
         /// </summary>
         public FoliageGrassPage? Victim;
@@ -1875,6 +1945,10 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
         /// The distance of <see cref="Victim"/> from its kept point.
         /// </summary>
         public float VictimDistance;
+        /// <summary>
+        /// Distance from the eye of the farthest page that holds blades.
+        /// </summary>
+        public float FarthestHeld;
     }
 
     /// <summary>
@@ -1882,13 +1956,23 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     /// and they give way to the eye's: while an eye page waits for room in the full store, the kept page farthest from its point is freed (one a
     /// frame). A full store holds the pages nearest the eye (<see cref="MakeRoomForNearest"/>).
     /// </summary>
-    void UpdateGrass(Vector3 eye, IReadOnlyList<Vector3> kept, bool settling)
+    void UpdateGrass(Vector3 eye, IReadOnlyList<Vector3> kept, bool settling, Stopwatch watch, bool live)
     {
         _grass.Grow(GrassRangeSetting, _areas, _guard, _zones);
 
         // Nothing moving and nothing in progress since the last walk, or a stalled one: it would decide the same (its results,
         // NearestMissingGrass and the counts, stand).
         if (!settling && (_grassSettled || _grassStalled) && GrassWalkCurrent(eye, kept)) return;
+
+        // The reach holds from where it was found, for the range and the store it was found with.
+        var from = (Eye: eye, Range: GrassRangeSetting * Scale, Store: _grass.StoreVersion);
+        if (from.Range != _grassReachFrom.Range || from.Store != _grassReachFrom.Store
+            || Vector3.DistanceSquared(eye, _grassReachFrom.Eye) > GrassWalkSlack * GrassWalkSlack)
+        {
+            // After a jump out of the whole range the held pages go: whether the store is full there is for the next page tried to say.
+            if (Vector3.DistanceSquared(eye, _grassReachFrom.Eye) > from.Range * from.Range) _grass.Full = false;
+            (_grassReach, _grassReachFrom) = (float.PositiveInfinity, from);
+        }
 
         int versionBefore = _grass.Version;
         _grassWanted.Clear();
@@ -1898,9 +1982,12 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
         _grassNearestWaiting.Clear();
         _grassFarthestHeld.Clear();
 
-        var walk = new GrassWalkTally { VictimDistance = float.NegativeInfinity };
+        var walk = new GrassWalkTally { VictimDistance = float.NegativeInfinity, FarthestHeld = float.NegativeInfinity };
         foreach (var state in _zones.Values) walk.InFlight += state.GrassRunning;
-        foreach (var state in _zones.Values) WalkZonePages(state, eye, kept, ref walk);
+        foreach (var state in _zones.Values) WalkZonePages(state, eye, kept, ref walk, watch, live);
+
+        float reachBefore = _grassReach;
+        if (_grass.Full && !_grass.CanGrow && walk.EyeWaiting && walk.FarthestHeld >= 0) _grassReach = walk.FarthestHeld - PageSize;
 
         _grassEyeWaited = walk.EyeWaiting;
         _grassSettled = !walk.Unsettled && !walk.EyeWaiting && _grassWanted.Count == 0 && walk.InFlight == 0;
@@ -1909,6 +1996,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
         if (walk.EyeWaiting && _grass.Full && walk.Victim is not null)
         {
             _grass.FreePage(walk.Victim);
+            walk.VictimState!.GrassVersion++;
             walk.VictimState!.Pages.Remove(walk.VictimKey);
             _grass.Full = false;   // the waiting page tries the room next frame
         }
@@ -1916,15 +2004,17 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
         MakeRoomForNearest();
         int picked = StartGrassPages(walk.InFlight, walk.WaitingPages);
 
-        // Nothing made, freed, queued or finished, and nothing in flight: the next walk would be this one again.
-        _grassStalled = !_grassSettled && !settling && !walk.Completed && picked == 0 && walk.InFlight == 0 && _grass.Version == versionBefore;
+        // Nothing made, freed, queued or finished, and nothing in flight: the next walk would be this one again (its count of the near pages used
+        // the reach before it).
+        _grassStalled = !_grassSettled && !settling && !walk.Completed && picked == 0 && walk.InFlight == 0 && _grass.Version == versionBefore
+            && _grassReach == reachBefore;
         if (_grassStalled) RememberGrassWalk(eye, kept);
     }
 
     /// <summary>
     /// One zone's pages in the walk: wanted, freed, finished or queued again (a zone without grass, or with no page and none in reach, is skipped).
     /// </summary>
-    void WalkZonePages(FoliageZoneState state, Vector3 eye, IReadOnlyList<Vector3> kept, ref GrassWalkTally walk)
+    void WalkZonePages(FoliageZoneState state, Vector3 eye, IReadOnlyList<Vector3> kept, ref GrassWalkTally walk, Stopwatch watch, bool live)
     {
         if (!state.Ready || state.Ground is null || state.Patches.Count == 0) return;
 
@@ -1936,14 +2026,14 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
 
         for (int pz = 0; pz < PagesPerZone; pz++)
             for (int px = 0; px < PagesPerZone; px++)
-                WalkPage(state, pz * PagesPerZone + px, (range, near, keptZone), eye, kept, ref walk);
+                WalkPage(state, pz * PagesPerZone + px, (range, near, keptZone), eye, kept, ref walk, watch, live);
     }
 
     /// <summary>
     /// One page of the walk at <paramref name="key"/> (<paramref name="zone"/>: the zone's grass range, its near part and the nearest kept point).
     /// </summary>
     void WalkPage(FoliageZoneState state, int key, (float Range, float Near, float Kept) zone, Vector3 eye, IReadOnlyList<Vector3> kept,
-        ref GrassWalkTally walk)
+        ref GrassWalkTally walk, Stopwatch watch, bool live)
     {
         var (range, near, keptZone) = zone;
         int px = key % PagesPerZone, pz = key / PagesPerZone;
@@ -1963,7 +2053,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
             if (eyeWants)
             {
                 _grassWanted.Add((d, state, key));
-                if (d < near) _grassNear++;
+                if (d < near && d < _grassReach) _grassNear++;
             }
             else if (dk < range + PageSize * 0.5f) _grassWanted.Add((2 * range + PageSize + dk, state, key));   // after all of the eye's
             return;
@@ -1976,6 +2066,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
             KeepBest(_grassNearestWaiting, new(d, state, key, page), 1);
         }
 
+        if (d > walk.FarthestHeld && HoldsBlades(page)) walk.FarthestHeld = d;
         if (HeldCandidate(page, d)) KeepBest(_grassFarthestHeld, new(d, state, key, page), -1);
         if (page.Job is not null || page.PendingBlades is not null || page.Buffers is null)
             walk.Unsettled = true;
@@ -1984,14 +2075,22 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
         if (page.Job is null && MathF.Min(d, dk) > range + PageSize * 2)
         {
             _grass.FreePage(page);
+            state.GrassVersion++;
             state.Pages.Remove(key);
         }
-        else if (page.Job is { IsCompleted: false } && d < near) _grassNear++;
+        else if (page.Job is { IsCompleted: false } && d < near && d < _grassReach) _grassNear++;
         else if (page.Job is { IsCompleted: true } job)
         {
+            if (live && (walk.CompletedQueued >= MaxGrassCompletionsPerFrame
+                || (walk.CompletedQueued >= 1 && watch.Elapsed.TotalMilliseconds >= LiveGrassPageBudgetMs)))
+            {
+                walk.Unsettled = true;
+                return;
+            }
             state.GrassRunning--;
             walk.InFlight--;   // its slot is free for this frame's picks
             walk.Completed = true;
+            walk.CompletedQueued++;
             page.Job = null;
             var result = job.Result;
 
@@ -2014,7 +2113,18 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     {
         if (!_grass.Full || page.Buffers is null || page.Job is not null) return false;
         if (_grassFarthestHeld.Count >= GrassMovesPerFrame && d <= _grassFarthestHeld[^1].Distance) return false;
-        return page.Buffers.Any(b => b.Count > 0);
+        return HoldsBlades(page);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="page"/> has blades in the store.
+    /// </summary>
+    static bool HoldsBlades(FoliageGrassPage page)
+    {
+        if (page.Buffers is null) return false;
+        foreach (var b in page.Buffers)
+            if (b.Count > 0) return true;
+        return false;
     }
 
     /// <summary>
@@ -2046,6 +2156,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
             {
                 if (held.Distance <= nearest + PageSize) break;
                 _grass.FreePage(held.Page);
+                held.State.GrassVersion++;
                 held.State.Pages.Remove(held.Key);
             }
         }
@@ -2072,14 +2183,13 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
         int free = _guard is { StreamsNear: false } ? 0 : Math.Max(0, (Covered ? CoveredGrassJobs : MaxGrassJobs) - inFlight), picked = 0;
 
         // With a full store and pages of the eye's waiting, only a page nearer than they are is worth making: the others would only hold their
-        // blades in memory. The store then holds what it can: a loading screen does not wait for pages it has no room for.
+        // blades in memory.
         bool noRoom = _grass.Full && waitingPages >= MaxGrassWaiting && _grassNearestWaiting.Count > 0;
         float makeWithin = noRoom ? _grassNearestWaiting[^1].Distance : float.PositiveInfinity;
-        if (noRoom) _grassNear = 0;
 
         foreach (var wanted in _grassWanted)
         {
-            // no room for it: nothing waits for it (Pending and LoadingPending)
+            // no room for it: nothing waits for it (Pending)
             if (wanted.Distance >= makeWithin)
             {
                 _grassWaiting--;
@@ -2220,12 +2330,16 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     /// Takes the finished decodes: sets each mesh's bounds, size class, triangle count and texel scales and queues its upload; a failed one is
     /// marked.
     /// </summary>
-    void PumpMeshes()
+    void PumpMeshes(Stopwatch watch, bool live)
     {
+        int pumped = 0;
         for (int i = 0; i < _decoding.Count; i++)
         {
+            if (live && pumped >= 1 && watch.Elapsed.TotalMilliseconds >= 0.85) break;
+
             var a = _decoding[i];
             if (!a.Job!.IsCompleted) continue;
+            pumped++;
             _decoding.RemoveAt(i--);
             (Model? main, Model? leaves) = (null, null);
             try { (main, leaves) = a.Job.Result; }
@@ -2308,8 +2422,6 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
             a.Bytes = bytesTotal[0];
             a.LastUsed = Environment.TickCount64;
             a.Resident = true;
-            a.ResidentAt = Environment.TickCount64;
-            AppearGeneration++;
             a.Uploading = false;
             _residentStamp++;
             _residentMeshBytes += a.Bytes;
@@ -2438,11 +2550,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
                 bool impostorOnly = Impostors && a.Impostor?.Textures is not null && near > DistanceFor(a) * 1.25f;
                 Offer(a.MainMaterial, impostorOnly || behindCone ? 1e6f : near / (a.MainTexel * scale));
                 Offer(a.LeavesMaterial, impostorOnly || behindCone ? 1e6f : near / (a.LeavesTexel * scale));
-                foreach (var m in (ReadOnlySpan<FoliageMaterial?>)[a.MainMaterial, a.LeavesMaterial])
-                {
-                    // reading a key counts as use (WorldTexture.Key)
-                    if (m is not null) _ = (m.Diffuse?.Key, m.Normal?.Key, m.Diffuse2?.Key, m.Normal2?.Key);
-                }
+                a.UseTextures();
             }
         }
         _textures.CommitNeeds();
@@ -2456,7 +2564,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
             a.Main = a.Leaves = null;
             a.RayMesh = null;
             DropLods(a);
-            a.Resident = false;
+            a.Resident = a.Drawable = false;
             _residentMeshBytes -= a.Bytes;
             a.Bytes = 0;
             _meshUnloads++;
@@ -3062,9 +3170,10 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
                 float range = Math.Min(full, maxRange), band = range < full ? Math.Min(fullBand,
                     range * 0.25f) : fullBand;   // maxRange: the reflection draws a shorter range
                 if (zoneDistance > range) continue;
-                if (!g.Asset.Resident)
+                if (!g.Asset.Drawable)
                 {
-                    Reload(g.Asset, zoneDistance);
+                    if (g.Asset.Resident) g.Asset.UseTextures();
+                    else Reload(g.Asset, zoneDistance);
                     if (!g.Asset.Failed) NearestMissingMesh = Math.Min(NearestMissingMesh, zoneDistance);
                     continue;
                 }
@@ -4016,9 +4125,13 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
         bool cut = normal && m.AlphaThreshold > 0;
         bool emissive = textured && normal && m.Emissive;
         uint surface = m.Surface;
-        if (InReflection || !Frame.GroundBandShaders.Enabled) surface |= MeshSurface.NoGroundBlend;
+        if (cut || InReflection || !Frame.GroundBandShaders.Enabled) surface |= MeshSurface.NoGroundBlend;
         else if ((surface & MeshSurface.Foliage) == 0u && b.Asset.HasBounds)
-            surface |= (uint)Math.Max(FoliageBandCode(b.Asset), 1) << 24;   // 0 is "no bounds"; a sixteenth of a unit is next to none
+        {
+            int code = FoliageBandCode(b.Asset);
+            if (code > 0) surface |= (uint)code << 24;
+            else surface |= MeshSurface.NoGroundBlend;
+        }
         var key = new MaterialKey(normal && m.Normal!.Swizzled, textured, textured && m.Triplanar, m.Tile.X, m.Tile.Y, cut ? 2 : 0,
             cut ? m.AlphaThreshold : 0f, emissive, textured ? m.Specular : 0.3f, surface);
         foreach (var gp in mesh.Parts)
@@ -4713,7 +4826,14 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     /// </summary>
     void RecordGrass(Matrix4x4 viewProjection, Vector3 eye, Vector3 light, Vector3 fogColour, float fogDistance, bool coverage)
     {
-        var gp = _grassProgram;
+        var mode = LeanLighting.Mode;
+        ReflectedProgram gp;
+        if (mode == LightingMode.Full) gp = _grassProgram;
+        else if (!_grassColourPrograms.TryGetValue(mode, out gp!))
+        {
+            _grassColourPrograms[mode] = gp = new ReflectedProgram(Gpu, _nativeFrame, FoliageShaders.GrassVertexNative(),
+                FoliageShaders.GrassFragmentNative(mode), "foliage grass" + LeanLighting.Suffix(mode), FoliageShaders.InstanceLocation);
+        }
         var p = gp.P;
 
         // Prepare (wave 4, docs/renderer-native.md 6.2): the pass state, the sets, and per draw the push block with its bindless indices.
@@ -5181,10 +5301,62 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     readonly FoliageRayScene _rays;
 
     /// <summary>
-    /// Per grass type of the zone being scanned by <see cref="RayGrass"/>: this frame's bindless sprite, binary-coverage sprite and range, resolved
-    /// once per zone instead of per page.
+    /// Resolved grass-type parameters per patch slot in a snapshotted zone for <see cref="RunRayGrass"/>.
     /// </summary>
-    readonly List<(uint Sprite, uint Coverage, float Range)> _rayGrassTypes = [];
+    internal readonly record struct RayGrassTypeInfo(uint Sprite, uint Coverage, float Range, Vector4 Size, float Sway, bool Cross,
+        float QuadMaxHeight);
+
+    /// <summary>
+    /// Reusable render-thread snapshot of ready grass pages and resolved zone patch types for lock-free background gathering in
+    /// <see cref="RunRayGrass"/>.
+    /// </summary>
+    internal sealed class RayGrassSnapshot
+    {
+        /// <summary>
+        /// Snapshotted zones in range: world corner and slices into <see cref="Types"/> and <see cref="Pages"/>.
+        /// </summary>
+        public readonly List<(float X0, float Z0, int TypeStart, int TypeCount, int PageStart, int PageCount)> Zones = [];
+
+        /// <summary>
+        /// Resolved patch-type descriptors across snapshotted zones.
+        /// </summary>
+        public readonly List<RayGrassTypeInfo> Types = [];
+
+        /// <summary>
+        /// Ready grass pages across snapshotted zones.
+        /// </summary>
+        public readonly List<(int Key, FoliageGrassBuffer[] Buffers, float MinY, float MaxY, long Born)> Pages = [];
+
+        /// <summary>
+        /// Snapshotted eye, range, density, and fade parameters.
+        /// </summary>
+        public Vector3 Eye;
+
+        /// <summary>
+        /// See <see cref="Eye"/>.
+        /// </summary>
+        public float Range, RangePad, Density, AppearFade;
+
+        /// <summary>
+        /// See <see cref="Eye"/>.
+        /// </summary>
+        public long Now;
+
+        /// <summary>
+        /// Clears all lists while retaining their backing capacity.
+        /// </summary>
+        public void Clear()
+        {
+            Zones.Clear();
+            Types.Clear();
+            Pages.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Scratch snapshot for synchronous <see cref="RayGrass"/> calls.
+    /// </summary>
+    readonly RayGrassSnapshot _rayGrassSnapshot = new();
 
     /// <summary>
     /// Sorts <see cref="RayGrass"/>'s patches by distance.
@@ -5207,8 +5379,8 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     internal int RayGeneration => _rays.Generation;
 
     /// <summary>
-    /// A stamp over the resident groups of laid-out zones within <paramref name="range"/> of <paramref name="eye"/>: changes when a zone, mesh or
-    /// generated rock level set within that sphere becomes resident, unaffected by streaming farther out.
+    /// A stamp over the drawable groups of laid-out zones within <paramref name="range"/> of <paramref name="eye"/>: changes when a zone, mesh or
+    /// generated rock level set within that sphere becomes drawable, unaffected by streaming farther out.
     /// </summary>
     internal ulong RayStamp(Vector3 eye, float range)
     {
@@ -5222,7 +5394,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
             foreach (var g in state.Groups)
             {
                 var a = g.Asset;
-                if (!a.Resident || a.Main is not { } main) continue;
+                if (!a.Drawable || a.Main is not { } main) continue;
 
                 ulong h = (ulong)(uint)RuntimeHelpers.GetHashCode(main);
                 h = (h ^ ((ulong)g.LaidOut * 0xBF58476D1CE4E5B9UL)) * 0x94D049BB133111EBUL;
@@ -5247,6 +5419,18 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     {
         _rays.Instances(eye, range, minRadius, into, belowRadius, minAngle, _drawnRange ??= DrawnRange, _zoneMargin ??= ZoneMargin,
             CurrentRayLod(), slack, limit, sortTop);
+    }
+
+    /// <summary>
+    /// Snapshots ready foliage groups for lock-free background gathering (<see cref="FoliageRayScene.PrepareGatherPair"/>). Render thread.
+    /// </summary>
+    internal RayLodView PrepareRayGather(Vector3 eye, float range, float bigMinRadius, float smallMinRadius, float smallMinAngle,
+        List<FoliageRayScene.GatherGroup> into, float smallSlack = 0)
+    {
+        var lod = CurrentRayLod();
+        _rays.PrepareGatherPair(eye, range, bigMinRadius, smallMinRadius, smallMinAngle, into, _drawnRange ??= DrawnRange,
+            _zoneMargin ??= ZoneMargin, lod, smallSlack);
+        return lod;
     }
 
     /// <summary>
@@ -5280,12 +5464,17 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     /// they rise in (<see cref="GrassSunk"/>), and the sprite the sun reads its coverage from (<see cref="GrassCoverage"/>; 0: none).
     /// </summary>
     internal readonly record struct RayGrassPatch(object Key, uint FirstBlade, int Blades, Vector3 Corner, float YSpan, Vector4 Size, bool Cross,
-        uint Sprite, float Distance, float Sway, float Sunk = 0, uint Coverage = 0);
+        uint Sprite, float Distance, float Sway, float Sunk = 0, uint Coverage = 0, long Born = 0);
 
     /// <summary>
     /// The arena holding the blades (read by <see cref="Gi.TracedGrass"/>'s kernel).
     /// </summary>
     internal (GpuBuffer Buffer, ulong Bytes) RayGrassBlades => (_grass.Store.BladeBuffer, _grass.Store.ArenaBytes);
+
+    /// <summary>
+    /// Monotonic version incremented whenever any grass page buffer is dropped or the store replaces without keeping pages.
+    /// </summary>
+    internal int RayGrassDropVersion => _grass.DropVersion;
 
     /// <summary>
     /// This frame's sway phase, as the blade program's (<see cref="Gi.TracedGrass"/>'s near cards follow it).
@@ -5309,7 +5498,7 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     internal int RayGrassStamp(Vector3 eye, float range)
     {
         var hash = new HashCode();
-        hash.Add(_grass.Version);
+        hash.Add(_grass.StoreVersion);
         hash.Add(_grassSpriteVersion);
         hash.Add(GrassRangeSetting);
         hash.Add(GrassDensitySetting);
@@ -5320,6 +5509,8 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
             if (state.Pages.Count == 0 || state.Patches.Count == 0) continue;
             if (BoxDistance(state.X0, state.Z0, WorldLayout.ZoneSize, eye) >= range) continue;
 
+            hash.Add(state.Zone);
+            hash.Add(state.GrassVersion);
             for (int i = 0; i < state.Patches.Count; i++)
             {
                 var sprite = GrassSprite(state.Patches[i].Grass.Sprite);
@@ -5333,67 +5524,115 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
     }
 
     /// <summary>
-    /// The drawn grass patches of the pages within <paramref name="range"/> plus <paramref name="rangePad"/> of <paramref name="eye"/> across the
-    /// ground, nearest first. Render thread.
+    /// Snapshots ready grass pages and resolved patch-type metadata within <paramref name="range"/> plus <paramref name="rangePad"/> of
+    /// <paramref name="eye"/> into <paramref name="snapshot"/> on the render thread so <see cref="RunRayGrass"/> can filter and sort on a worker.
     /// </summary>
-    internal void RayGrass(Vector3 eye, float range, List<RayGrassPatch> into, float rangePad = 0f)
+    internal void PrepareRayGrass(Vector3 eye, float range, float rangePad, RayGrassSnapshot snapshot)
     {
-        into.Clear();
+        snapshot.Clear();
+        snapshot.Eye = eye;
+        snapshot.Range = range;
+        snapshot.RangePad = rangePad;
+        snapshot.Density = Math.Min(GrassDensitySetting, MaxGrassDensity) / MaxGrassDensity;
+        snapshot.AppearFade = AppearFade;
+        snapshot.Now = Environment.TickCount64;
+
         float reach = range + rangePad;
         foreach (var state in _zones.Values)
         {
             if (state.Pages.Count == 0 || state.Patches.Count == 0) continue;
             if (BoxDistance(state.X0, state.Z0, WorldLayout.ZoneSize, eye) >= reach) continue;
 
-            ResolveRayGrassTypes(state);
+            int typeStart = snapshot.Types.Count;
+            for (int i = 0; i < state.Patches.Count; i++)
+            {
+                var patch = state.Patches[i];
+                var sprite = GrassSprite(patch.Grass.Sprite);
+                uint spriteIndex = sprite is { Key: not 0 } ? _rays.Texture(sprite) : 0;
+                uint coverage = spriteIndex != 0 ? GrassCoverage(patch.Grass.Sprite) : 0;
+                var g = patch.Grass;
+                var size = new Vector4(g.QuadMinWidth, g.QuadMaxWidth, g.QuadMinHeight, g.QuadMaxHeight);
+                float sway = patch.Layer.Wind ? g.SwayLength : 0f;
+                snapshot.Types.Add(new RayGrassTypeInfo(spriteIndex, coverage, GrassRange(patch), size, sway, g.CrossQuads, g.QuadMaxHeight));
+            }
+            int typeCount = snapshot.Types.Count - typeStart;
+
+            int pageStart = snapshot.Pages.Count;
             foreach (var (key, page) in state.Pages)
             {
-                float x0 = state.X0 + key % PagesPerZone * PageSize, z0 = state.Z0 + key / PagesPerZone * PageSize;
-                float d = BoxDistance(x0, z0, PageSize, eye);
-                if (page.Buffers is not null && d < reach) AddRayGrassPage(state, page, new Vector3(x0, page.MinY, z0), d, rangePad, into);
+                if (page.Buffers is not null) snapshot.Pages.Add((key, page.Buffers, page.MinY, page.MaxY, page.Born));
+            }
+            int pageCount = snapshot.Pages.Count - pageStart;
+            if (pageCount > 0) snapshot.Zones.Add((state.X0, state.Z0, typeStart, typeCount, pageStart, pageCount));
+            else snapshot.Types.RemoveRange(typeStart, typeCount);
+        }
+    }
+
+    /// <summary>
+    /// Filters and sorts <paramref name="snapshot"/>'s grass patches nearest first into <paramref name="into"/> using
+    /// <paramref name="sortScratch"/> (safe to run on a background worker).
+    /// </summary>
+    internal static void RunRayGrass(RayGrassSnapshot snapshot, List<RayGrassPatch> into, Gi.KeySort<float, RayGrassPatch> sortScratch)
+    {
+        into.Clear();
+        float reach = snapshot.Range + snapshot.RangePad;
+        var zones = CollectionsMarshal.AsSpan(snapshot.Zones);
+        var types = CollectionsMarshal.AsSpan(snapshot.Types);
+        var pages = CollectionsMarshal.AsSpan(snapshot.Pages);
+        for (int zi = 0; zi < zones.Length; zi++)
+        {
+            ref readonly var z = ref zones[zi];
+            for (int pi = 0; pi < z.PageCount; pi++)
+            {
+                ref readonly var page = ref pages[z.PageStart + pi];
+                float x0 = z.X0 + page.Key % PagesPerZone * PageSize, z0 = z.Z0 + page.Key / PagesPerZone * PageSize;
+                float d = BoxDistance(x0, z0, PageSize, snapshot.Eye);
+                if (d >= reach) continue;
+
+                var corner = new Vector3(x0, page.MinY, z0);
+                float ySpan = page.MaxY - page.MinY;
+                var buffers = page.Buffers;
+                int count = Math.Min(buffers.Length, z.TypeCount);
+                for (int i = 0; i < count; i++)
+                {
+                    ref readonly var t = ref types[z.TypeStart + i];
+                    if (t.Sprite == 0 || d >= t.Range + snapshot.RangePad) continue;
+
+                    var b = buffers[i];
+                    int shown = b.Count == 0 ? 0 : FoliageGrassField.PrefixCount(b.Prefixes, snapshot.Density);
+                    if (shown == 0) continue;
+
+                    float sunk = AppearSunkAt(page.Born, snapshot.Now, snapshot.AppearFade, t.QuadMaxHeight);
+                    into.Add(new RayGrassPatch(b, b.FirstBlade, shown, corner, ySpan, t.Size, t.Cross, t.Sprite, d, t.Sway, sunk,
+                        t.Coverage, page.Born));
+                }
             }
         }
 
-        _rayGrassSort.Sort(into, static patch => patch.Distance);
+        sortScratch.Sort(into, static patch => patch.Distance);
     }
 
     /// <summary>
-    /// Resolves the bindless sprite, coverage sprite and range of each grass type in <paramref name="state"/> once for the zone's pages.
+    /// Computes how far below ground a rising page's blades sit at <paramref name="now"/>.
     /// </summary>
-    void ResolveRayGrassTypes(FoliageZoneState state)
+    static float AppearSunkAt(long born, long now, float fade, float maxHeight)
     {
-        _rayGrassTypes.Clear();
-        for (int i = 0; i < state.Patches.Count; i++)
-        {
-            var patch = state.Patches[i];
-            var sprite = GrassSprite(patch.Grass.Sprite);
-            uint spriteIndex = sprite is { Key: not 0 } ? _rays.Texture(sprite) : 0;
-            uint coverage = spriteIndex != 0 ? GrassCoverage(patch.Grass.Sprite) : 0;
-            _rayGrassTypes.Add((spriteIndex, coverage, GrassRange(patch)));
-        }
+        if (fade <= 0f) return 0f;
+        float x = (now - born) / (fade * 1000f);
+        if (x >= 1f) return 0f;
+        x = Math.Max(x, 0f);
+        float gain = x * x * (3f - 2f * x);
+        return (1f - gain) * maxHeight;
     }
 
     /// <summary>
-    /// One page's drawn patches for <see cref="RayGrass"/>: those with blades shown, within their grass range plus <paramref name="rangePad"/>
-    /// and with a sprite.
+    /// The drawn grass patches of the pages within <paramref name="range"/> plus <paramref name="rangePad"/> of <paramref name="eye"/> across the
+    /// ground, nearest first. Render thread.
     /// </summary>
-    void AddRayGrassPage(FoliageZoneState state, FoliageGrassPage page, Vector3 corner, float distance, float rangePad, List<RayGrassPatch> into)
+    internal void RayGrass(Vector3 eye, float range, List<RayGrassPatch> into, float rangePad = 0f)
     {
-        for (int i = 0; i < page.Buffers!.Length && i < state.Patches.Count; i++)
-        {
-            var (spriteIndex, coverage, patchRange) = _rayGrassTypes[i];
-            if (spriteIndex == 0 || distance >= patchRange + rangePad) continue;
-
-            var patch = state.Patches[i];
-            var b = Patch(page.Buffers[i], patch);
-            if (b.Shown == 0) continue;
-
-            var g = patch.Grass;
-            var size = new Vector4(g.QuadMinWidth, g.QuadMaxWidth, g.QuadMinHeight, g.QuadMaxHeight);
-            float sway = patch.Layer.Wind ? g.SwayLength : 0f;
-            into.Add(new RayGrassPatch(b, b.FirstBlade, b.Shown, corner, page.MaxY - page.MinY, size, g.CrossQuads, spriteIndex, distance,
-                sway, GrassSunk(page, g.QuadMaxHeight), coverage));
-        }
+        PrepareRayGrass(eye, range, rangePad, _rayGrassSnapshot);
+        RunRayGrass(_rayGrassSnapshot, into, _rayGrassSort);
     }
 
     #endregion
@@ -5430,6 +5669,8 @@ public sealed unsafe partial class FoliageRenderer : IDisposable
         _prepassMesh.Dispose();
         _prepassSolidMesh.Dispose();
         _grassProgram.Dispose();
+        foreach (var program in _grassColourPrograms.Values) program.Dispose();
+        _grassColourPrograms.Clear();
         _grassMotionProgram.Dispose();
         GrassBend.Dispose();
         _grass.Dispose();

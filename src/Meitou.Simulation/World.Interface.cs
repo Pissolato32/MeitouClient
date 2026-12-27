@@ -80,6 +80,11 @@ public sealed partial class World
     internal Trading.MarketListingCache MarketViews { get; } = new();
 
     /// <summary>
+    /// Each human faction's remote property ledger as last made (<see cref="Construction.FactionPropertyCache"/>).
+    /// </summary>
+    internal Construction.FactionPropertyCache PropertyViews { get; } = new();
+
+    /// <summary>
     /// What the faction parts of one publish keep for the next (<see cref="Replication.FactionPartCache"/>).
     /// </summary>
     internal Replication.FactionPartCache FactionParts { get; } = new();
@@ -191,6 +196,29 @@ public sealed partial class World
     }
 
     /// <summary>
+    /// Lets go of whoever the mods held whose systems stopped (<see cref="Carriers.StoppedModHolds"/>): at the tick boundary, while offline
+    /// players' characters are not suspended.
+    /// </summary>
+    void LetGoOfStoppedMods()
+    {
+        ModFaults.Settle();
+        if (!ModFaults.TakeStopped(out string mod)) return;
+
+        Characters.BeginTick();
+        Characters.Phase = TablePhase.Inputs;
+        try
+        {
+            do Carriers.StoppedModHolds.LetGo(this, mod);
+            while (ModFaults.TakeStopped(out mod));
+        }
+        finally
+        {
+            Characters.Phase = TablePhase.Outside;
+            Characters.EndTick();
+        }
+    }
+
+    /// <summary>
     /// Whether <paramref name="c"/> is a character edit, creation confirmation or restart of a held seat (<see cref="ApplyHeldCommands"/>).
     /// </summary>
     bool IsHeldCommand(SimCommand c) =>
@@ -225,10 +253,10 @@ public sealed partial class World
     static bool IsInterfaceCommand(SimCommand c) =>
         c is OrderCommand or StopCommand or UnstuckCommand or SelectCommand or SetTimeScale or OrdersCommand or RunSpeedCommand
             or StandUpCommand or ManoeuvreCommand or SquadCommand or SquadAiCommand
-            or SquadFormationCommand or HaulReachCommand or RenameFactionCommand or SetFactionColourCommand or ChristmasCostume
-            or SeenDiscoveriesCommand
+            or SquadFormationCommand or HaulReachCommand or RenameFactionCommand or SetFactionTagCommand or SetFactionColourCommand or ChristmasCostume
+            or SeenDiscoveriesCommand or AddMapPinCommand or RemoveMapPinCommand or UpdateMapPinCommand
             or Production.AddJob or Production.AddOrderJob or Production.RemoveJob or Production.MoveJob or Production.SetJobHaulReach
-            or Production.QueueCraft or Production.CancelCraft or Production.MoveCraft or Production.RepeatCrafts or Production.QueueResearch or Production.CancelResearch
+            or Production.QueueCraft or Production.AdjustCraftBill or Production.EditCraftBill or Production.CancelCraft or Production.MoveCraft or Production.RepeatCrafts or Production.QueueResearch or Production.CancelResearch
             or Production.MoveResearch
             or Items.CloseContainer or Locks.BuyBuilding or Construction.UpgradeSite or Construction.DowngradeSite or Construction.SetBuildingPublic
             or Construction.SetSitePublicUse or Construction.SetSiteAccessTier or Construction.SetTownAllyBuildAccess
@@ -236,12 +264,14 @@ public sealed partial class World
             or InspectCommand or InspectBuildingCommand or ShowInventoryCommand or Items.HeldCommand or Items.QuickMoveItem or Items.ReadMapItem
             or Items.SetItemDye
             or Items.SetSlotHidden
+            or Items.SetHeadgearHair
             or Items.ArrangeInventory or Items.RotateItem or Items.ShowContainers
             or Carrying.TakeLootItem or Carrying.PutLootItem or Carrying.OfferPickUpCommand or Carrying.AcceptPickUpOfferCommand
             or Carrying.DeclinePickUpOfferCommand or Production.PutInMachine or Production.TakeFromMachine or Production.ArrangeMachine
             or Trading.BuyItem or Trading.SellItem or Trading.ReadBlueprint or Trading.ArrangeStock or Trading.CloseTrade or Dialogue.DialogueChoice
             or Dialogue.EndConversation or Dialogue.ConfirmCharacterTrade or Dialogue.CloseCharacterTrade
             or Construction.PlaceBuildings or Construction.CancelSite or Construction.ConfirmDismantle or Construction.PauseSite
+            or Construction.DismantleStashCommand
             or Construction.RenameSite or Trading.SetShopSign or Construction.MoveBuilding
             or Construction.DebugPlacePlayerBuildings or Construction.DebugRemovePlayerBuilding
             or Editing.EditCharacter or Editing.FinishCreation or Editing.InPlayEditorOpened

@@ -2,11 +2,13 @@ using System.Diagnostics;
 using System.Numerics;
 using Meitou.Game.Host.Input;
 using Meitou.Simulation;
+using Meitou.Simulation.Dialogue;
 using Meitou.Simulation.Player;
 using Meitou.Simulation.Production;
 using Meitou.Simulation.Replication;
 using Meitou.Simulation.Replication.Protocol;
 using Meitou.Simulation.Session;
+using Meitou.Simulation.Trading;
 
 namespace Meitou.Game.Host.Replica;
 
@@ -48,6 +50,16 @@ public sealed class ReplicaSession : ClientSession
     int _cameraFaction;
 
     /// <summary>
+    /// The active squad whose characters the camera still waits for: it was placed on another squad's because the frame showed none of this one's
+    /// (<see cref="ReplicaStart.ActiveLeader"/>). -1: none.
+    /// </summary>
+    int _cameraAwaits = -1;
+    /// <summary>
+    /// Where the camera was placed when that wait began: it ends once the player moved the camera.
+    /// </summary>
+    Vector2 _cameraPlacedAt;
+
+    /// <summary>
     /// A session that shows the server <paramref name="connection"/> holds, which has applied its first frame; the camera rig works over
     /// <paramref name="ground"/> and the nearby picks ask <paramref name="walkability"/>.
     /// </summary>
@@ -60,6 +72,7 @@ public sealed class ReplicaSession : ClientSession
         _frame = connection.Latest ?? throw new InvalidOperationException("the replica has no frame yet");
         (_cameraEpoch, _shownSequence, _fedEpoch) = (_frame.Epoch, _frame.Sequence, _frame.Epoch);
         _cameraFaction = ReplicaStart.SeatLeader(_frame.Current) is not null ? _frame.Current.Viewer.Faction : -1;
+        AwaitActiveSquad(_frame.Current);
         _events = new ReplicaSessionEvents(() => ShownTick);
         connection.Events = _events.Feed;
         _events.WantedChanged += _ => _interestDue = true;
@@ -97,9 +110,15 @@ public sealed class ReplicaSession : ClientSession
     public ReplicaLink Link => _connection.Link;
 
     /// <summary>
-    /// Marks the camera as already placed for the current faction (a reconnect that keeps where the camera looked).
+    /// Marks the camera as already placed for the current faction. <paramref name="kept"/>: where it looked before a reconnect, so it does not go to
+    /// the active squad once that is shown.
     /// </summary>
-    internal void MarkCameraPlaced() => _cameraFaction = _frame.Current.Viewer.Faction;
+    internal void MarkCameraPlaced(bool kept)
+    {
+        _cameraFaction = _frame.Current.Viewer.Faction;
+        _cameraPlacedAt = Camera.Strategy.PivotXz;
+        if (kept) _cameraAwaits = -1;
+    }
 
     /// <inheritdoc/>
     public override void Dispose()
@@ -121,6 +140,11 @@ public sealed class ReplicaSession : ClientSession
     /// How far between the previous and the current snapshot the frame is (<see cref="_timeline"/>'s tick between them).
     /// </summary>
     float _alpha;
+
+    /// <summary>
+    /// Recent receive, display and clock measurements for automatic stall reports.
+    /// </summary>
+    readonly ReplicaLag _lag = new();
 
     /// <summary>
     /// Which tick of the server's the picture shows (<see cref="ReplicaTimeline"/>).
@@ -162,6 +186,11 @@ public sealed class ReplicaSession : ClientSession
     /// Local echo of squad management, faction rename, building/outpost settings, and map pin edits on this replica (<see cref="ManagementEcho"/>).
     /// </summary>
     readonly ManagementEcho _managementEcho = new();
+
+    /// <summary>
+    /// Local echo of dialogue and trade opening and closing on this replica (<see cref="InteractionEcho"/>).
+    /// </summary>
+    readonly InteractionEcho _interactionEcho = new();
 
     /// <summary>
     /// The panels the seat's own characters last came with, which the echo shows on one it selects ahead of the server (<see cref="SeatDetailMemory"/>).
@@ -224,6 +253,9 @@ public sealed class ReplicaSession : ClientSession
         var produced = _productionEcho.Apply(frame.Current);
         if (!ReferenceEquals(produced, frame.Current)) frame = frame with { Current = produced };
 
+        var interacted = _interactionEcho.Apply(frame.Current);
+        if (!ReferenceEquals(interacted, frame.Current)) frame = frame with { Current = interacted };
+
         var inv = _inventoryEcho.Apply(frame.Current);
         if (!ReferenceEquals(inv, frame.Current)) frame = frame with { Current = inv };
 
@@ -254,6 +286,13 @@ public sealed class ReplicaSession : ClientSession
         bool canPromoteTrade = fresh.Trade is null || HasCharacter(cur.Characters, fresh.Trade.Trader);
         var trade = canPromoteTrade ? fresh.Trade : cur.Trade;
 
+        bool canPromoteConversation = fresh.Conversation is null
+            || (HasCharacter(cur.Characters, fresh.Conversation.Npc) && HasCharacter(cur.Characters, fresh.Conversation.Player));
+        var conversation = canPromoteConversation ? fresh.Conversation : cur.Conversation;
+
+        bool canPromoteCharacterTrade = fresh.CharacterTrade is null || HasCharacter(cur.Characters, fresh.CharacterTrade.Slaver);
+        var characterTrade = canPromoteCharacterTrade ? fresh.CharacterTrade : cur.CharacterTrade;
+
         bool canPromoteViewer = fresh.Viewer.Faction == cur.Viewer.Faction
             && fresh.Viewer.Exists == cur.Viewer.Exists
             && fresh.Viewer.InCreation == cur.Viewer.InCreation;
@@ -265,6 +304,9 @@ public sealed class ReplicaSession : ClientSession
             || fresh.OpenContainer != cur.OpenContainer
             || fresh.ContainerOpener != cur.ContainerOpener
             || !ReferenceEquals(trade, cur.Trade)
+            || !ReferenceEquals(conversation, cur.Conversation)
+            || !ReferenceEquals(characterTrade, cur.CharacterTrade)
+            || !ReferenceEquals(fresh.DialogueRequest, cur.DialogueRequest)
             || !Equals(fresh.Held, cur.Held)
             || fresh.HeldSerial != cur.HeldSerial
             || fresh.InventoriesClosed != cur.InventoriesClosed
@@ -311,6 +353,9 @@ public sealed class ReplicaSession : ClientSession
                 OpenContainer = fresh.OpenContainer,
                 ContainerOpener = fresh.ContainerOpener,
                 Trade = trade,
+                Conversation = conversation,
+                CharacterTrade = characterTrade,
+                DialogueRequest = fresh.DialogueRequest,
                 Held = fresh.Held,
                 HeldSerial = fresh.HeldSerial,
                 InventoriesClosed = fresh.InventoriesClosed,
@@ -391,6 +436,7 @@ public sealed class ReplicaSession : ClientSession
             copy.ItemGrid = f.ItemGrid;
             copy.ClosedSlots = f.ClosedSlots;
             copy.HiddenSlots = f.HiddenSlots;
+            copy.HeadgearHair = f.HeadgearHair;
             copy.CarriesShackles = f.CarriesShackles;
             copy.HasMedkit = f.HasMedkit;
             copy.HasSplintKit = f.HasSplintKit;
@@ -440,6 +486,7 @@ public sealed class ReplicaSession : ClientSession
         && ReferenceEquals(c.ItemGrid, f.ItemGrid)
         && ReferenceEquals(c.ClosedSlots, f.ClosedSlots)
         && ReferenceEquals(c.HiddenSlots, f.HiddenSlots)
+        && c.HeadgearHair == f.HeadgearHair
         && c.CarriesShackles == f.CarriesShackles
         && c.HasMedkit == f.HasMedkit
         && c.HasSplintKit == f.HasSplintKit
@@ -592,6 +639,23 @@ public sealed class ReplicaSession : ClientSession
         FeedTimeline(recent);
         int moved = recent.Count == 0 ? 0 : ShowFrame(recent);
 
+        if (recent.Count > 0) _lag.Observe(recent, _connection.Link, _timeline, _frame, _alpha);
+
+        SettlePredictions();
+        _walk.Advance(realSeconds, Simulation.IsPaused ? 0 : Simulation.Speed, _frame.Previous, _frame.Current, _alpha);
+        _visualClock.Advance(realSeconds, _frame.Epoch, Simulation.IsPaused, Simulation.Speed, _frame.Previous, _frame.Current, _alpha,
+            Clock.GameSeconds);
+        SettleVote(CurrentSnapshot);
+
+        SendInterest();
+        return moved;
+    }
+
+    /// <summary>
+    /// Reconciles the local predictions against the latest received and shown state.
+    /// </summary>
+    void SettlePredictions()
+    {
         if (_connection.Latest is { } latest && latest.Sequence > _latestSeenSequence)
         {
             _latestSeenSequence = latest.Sequence;
@@ -611,14 +675,8 @@ public sealed class ReplicaSession : ClientSession
         if (_managementEcho.Settle(fastTick, _frame.Tick, _connection.Pings, WaitSeconds)) _shown = null;
         if (_echo.Settle(fastTick, _connection.Pings, WaitSeconds)) _shown = null;
         if (_productionEcho.Settle(fastTick, _connection.Pings, WaitSeconds)) _shown = null;
+        if (_interactionEcho.Settle(fastTick, newest.Current, _connection.Pings, WaitSeconds)) _shown = null;
         if (_inventoryEcho.Settle(fastTick, newest.Current.HeldSerial, _connection.Pings, WaitSeconds)) _shown = null;
-        _walk.Advance(realSeconds, Simulation.IsPaused ? 0 : Simulation.Speed, _frame.Previous, _frame.Current, _alpha);
-        _visualClock.Advance(realSeconds, _frame.Epoch, Simulation.IsPaused, Simulation.Speed, _frame.Previous, _frame.Current, _alpha,
-            Clock.GameSeconds);
-        SettleVote(CurrentSnapshot);
-
-        SendInterest();
-        return moved;
     }
 
     /// <summary>
@@ -693,6 +751,7 @@ public sealed class ReplicaSession : ClientSession
         _shown = null;
         if (latest.Epoch != _cameraEpoch) FollowNewWorld(latest);
         else if (latest.Current.Viewer.Faction != _cameraFaction) FollowNewFaction(latest.Current);
+        else if (_cameraAwaits >= 0) FollowActiveSquad(latest.Current);
 
         TakeClock(latest.Current.Clock);
         _details.Remember(latest.Current);
@@ -712,6 +771,7 @@ public sealed class ReplicaSession : ClientSession
         _echo.Clear();
         _managementEcho.Clear();
         _productionEcho.Clear();
+        _interactionEcho.Clear();
         _inventoryEcho.Clear();
         _details.Clear();
         _pinnedCharacters = [];
@@ -731,7 +791,28 @@ public sealed class ReplicaSession : ClientSession
         if (ReplicaStart.SeatLeader(snapshot) is not { } lead || (faction >= 0 && lead.Faction != faction)) return;
 
         _cameraFaction = faction;
+        AwaitActiveSquad(snapshot);
         LookAt(lead);
+    }
+
+    /// <summary>
+    /// Notes whether the camera was placed on another squad's character because <paramref name="snapshot"/> shows none of the active squad's.
+    /// </summary>
+    void AwaitActiveSquad(WorldSnapshot snapshot) =>
+        _cameraAwaits = ReplicaStart.ActiveLeader(snapshot) is null ? snapshot.ActiveSquad : -1;
+
+    /// <summary>
+    /// The camera goes to the awaited squad's leader once <paramref name="snapshot"/> shows one of its characters; no longer once the player made
+    /// another squad active or moved the camera.
+    /// </summary>
+    void FollowActiveSquad(WorldSnapshot snapshot)
+    {
+        bool same = snapshot.ActiveSquad == _cameraAwaits && !Camera.IsFree && Camera.Strategy.PivotXz == _cameraPlacedAt;
+        var lead = same ? ReplicaStart.ActiveLeader(snapshot) : null;
+        if (same && lead is null) return;
+
+        _cameraAwaits = -1;
+        if (lead is not null) LookAt(lead);
     }
 
     /// <summary>
@@ -741,6 +822,7 @@ public sealed class ReplicaSession : ClientSession
     {
         var view = Camera.Current;
         Camera.Place(new Vector2(lead.Position.X, lead.Position.Z), view.Yaw, view.Pitch, view.Distance, lead.Position.Y);
+        _cameraPlacedAt = Camera.Strategy.PivotXz;
     }
 
     /// <summary>
@@ -809,10 +891,16 @@ public sealed class ReplicaSession : ClientSession
     public void Derive(Func<Meitou.Data.GameDatabase?> database, Func<Meitou.Data.Gameplay.AnimationLibrary?> library)
     {
         _inventoryEcho.Database = database;
+        _interactionEcho.Database = database;
         _derived = new ReplicaDerivedEvents(database, library, _events.FeedDerived, _events.Stats.Saw);
         _events.Derives = true;
         _events.WantedChangedByMode();
     }
+
+    /// <summary>
+    /// The tick the character <paramref name="id"/> was last shown fighting at; <see cref="long.MinValue"/> for never.
+    /// </summary>
+    internal long FoughtTick(CharacterId id) => _derived?.FoughtTick(id) ?? long.MinValue;
 
     /// <summary>
     /// Verification: the server sends the derived kinds too and the derived events are only logged, to be paired with them.
@@ -858,6 +946,11 @@ public sealed class ReplicaSession : ClientSession
     bool _withdrawn;
 
     /// <summary>
+    /// This player asked for the pause it holds while it had no vote: taking the pause back leaves none, not one for a speed it never asked for.
+    /// </summary>
+    bool _pausedWithoutVote;
+
+    /// <summary>
     /// When the last clock vote or withdrawal (<see cref="_asked"/>, <see cref="_withdrawn"/>) was sent (<see cref="Stopwatch.GetTimestamp"/>), so
     /// the local override yields once the server's snapshot reflects it or the round-trip window passes.
     /// </summary>
@@ -893,7 +986,8 @@ public sealed class ReplicaSession : ClientSession
             if (command is OrderCommand order)
             {
                 prediction = MovePrediction.PlanOrder(order, ServerSnapshot, _frame.Current, _echo, _walkability);
-                if (prediction is not null) command = order with { Routes = prediction.Routes };
+                if (prediction is not null && order is not (TalkOrder or OpenTrade))
+                    command = order with { Routes = prediction.Routes };
             }
 
             _echoedLastInventory = false;
@@ -907,6 +1001,7 @@ public sealed class ReplicaSession : ClientSession
             if (SeatEcho.Echoes(command)) Echo(command);
             if (ManagementEcho.Echoes(command)) EchoManagement(command);
             if (ProductionEcho.Echoes(command)) EchoProduction(command);
+            if (InteractionEcho.Echoes(command)) EchoInteraction(command);
             if (InventoryEcho.Echoes(command)) EchoInventory(command);
             if (command is StopCommand stop)
             {
@@ -919,9 +1014,9 @@ public sealed class ReplicaSession : ClientSession
             else if (command is OrderCommand { Queued: false })
             {
                 _prediction = prediction is null ? null : (prediction, _connection.SendPing(), Stopwatch.GetTimestamp());
-                if (prediction is not null) _walk.Begin(prediction, _frame.Current);
-                else if (command is MoveOrder) _walk.HoldAll();
-                else _walk.CancelAll();
+                // Visual forward walk prediction slid characters in idle pose from standstill (#3741) and onto in-reach pickup targets (#3732);
+                // keep corridor routing and path preview while letting authoritative server interpolation drive character motion smoothly.
+                _walk.CancelAll();
 
                 _shown = null;
             }
@@ -976,6 +1071,14 @@ public sealed class ReplicaSession : ClientSession
     }
 
     /// <summary>
+    /// Shows the effect of a dialogue or trade open/close <paramref name="command"/> on the next render frame until the server's snapshot catches up.
+    /// </summary>
+    void EchoInteraction(SimCommand command)
+    {
+        if (_interactionEcho.Add(command, _connection.SendPing(), CurrentSnapshot, _details)) _shown = null;
+    }
+
+    /// <summary>
     /// Shows the effect of an inventory or trade <paramref name="command"/> on the next render frame until the server's snapshot catches up.
     /// </summary>
     void EchoInventory(SimCommand command)
@@ -1011,7 +1114,7 @@ public sealed class ReplicaSession : ClientSession
     /// <inheritdoc/>
     public override void RequestSpeed(double speed)
     {
-        if (speed == 0) Ask(paused: true, OwnSpeed);
+        if (speed == 0) RequestPause();
         else if (OwnVote() is { Paused: false, Forced: false } vote && vote.Speed == speed) Withdraw();
         else Ask(paused: false, speed);
     }
@@ -1033,16 +1136,24 @@ public sealed class ReplicaSession : ClientSession
         else Ask(paused, paused ? OwnSpeed : speed, forced: true);
     }
 
-    /// <inheritdoc/>
-    public override void RequestPause() => Ask(paused: true, OwnSpeed);
+    /// <summary>
+    /// Holds the pause. Nothing from a player who is no admin in free clans: the server takes the pause out of the request (<c>CommandGate</c>), which
+    /// would leave a vote for a speed.
+    /// </summary>
+    public override void RequestPause()
+    {
+        if (CurrentSnapshot.Viewer.Mode != PlayerMode.FreeClans || MayCheat) Ask(paused: true, OwnSpeed);
+    }
 
     /// <summary>
-    /// Takes back this player's pause, or holds the pause, whatever the others ask: the world stays paused while any other player holds it.
+    /// Takes back this player's pause, or holds the pause, whatever the others ask: the world stays paused while any other player holds it. The vote
+    /// it had before the pause stands again: its speed, or none.
     /// </summary>
     public override void RequestTogglePause()
     {
-        bool holdsPause = OwnVote() is { Paused: true };
-        Ask(!holdsPause, OwnSpeed);
+        if (OwnVote() is not { Paused: true }) RequestPause();
+        else if (_pausedWithoutVote) Withdraw();
+        else Ask(paused: false, OwnSpeed);
     }
 
     /// <summary>
@@ -1113,6 +1224,8 @@ public sealed class ReplicaSession : ClientSession
     /// </summary>
     void Ask(bool paused, double speed, bool forced = false)
     {
+        var before = OwnVote();
+        if (paused && before is not { Paused: true }) _pausedWithoutVote = before is null;
         (_asked, _withdrawn, _voteSentAt) = (new(paused, speed) { Forced = forced }, false, Stopwatch.GetTimestamp());
         Enqueue(new SetTimeScale(paused, speed) { Forced = forced, Tick = CommandTick });
     }
@@ -1251,6 +1364,7 @@ public sealed class ReplicaSession : ClientSession
             near?.Gigantic ?? 0, FormationDrag, SquadFormations, _events.ServerWanted)
         {
             HighlightReach = HighlightReach,
+            VoiceMuted = VoiceMuted,
         };
     }
 

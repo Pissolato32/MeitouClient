@@ -66,11 +66,18 @@ sealed class ModSettingsRows(SettingsMenu menu)
     readonly HashSet<string> _modGroupsSeen = [];
 
     /// <summary>
-    /// Restore defaults: every mod's settings back to their defaults, and no saved value kept (also of mods not loaded now).
+    /// Restore defaults: every mod's settings back to their defaults, and no saved value kept (also of mods not loaded now). On a server the
+    /// server-wide ones reset the player's own value, and the server's only for its host.
     /// </summary>
     internal void ResetModSettings()
     {
-        foreach (var group in menu.ModSettings()) ResetModGroup(group);
+        bool server = menu.Player.ServerSettings?.RestoresDefaults == true;
+        foreach (var setting in menu.ModSettings().SelectMany(group => group.Settings))
+        {
+            setting.ResetOwn();
+            if (!setting.Ruled || server) ChangeModSetting(setting, setting.Reset);
+        }
+
         menu.Config.ModSettings.Clear();
     }
 
@@ -289,7 +296,7 @@ sealed class ModSettingsRows(SettingsMenu menu)
         string id = GroupId(group);
         if (_modGroupsSeen.Add(id)) menu.Grouping.OpenGroups.Add(id);
         bool open = menu.Grouping.OpenGroups.Contains(id);
-        bool changed = group.Settings.Any(s => !s.IsDefault);
+        bool changed = group.Settings.Any(s => Changed(s, null));
         Action? reset = changed ? () => ResetModGroup(group) : null;
         lines.Add(new(-1, new(label, "", Changed: changed, Raw: id, Open: open, GroupId: id, Reset: reset)));
         if (!open) return;
@@ -309,7 +316,8 @@ sealed class ModSettingsRows(SettingsMenu menu)
         {
             if (setting.SubGroup.Length == 0)
             {
-                rows.Add(ModSettingEntry(setting, set.Parent, set.Depth, set.Look) with { Tag = set.Tag });
+                var entry = ModSettingEntry(setting, set.Parent, set.Depth, set.Look);
+                rows.Add(entry with { Tag = entry.Tag ?? set.Tag });
                 continue;
             }
 
@@ -336,7 +344,7 @@ sealed class ModSettingsRows(SettingsMenu menu)
         var header = head is null
             ? new SettingsMenu.Entry(set.Group.Shown(subGroup), "", Raw: id, Open: open)
             : ModSettingEntry(head, set.Parent, set.Depth, set.Look) with { Open = under.Count > 0 ? open : null };
-        rows.Add(header with { Changed = changed.Count > 0, GroupId = id, Reset = reset, Depth = set.Depth, Tag = set.Tag });
+        rows.Add(header with { Changed = changed.Count > 0, GroupId = id, Reset = reset, Depth = set.Depth, Tag = header.Tag ?? set.Tag });
         if (!open) return;
 
         foreach (var member in under) rows.Add(ModSettingEntry(member, id, set.Depth + 1, set.Look));
@@ -348,9 +356,16 @@ sealed class ModSettingsRows(SettingsMenu menu)
     static bool AgainstLook(ModSetting setting, HashSet<string>? look) => look is not null && setting.Look && setting.Kind != ModSettingKind.Action;
 
     /// <summary>
-    /// Whether a setting's row is marked as changed: off the active preset's value for a row marked against the look, else off its default.
+    /// Whether a setting's row is marked as changed: off the active preset's value for a row marked against the look, else off its default. A row
+    /// the server decides never is, so no reset touches it.
     /// </summary>
-    static bool Changed(ModSetting setting, HashSet<string>? look) =>
+    bool Changed(ModSetting setting, HashSet<string>? look) =>
+        !ServerRuled(setting) && Differs(setting, look);
+
+    /// <summary>
+    /// Whether the value is not the one <see cref="ResetSetting"/> goes back to.
+    /// </summary>
+    static bool Differs(ModSetting setting, HashSet<string>? look) =>
         AgainstLook(setting, look) ? look!.Contains(LookModSettings.KeyOf(setting)) : !setting.IsDefault;
 
     /// <summary>
@@ -387,7 +402,7 @@ sealed class ModSettingsRows(SettingsMenu menu)
         var shown = setting.Group;
         var entry = new SettingsMenu.Entry(shown.Shown(setting.Label), shown.Shown(setting.Hint), Changed: Changed(setting, look), Raw: raw,
             Depth: depth, Reset: () => ResetSetting(setting, look));
-        return setting.Kind switch
+        entry = setting.Kind switch
         {
             ModSettingKind.Switch => entry with { Toggle = new Toggle(raw, () => setting.Get() is true, v => SetModSetting(setting, v)) },
             ModSettingKind.Slider => entry with { Slider = ModSlider(setting, raw) },
@@ -395,7 +410,23 @@ sealed class ModSettingsRows(SettingsMenu menu)
             ModSettingKind.Action => entry with { Run = () => ChangeModSetting(setting, setting.Press), RunLabel = shown.Shown(setting.Button) },
             _ => entry with { Choice = new(() => ShownOptions(setting), () => setting.Choice, i => SetModSetting(setting, setting.Options[i])) },
         };
+        return ServerRuled(setting) ? RuledEntry(entry) : entry;
     }
+
+    /// <summary>
+    /// <paramref name="entry"/> greyed and tagged as the server's, with no reset and a text box that takes no typing.
+    /// </summary>
+    static SettingsMenu.Entry RuledEntry(SettingsMenu.Entry entry) => HostRuledRows.Locked(entry, HostRuledRows.Tag) with
+    {
+        Reset = null,
+        Text = entry.Text is null ? null : entry.Text with { Set = _ => { } },
+    };
+
+    /// <summary>
+    /// Whether the server this game plays on decides <paramref name="setting"/>, this player being neither its host nor an admin
+    /// (docs/modding.md "Server-wide settings").
+    /// </summary>
+    bool ServerRuled(ModSetting setting) => setting.Ruled && menu.Player.ServerSettings?.MayChange != true;
 
     /// <summary>
     /// A free text setting's box; its key is the row's, so two mods' texts of one name stay apart.
@@ -425,7 +456,7 @@ sealed class ModSettingsRows(SettingsMenu menu)
     /// </summary>
     void ResetModGroup(ModSettingsGroup group)
     {
-        foreach (var setting in group.Settings) ChangeModSetting(setting, setting.Reset);
+        foreach (var setting in group.Settings.Where(setting => !ServerRuled(setting))) ChangeModSetting(setting, setting.Reset);
     }
 
     /// <summary>
@@ -439,16 +470,7 @@ sealed class ModSettingsRows(SettingsMenu menu)
     /// </summary>
     void ChangeModSetting(ModSetting setting, Action change)
     {
-        try
-        {
-            change();
-        }
-        catch (Exception e)
-        {
-            Console.Error.WriteLine($"mod       {setting.Group.ModId}: setting '{setting.Key}' failed: {e}");
-            Content.CodeModFaults.Tell(setting.Group.ModId, e);
-            menu.Notice = $"{setting.Group.Name}: {e.GetBaseException().Message}";
-        }
+        if (setting.Guarded(change) is { } e) menu.Notice = $"{setting.Group.Name}: {e.GetBaseException().Message}";
 
         menu.Config.KeepModSetting(setting);
     }

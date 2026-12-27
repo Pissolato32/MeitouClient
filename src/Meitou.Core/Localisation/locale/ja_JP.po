@@ -67,9 +67,6 @@ msgstr "Steamのライブラリが見つかりません: {1}"
 msgid "Steam is still downloading the items. Try again in a moment."
 msgstr "Steamはまだアイテムをダウンロード中です。しばらくしてからもう一度お試しください。"
 
-msgid " (Vulkan loader missing)"
-msgstr " （Vulkan ローダーがありません）"
-
 msgid " (as the game)"
 msgstr " （ゲームと同じ）"
 
@@ -353,8 +350,8 @@ msgstr "アンビエントオクルージョンの手法"
 msgid "Ambient occlusion type"
 msgstr "アンビエントオクルージョンの種類"
 
-msgid "An HDR10 picture for an HDR display (turn HDR on in Windows first). Not with frame generation."
-msgstr "HDR ディスプレイ用の HDR10 映像（先に Windows で HDR をオンに）。フレーム生成とは併用不可。"
+msgid "An HDR10 picture for an HDR display (turn HDR on in Windows first)."
+msgstr "HDR ディスプレイ用の HDR10 映像（先に Windows で HDR をオンに）。"
 
 msgid "An animal in a cage or on a pole breathes, looks around and lies down when knocked out. In the game it stands frozen there, since the cage's poses are for people only."
 msgstr "檻や柱の動物は呼吸し、周りを見回し、気絶すると横たわります。ゲームでは檻のポーズが人間専用のため、そこで固まって立っています。"
@@ -434,23 +431,8 @@ msgstr "自動"
 msgid "Auto (recommended)"
 msgstr "自動（推奨）"
 
-msgid "Auto uses Vulkan when MoltenVK is installed, otherwise Metal."
-msgstr "自動は MoltenVK がインストールされていれば Vulkan、そうでなければ Metal を使います。"
-
-msgid "Auto uses Vulkan when MoltenVK is installed, otherwise Metal. This overrides --renderer in Launch arguments."
-msgstr "自動は MoltenVK がインストールされていれば Vulkan、そうでなければ Metal を使います。起動引数の --renderer より優先されます。"
-
 msgid "Auto: about a third of this Mac's memory, from 5120 to 10240 MB, so a larger Mac keeps more resident."
 msgstr "自動：この Mac のメモリの約 3 分の 1、5120〜10240 MB。大きな Mac ほど多くを常駐させます。"
-
-msgid "Auto: {1} (Vulkan loader found)."
-msgstr "自動：{1}（Vulkan ローダーあり）。"
-
-msgid "Auto: {1} (no Vulkan loader)."
-msgstr "自動：{1}（Vulkan ローダーなし）。"
-
-msgid "Auto: {1}."
-msgstr "自動：{1}。"
 
 msgid "Automatic"
 msgstr "自動"
@@ -593,6 +575,36 @@ msgstr "コンテナ"
 msgid "COPY LINK"
 msgstr "リンクをコピー"
 
+msgid "OPEN LINK"
+msgstr "リンクを開く"
+
+msgid "Check my feedback for activity"
+msgstr "フィードバックの更新を確認"
+
+msgid "On the main menu, check your submitted GitHub feedback issues for new comments or status changes."
+msgstr "メインメニューで、送信した GitHub のフィードバック Issue に新しいコメントや状態変更がないか確認します。"
+
+msgid "NEW ACTIVITY ON YOUR FEEDBACK"
+msgstr "フィードバックに新しい動きがあります"
+
+msgid "There is new activity on your feedback on GitHub. Click a link to open it:"
+msgstr "GitHub のフィードバックに新しい動きがあります。リンクをクリックして開いてください："
+
+msgid "new comments"
+msgstr "新しいコメント"
+
+msgid "closed"
+msgstr "クローズ"
+
+msgid "reopened"
+msgstr "再開"
+
+msgid "new comments, closed"
+msgstr "新しいコメント、クローズ"
+
+msgid "new comments, reopened"
+msgstr "新しいコメント、再開"
+
 msgid "CREDITS"
 msgstr "クレジット"
 
@@ -679,9 +691,6 @@ msgstr "追跡"
 
 msgid "Check"
 msgstr "確認"
-
-msgid "Check again for a Vulkan loader"
-msgstr "Vulkan ローダーを再確認"
 
 msgid "Check for releases"
 msgstr "リリースを確認"
@@ -804,9 +813,6 @@ msgstr "コントラスト"
 msgid "Cooldown {1,num} seconds"
 msgstr "クールダウン {1,num} 秒"
 
-msgid "Copied '{1}' and opened brew.sh; install Homebrew, run it in Terminal, then press Check."
-msgstr "「{1}」をコピーし brew.sh を開きました。Homebrew をインストールしてターミナルで実行し、「確認」を押してください。"
-
 msgid "Copied to the clipboard."
 msgstr "クリップボードにコピーしました。"
 
@@ -815,9 +821,6 @@ msgstr "コピー"
 
 msgid "Copy all problems"
 msgstr "すべての問題をコピー"
-
-msgid "Copy the Homebrew command for Vulkan, or open brew.sh"
-msgstr "Vulkan 用の Homebrew コマンドをコピー、または brew.sh を開く"
 
 msgid "Could not delete the preset: {1}"
 msgstr "プリセットを削除できませんでした：{1}"
@@ -954,8 +957,8 @@ msgstr "植生がビルボード画像に切り替わる距離。"
 msgid "Distances"
 msgstr "距離"
 
-msgid "Distances, shadows, detail and Meitou's effects together, by class of graphics card. Low is the same as --low-end."
-msgstr "距離、影、詳細、Meitou のエフェクトをまとめて、グラフィックカードのクラスごとに設定します。低は --low-end と同じです。"
+msgid "Distances, shadows, detail and Meitou's effects together, by class of graphics card. Potato is the same as --low-end."
+msgstr "距離、影、詳細、Meitou のエフェクトをまとめて、グラフィックカードのクラスごとに設定します。「ポンコツ」は --low-end と同じです。"
 
 msgid "Distant towns"
 msgstr "遠くの町"
@@ -1086,6 +1089,9 @@ msgstr "露出"
 msgid "Extreme"
 msgstr "エクストリーム"
 
+msgid "Potato"
+msgstr "ポンコツ"
+
 msgid "Eye catchlights"
 msgstr "瞳のキャッチライト"
 
@@ -1101,8 +1107,11 @@ msgstr "盗品として売るアイテム"
 msgid "FSR 3"
 msgstr "FSR 3"
 
-msgid "FSR 3: any GPU, needs the FidelityFX library. DLSS: Windows with an RTX 40 or later, needs Streamline's frame generation DLLs."
-msgstr "FSR 3：どの GPU でも可、FidelityFX ライブラリが必要。DLSS：Windows で RTX 40 以降、Streamline のフレーム生成 DLL が必要。"
+msgid "FSR 4"
+msgstr "FSR 4"
+
+msgid "FSR 3: any GPU, needs the FidelityFX library. DLSS: Windows with an RTX 40 or later, needs Streamline's frame generation DLLs. FSR 4: RX 9000 or later, needs the optional ML frame generation library."
+msgstr "FSR 3：どの GPU でも可、FidelityFX ライブラリが必要。DLSS：Windows で RTX 40 以降、Streamline のフレーム生成 DLL が必要。 FSR 4: RX 9000 以降。オプションの機械学習フレーム生成ライブラリが必要。"
 
 msgid "Fade cloud shadows in fog, so foggy places stay lit."
 msgstr "霧の中では雲の影を弱め、霧の場所が明るいままになるようにします。"
@@ -1890,6 +1899,9 @@ msgstr "種類"
 msgid "Korean"
 msgstr "韓国語"
 
+msgid "Ukrainian"
+msgstr "ウクライナ語"
+
 msgid "LIMBS"
 msgstr "手足"
 
@@ -2061,8 +2073,8 @@ msgstr "カメラを見る"
 msgid "Loot into backpack"
 msgstr "略奪品をバックパックへ"
 
-msgid "Low holds off: {1}."
-msgstr "低ではオフのまま：{1}。"
+msgid "{1} holds off Meitou's: {2}."
+msgstr "{1} では Meitou 版をオフのまま：{2}。"
 
 msgid "Low impact"
 msgstr "影響小"
@@ -2070,8 +2082,8 @@ msgstr "影響小"
 msgid "Low power"
 msgstr "電力不足"
 
-msgid "Low quality applied: {1} off until you keep them on."
-msgstr "低品質を適用しました：オンに保つまで {1} はオフです。"
+msgid "{1} quality applied: Meitou's {2} off until you keep them on."
+msgstr "{1} の品質を適用しました：オンに保つまで Meitou 版の {2} はオフです。"
 
 msgid "Lower is cheaper and softer."
 msgstr "低いほど軽く柔らかくなります。"
@@ -2187,9 +2199,6 @@ msgstr "あなたの MOD の Meitou 移植版"
 msgid "Meitou {1} is not installed any more."
 msgstr "Meitou {1} はもうインストールされていません。"
 
-msgid "Meitou {1} started with {2}{3}."
-msgstr "Meitou {1} を {2}{3} で起動しました。"
-
 msgid "Meitou {1} started."
 msgstr "Meitou {1} を起動しました。"
 
@@ -2205,15 +2214,6 @@ msgstr "Meitou：オン"
 msgid "Mesh welding"
 msgstr "メッシュの溶接"
 
-msgid "Metal (native)"
-msgstr "Metal（ネイティブ）"
-
-msgid "Metal (native)."
-msgstr "Metal（ネイティブ）。"
-
-msgid "Metal is not available on this Mac; Auto uses Vulkan."
-msgstr "この Mac では Metal を使えません。自動は Vulkan を使います。"
-
 msgid "Metal memory budget"
 msgstr "Metal のメモリ予算"
 
@@ -2222,9 +2222,6 @@ msgstr "Metal のメモリ予算：自動。"
 
 msgid "Metal memory budget: {1} MB."
 msgstr "Metal のメモリ予算：{1} MB。"
-
-msgid "Metal needs an Apple-silicon Mac; choose Auto or Vulkan."
-msgstr "Metal には Apple シリコンの Mac が必要です。自動か Vulkan を選んでください。"
 
 msgid "Metal on buildings"
 msgstr "建物の金属"
@@ -2514,8 +2511,8 @@ msgstr "オブジェクト"
 msgid "Off (flat ambient)"
 msgstr "オフ（平坦な環境光）"
 
-msgid "Off at Low quality. Choose Meitou to keep it on at Low."
-msgstr "低品質ではオフ。低でもオンにするには Meitou を選んでください。"
+msgid "Off at Potato and Low quality. Choose Meitou to keep it on there."
+msgstr "「ポンコツ」と「低」の品質ではオフ。オンのままにするには Meitou を選んでください。"
 
 msgid "Offline: saved posts"
 msgstr "オフライン：保存済みの投稿"
@@ -2886,9 +2883,6 @@ msgstr "天候を適応的に下げた解像度で描画します。"
 msgid "Renderer"
 msgstr "レンダラー"
 
-msgid "Renderer: {1}; Play starts the game with it."
-msgstr "レンダラー：{1}。「プレイ」でこれを使ってゲームを起動します。"
-
 msgid "Rendering resolution as a share of the window's pixels, under the upscaler the preset chose (MetalFX at 0.40 at least). Only with Use Metal upscaling on."
 msgstr "ウィンドウのピクセルに対する描画解像度の割合。プリセットが選んだアップスケーラーの下で使われます（MetalFX は最低 0.40）。「Metal アップスケーリングを使う」がオンのときのみ。"
 
@@ -3131,9 +3125,6 @@ msgstr "設定"
 
 msgid "Settings   (Tab hides this)"
 msgstr "設定   （Tab で非表示）"
-
-msgid "Setup"
-msgstr "セットアップ"
 
 msgid "Sfx volume"
 msgstr "効果音の音量"
@@ -3453,8 +3444,8 @@ msgstr "このセーブから MOD とそのロード順を取り込む："
 msgid "Tech level:"
 msgstr "技術レベル："
 
-msgid "Bugs and other reports become public GitHub issues (with version, settings and load order); feature requests are posted to #suggestions on Discord."
-msgstr "バグやその他の報告は GitHub の公開 Issue（バージョン、設定、ロード順付き）になり、機能リクエストは Discord の #suggestions に投稿されます。"
+msgid "Tell us what went wrong or what you think. It becomes a public issue on GitHub, with your Meitou version, settings and load order."
+msgstr "何がうまくいかなかったか、ご意見をお聞かせください。Meitou のバージョン、設定、ロード順を添えて、GitHub の公開 Issue になります。"
 
 msgid "Temperature"
 msgstr "気温"
@@ -3486,11 +3477,8 @@ msgstr "テクスチャ品質 0-4（ゲーム）"
 msgid "Texture resolution; terrain changes need a restart."
 msgstr "テクスチャ解像度。地形の変更は再起動が必要です。"
 
-msgid "Thanks for the feedback! It is now issue #{1} on GitHub."
-msgstr "フィードバックありがとうございます！GitHub の Issue #{1} になりました。"
-
-msgid "Thanks for the feedback! It is now a post in #suggestions on Discord."
-msgstr "フィードバックありがとうございます！Discord の #suggestions に投稿されました。"
+msgid "Thanks for the feedback! It is now issue #{1} on GitHub:\n{2}\n\nPlease check in on it periodically in case we need more info to reproduce it."
+msgstr "フィードバックありがとうございます！GitHub の Issue #{1} になりました：\n{2}\n\n再現のために追加情報が必要な場合がありますので、定期的に確認してください。"
 
 msgid "That key is reserved. Choose another key, or Esc to cancel."
 msgstr "そのキーは予約されています。別のキーを選ぶか、Esc でキャンセルしてください。"
@@ -3509,12 +3497,6 @@ msgstr "プレイ中に右上に表示されるフィードバックボタン。
 
 msgid "The Rotate item control (the middle mouse button by default, Controls page) turns the inventory item on the mouse a quarter, or the item under the pointer in a character's grid, so long items fit across. Worn items are never turned. In the game items cannot be turned. From ErasmianFolly's GetRotatedIdiot."
 msgstr "アイテム回転の操作（デフォルトはマウス中ボタン、操作ページ）で、マウスで持っているインベントリのアイテム、またはキャラクターのグリッドでポインター下にあるアイテムを 90 度回転させ、長いアイテムを横向きに収めます。装備中のアイテムは回転しません。ゲームではアイテムを回転できません。ErasmianFolly の GetRotatedIdiot より。"
-
-msgid "The Vulkan loader is already installed. Select Vulkan to use it."
-msgstr "Vulkan ローダーはすでにインストールされています。使うには Vulkan を選択してください。"
-
-msgid "The Vulkan loader is not installed: run 'brew install molten-vk vulkan-loader' in a terminal, then Play again."
-msgstr "Vulkan ローダーがインストールされていません。ターミナルで 'brew install molten-vk vulkan-loader' を実行してから、もう一度プレイを押してください。"
 
 msgid "The Workshop sync could not be started."
 msgstr "ワークショップ の同期を開始できませんでした。"
@@ -3666,9 +3648,6 @@ msgstr "これらの依存関係は互いに矛盾しているため、何も移
 
 msgid "Thin grass stays visible far away instead of fading out. Off: as the original."
 msgstr "細い草がフェードアウトせず遠くまで見えます。オフ：オリジナルどおり。"
-
-msgid "This Meitou version does not include Metal; choose Vulkan or install a newer version."
-msgstr "この Meitou のバージョンには Metal が含まれていません。Vulkan を選ぶか、新しいバージョンをインストールしてください。"
 
 msgid "This Meitou version has no Metal renderer and no Vulkan loader; install a newer version or MoltenVK."
 msgstr "この Meitou のバージョンには Metal レンダラーも Vulkan ローダーもありません。新しいバージョンか MoltenVK をインストールしてください。"
@@ -3933,15 +3912,6 @@ msgstr "声の音量。"
 
 msgid "Volume of the weather and the world's ambience."
 msgstr "天候と世界の環境音の音量。"
-
-msgid "Vulkan (MoltenVK loader found)."
-msgstr "Vulkan（MoltenVK ローダーが見つかりました）。"
-
-msgid "Vulkan (MoltenVK)"
-msgstr "Vulkan（MoltenVK）"
-
-msgid "Vulkan loader found. Select Vulkan to use it."
-msgstr "Vulkan ローダーが見つかりました。使うには Vulkan を選択してください。"
 
 msgid "Wait for the download to finish first."
 msgstr "先にダウンロードが終わるまでお待ちください。"
@@ -4695,23 +4665,11 @@ msgstr "data/gamedata.base のあるフォルダ。"
 msgid "The folder with data/gamedata.base; Steam workshop mods found."
 msgstr "data/gamedata.base のあるフォルダ。Steam ワークショップの Mod が見つかりました。"
 
-msgid "Vulkan loader not found. Use Auto/Metal or install it with Setup."
-msgstr "Vulkan ローダーが見つかりません。Auto/Metal を使うか、セットアップでインストールしてください。"
-
-msgid "Vulkan loader not found. Install Homebrew and MoltenVK, or use Auto/Metal."
-msgstr "Vulkan ローダーが見つかりません。Homebrew と MoltenVK をインストールするか、Auto/Metal を使ってください。"
-
-msgid "The Vulkan loader is not installed: use Auto/Metal, or install MoltenVK from Settings > Setup."
-msgstr "Vulkan ローダーがインストールされていません：Auto/Metal を使うか、設定 > セットアップから MoltenVK をインストールしてください。"
-
 msgid "Not found. Browse to your Kenshi folder (it contains data/gamedata.base)."
 msgstr "見つかりません。Kenshi のフォルダ（data/gamedata.base を含む）を選んでください。"
 
 msgid "Not a Kenshi folder: data/gamedata.base not found."
 msgstr "Kenshi のフォルダではありません：data/gamedata.base が見つかりません。"
-
-msgid "Vulkan loader not found; choose Auto/Metal, or install it later in Settings."
-msgstr "Vulkan ローダーが見つかりません。Auto/Metal を選ぶか、後で設定からインストールしてください。"
 
 msgctxt "save notice"
 msgid "Loaded"
@@ -5257,6 +5215,12 @@ msgstr "簡易地形シェーディング"
 msgid "Faster ground for weak graphics: one biome and two texture layers a pixel, no bump detail. Blends between biomes show harder edges."
 msgstr "性能の低いグラフィック向けに地面を高速化します。1ピクセルあたり1つのバイオームと2つのテクスチャ層のみで、凹凸の詳細はありません。バイオームの境目がくっきりします。"
 
+msgid "Simple shadow filter"
+msgstr "簡易影フィルター"
+
+msgid "Faster shadows for weak graphics: 4 samples a pixel instead of 12. Edges are smooth instead of grainy."
+msgstr "性能の低いグラフィック向けに影を高速化します。1ピクセルあたりのサンプル数が12から4に減ります。影の縁はざらつかず滑らかになります。"
+
 #. machine-translated
 msgid "Loading the target builds..."
 msgstr "対象ビルドを読み込み中..."
@@ -5576,10 +5540,6 @@ msgstr "ゲームは {2} の実行 {3} で終了コード {1} で停止しまし
 #. machine-translated
 msgid "The game wrote no result.json into {1}; its log is {2}"
 msgstr "ゲームは {1} に result.json を書きませんでした。ログは {2} です"
-
-#. machine-translated
-msgid "The Vulkan loader is not installed: run 'brew install molten-vk vulkan-loader' in a terminal, then try again."
-msgstr "Vulkan ローダーがインストールされていません: ターミナルで 'brew install molten-vk vulkan-loader' を実行してから、もう一度試してください。"
 
 #. machine-translated
 msgid "The game did not start."
@@ -5996,8 +5956,8 @@ msgid "• Windowed 1920×1080, Vulkan, VSync & frame limit off, HDR off"
 msgstr "• ウィンドウ 1920×1080、Vulkan、垂直同期・FPS上限オフ、HDRオフ"
 
 #. machine-translated
-msgid "• Chosen quality tier (Meitou look), TAA at 100% scale (Low: no AA at 83%), no upscaler"
-msgstr "• 選択した品質ティア（Meitou ルック）、TAA 100% スケール（低: AA なし 83%）、アップスケーラーなし"
+msgid "• Chosen quality tier (Meitou look), TAA at 100% scale (Low: FXAA, Potato: no AA at 75%), no upscaler"
+msgstr "• 選択した品質ティア（Meitou ルック）、TAA 100% スケール（低: FXAA、ポンコツ: AA なし 75%）、アップスケーラーなし"
 
 #. machine-translated
 msgid "• Ray tracing only on Ultra and Extreme"
@@ -6944,6 +6904,15 @@ msgstr "自動サイズ"
 
 msgid "Reset the squad bar size to fit the current squad automatically."
 msgstr "部隊バーのサイズを現在の部隊に合わせて自動調整に戻します。"
+
+msgid "Default height"
+msgstr "標準の高さ"
+
+msgid "Reset the inspector to its default height."
+msgstr "インスペクターを標準の高さに戻します。"
+
+msgid "Drag the top or bottom edge to resize."
+msgstr "上端または下端をドラッグしてサイズを変更します。"
 
 msgid "Drag edge or corner to resize."
 msgstr "端または角をドラッグしてサイズを変更します。"
@@ -7968,8 +7937,8 @@ msgstr "製作可能なアイテムがありません。設計図を購入する
 msgid "No research available"
 msgstr "利用可能な研究はありません"
 
-msgid "No research queued. Double-click an available parchment node or use Queue Research."
-msgstr "研究キューは空です。研究可能な羊皮紙ノードをダブルクリックするか、研究を追加してください。"
+msgid "No research queued. Click an available parchment node or use Queue Research."
+msgstr "研究キューは空です。研究可能な羊皮紙ノードをクリックするか、研究を追加してください。"
 
 msgid "Queue"
 msgstr "キュー"
@@ -8592,6 +8561,15 @@ msgstr "---所有物の申し出---"
 msgid "The host gave this faction to {1}."
 msgstr "ホストがこの勢力を{1}に渡しました。"
 
+msgid "The server stops in {1}."
+msgstr "サーバーは{1}後に停止します。"
+
+msgid "The server stops in {1}: {2}"
+msgstr "サーバーは{1}後に停止します：{2}"
+
+msgid "The server is not stopping after all."
+msgstr "サーバーの停止は取り消されました。"
+
 msgid "{1} joined the game."
 msgstr "{1}がゲームに参加しました。"
 
@@ -8864,6 +8842,9 @@ msgstr "今日のメッセージ"
 
 msgid "PvP zone: {1}"
 msgstr "PvPゾーン: {1}"
+
+msgid "Left PvP zone: {1}"
+msgstr "PvPゾーンを離れました: {1}"
 
 msgid "Characters standing in the PvP zone may attack and rob each other without a war, and doing so starts none."
 msgstr "PvPゾーンにいるキャラクター同士は、戦争中でなくても互いに攻撃し強奪でき、それによって戦争は始まりません。"
@@ -9263,6 +9244,12 @@ msgstr "このカウンターの在庫から {1} を単価 c.{2} で販売しま
 msgid "Sells"
 msgstr "販売"
 
+msgid "Sells:"
+msgstr "販売:"
+
+msgid "Buys:"
+msgstr "買取:"
+
 msgid "Set a unit price above 0 first."
 msgstr "まず単価を 0 より大きく設定してください。"
 
@@ -9463,6 +9450,9 @@ msgstr "---連れて行くキャラクター---"
 
 msgid "Leave this faction and choose which characters to take into your new clan."
 msgstr "この派閥を離脱し、新しいクランに連れて行くキャラクターを選びます。"
+
+msgid "The character leaves for good with everything it carries and becomes an NPC. To take your characters out of this faction, use Leave faction on the Clan tab instead."
+msgstr "このキャラクターは所持品をすべて持ったまま完全に離脱し、NPCになります。自分のキャラクターを連れてこの勢力を離れるには、クランタブの「勢力を離れる」を使ってください。"
 
 msgid "Confirm leave"
 msgstr "離脱を確定"
@@ -9671,6 +9661,9 @@ msgstr "門:"
 msgid "Reclaimed by eminent domain in {1,num} hours; your faction is paid c.{2,num}. Empty it before then."
 msgstr "{1,num}時間後に収用され、あなたの勢力にc.{2,num}が支払われます。それまでに中を空にしてください。"
 
+msgid "Expires in:"
+msgstr "消滅まで："
+
 msgid "Reclaimed in:"
 msgstr "収用まで:"
 
@@ -9840,6 +9833,9 @@ msgid "Equipped"
 msgstr "装備中"
 
 msgid "Outpost"
+msgstr "拠点"
+
+msgid "Outposts"
 msgstr "拠点"
 
 msgid "Near {1}"
@@ -10209,6 +10205,21 @@ msgstr "紐付け解除"
 msgid "Unlink the chest from its bed before setting its own rent."
 msgstr "個別の賃料を設定する前に、収納箱とベッドの紐付けを解除してください。"
 
+msgid "Dynamic hair fitting"
+msgstr "動的ヘアフィット"
+
+msgid "Vanilla Hair Culling"
+msgstr "バニラ準拠の髪非表示"
+
+msgid "Dynamic Hair Fitting"
+msgstr "動的ヘアフィット"
+
+msgid "the game hides a character's whole hair mesh under almost every hat; Meitou fits hair inside open hats, crowns and hoods with a cached 3D signed distance field while keeping full helmets hidden (docs/character-renderer.md \"Dynamic hair fitting\")"
+msgstr "元のゲームではほとんどの帽子で髪メッシュ全体が非表示になりますが、Meitouではキャッシュされた3D符号付き距離場を使って開いた帽子・冠・フードの内側に髪を収め、フルフェイス兜では引き続き髪を隠します (docs/character-renderer.md \"Dynamic hair fitting\")"
+
+msgid "Fit hair procedurally under open hats, crowns and hoods instead of hiding it completely; full helmets still hide hair."
+msgstr "開いた帽子・冠・フードの下で髪を完全に隠さずプロシージャルに収めます。フルフェイス兜では引き続き髪を非表示にします。"
+
 msgid "[online]"
 msgstr "[オンライン]"
 
@@ -10220,6 +10231,12 @@ msgstr "プレイヤー: {1}"
 
 msgid "Hide slot"
 msgstr "スロットを非表示"
+
+msgid "Hide hair"
+msgstr "髪を非表示"
+
+msgid "Show hair"
+msgstr "髪を表示"
 
 msgid "Show slot"
 msgstr "スロットを表示"
@@ -10308,6 +10325,9 @@ msgstr "こちらも宣戦布告すると戦争が始まります。"
 msgid "Age"
 msgstr "年齢"
 
+msgid "This player is an admin of this server"
+msgstr "このプレイヤーはこのサーバーの管理者です"
+
 msgid "This player is carrying a Meitou weapon"
 msgstr "このプレイヤーは Meitou 武器を所持しています"
 
@@ -10317,8 +10337,8 @@ msgstr "同僚を待っています"
 msgid "Machine volume"
 msgstr "機械の音量"
 
-msgid "Volume of the working machines' hum and grinding: drills, wells, generators, wind generators, batteries, processors, stills, looms, benches and lamps (the game: 100%)."
-msgstr "稼働中の機械のうなりや研削音の音量：ドリル、井戸、発電機、風力発電機、バッテリー、加工機、蒸留器、織機、作業台、ランプ（ゲーム：100%）。"
+msgid "Volume of the working machines' hum and grinding: drills, wells, generators, wind generators, batteries, processors, stills, looms, benches, ovens, lamps and miners (the game: 100%)."
+msgstr "稼働中の機械のうなりや研削音の音量：ドリル、井戸、発電機、風力発電機、バッテリー、加工機、蒸留器、織機、作業台、オーブン、ランプ、採掘者（ゲーム：100%）。"
 
 msgid "Meitou needs a graphics card with Vulkan 1.3 and found none it can use. Update your graphics card's driver; some older cards cannot run Meitou. log.txt lists each graphics device and why it was skipped."
 msgstr "Meitouには Vulkan 1.3 対応のグラフィックカードが必要ですが、使えるものが見つかりませんでした。グラフィックカードのドライバーを更新してください。古いカードでは Meitou を実行できない場合があります。log.txt に各グラフィックデバイスと、それが使われなかった理由が記録されています。"
@@ -10446,6 +10466,12 @@ msgstr "{1} · 音声ミュート"
 msgid "voice muted"
 msgstr "音声ミュート"
 
+msgid "{1} · mic muted"
+msgstr "{1} · マイクミュート"
+
+msgid "mic muted"
+msgstr "マイクミュート"
+
 msgid "Voice volume"
 msgstr "ボイス音量"
 
@@ -10493,6 +10519,21 @@ msgstr "入力デバイス"
 
 msgid "The microphone used for multiplayer proximity voice chat. Automatic: the system's default input."
 msgstr "マルチプレイの近接ボイスチャットに使うマイク。自動: システムの既定の入力。"
+
+msgid "Same as game"
+msgstr "ゲームと同じ"
+
+msgid "Voice output device"
+msgstr "ボイス出力デバイス"
+
+msgid "Optional separate speakers or headphones for multiplayer proximity voice chat. Same as game: play through the main Output device."
+msgstr "マルチプレイの近接ボイスチャット用の別スピーカーまたはヘッドホン（任意）。ゲームと同じ: メインの出力デバイスから再生。"
+
+msgid "Indoor voice muffling"
+msgstr "屋内の音声こもり"
+
+msgid "How much proximity voice chat is muffled across building walls (inside vs outside, or in different buildings). 0%: off."
+msgstr "建物の壁越し（屋内と屋外、または別の建物同士）に近接ボイスチャットがどの程度こもるか。0%: オフ。"
 
 msgid "On a server: hold to talk on proximity voice chat (Push to talk mode)."
 msgstr "サーバー上: 長押しで近接ボイスチャットに発言します（プッシュ・トゥ・トーク）。"
@@ -10863,6 +10904,9 @@ msgstr "この販売カウンターで取引し市場タブで出品を見られ
 msgid "Who may work here, haul to and from it, and use its inventory and crafting queue. Private: only your faction. Ally: permanent allies. Coalition: allies and coalition mates. Public: everyone."
 msgstr "ここで作業・運搬し、インベントリや製作キューを使える対象。非公開：自派閥のみ。同盟：恒久同盟。連合：同盟と連合メンバー。公開：全員。"
 
+msgid "Who may use this bed. Private: only your faction. Ally: permanent allies. Coalition: allies and coalition mates. Public: everyone."
+msgstr "このベッドを使える対象。非公開：自派閥のみ。同盟：恒久同盟。連合：同盟と連合メンバー。公開：全員。"
+
 msgid "Your coalition has reached the server faction limit."
 msgstr "あなたの連合はサーバーの派閥上限に達しています。"
 
@@ -11142,8 +11186,8 @@ msgstr "ボス1体に同時に近接攻撃を仕掛けられる最大人数。"
 msgid "Boss respawn"
 msgstr "ボスの復活"
 
-msgid "A unique character dead or imprisoned for this many game hours is made again (0: never)."
-msgstr "ユニークキャラクターが死亡または投獄されてからこのゲーム内時間が経つと、新しく作られます（0: なし）。"
+msgid "A unique character dead, imprisoned or unconscious for this many game hours is made again (0: never)."
+msgstr "ユニークキャラクターが死亡、投獄、気絶のいずれかの状態になってからこのゲーム内時間が経つと、新しく作られます（0: なし）。"
 
 msgid "Boss pursuit radius"
 msgstr "ボスの追跡範囲"
@@ -11168,6 +11212,12 @@ msgstr "巣の復活"
 
 msgid "A wiped-out nest stands again after this many game hours (0: never)."
 msgstr "全滅した巣は、このゲーム内時間が経つと復活します（0: なし）。"
+
+msgid "Relocate nests"
+msgstr "巣の位置を変更"
+
+msgid "When nests respawn, try a new spot in the same zone."
+msgstr "巣が再出現するときに、同じゾーン内で別の場所を探します。"
 
 msgid "Loot respawn"
 msgstr "戦利品の再配置"
@@ -11268,6 +11318,33 @@ msgstr "オフラインのクランを凍結"
 msgid "A clan with no player online is suspended, its characters and buildings protected."
 msgstr "オンラインのプレイヤーがいないクランは停止し、キャラクターと建物が保護されます。"
 
+msgid "Spawn raids near outposts"
+msgstr "襲撃部隊が前哨基地の近くに出現"
+
+msgid "After the countdown, raiders appear outside the targeted outpost and approach on foot."
+msgstr "カウントダウンが終わると、襲撃部隊が標的の前哨基地の外に出現し、徒歩で接近します。"
+
+msgid "Raid strength"
+msgstr "襲撃の強さ"
+
+msgid "Each extra outpost adds {1}% to raid strength, up to {2}."
+msgstr "拠点が1つ増えるごとに襲撃の強さが{1}%上がります。上限は{2}です。"
+
+msgid "Each tier adds {1}% to raids on that outpost."
+msgstr "拠点のレベルが1上がるごとに、その拠点への襲撃が{1}%強くなります。"
+
+msgid "Raids use the server's base strength."
+msgstr "襲撃の強さはサーバーの基本設定に従います。"
+
+msgid "{1}-{2}"
+msgstr "{1}～{2}"
+
+msgid "Raid size"
+msgstr "襲撃規模"
+
+msgid "Raids seek 50% more fighters per extra outpost the clan owns or per tier of the target, up to triple strength."
+msgstr "クランの拠点が1つ増えるごと、または標的の拠点のレベルが1上がるごとに、襲撃側が集める兵力の目標が50%ずつ増えます。上限は通常の3倍です。"
+
 msgid "No raids on offline clans"
 msgstr "オフラインのクランへの襲撃なし"
 
@@ -11364,6 +11441,9 @@ msgstr "クランのゲームは協力に戻せません。"
 msgid "Overridden by host"
 msgstr "ホストの設定が優先"
 
+msgid "Set when hosting starts"
+msgstr "ホスト開始時に決定"
+
 msgid "Rule"
 msgstr "ルール"
 
@@ -11438,12 +11518,6 @@ msgstr "お気に入り"
 
 msgid "Favorite"
 msgstr "お気に入り登録"
-
-msgid "Pin server"
-msgstr "サーバーをピン留め"
-
-msgid "Unpin server"
-msgstr "ピン留めを解除"
 
 msgid "Remove favorite"
 msgstr "お気に入りから削除"
@@ -11547,11 +11621,23 @@ msgstr "NPCの装備補充"
 msgid "An NPC whose worn gear a player took gets clothes, armour and weapons again after this many game hours (0: never)."
 msgstr "プレイヤーに装備を奪われたNPCは、指定のゲーム内時間後に服・防具・武器を再び身に着けます（0：なし）。"
 
+msgid "Boss gear respawn"
+msgstr "ボスの装備補充"
+
+msgid "A looted or partially looted unique boss re-gears emptied slots after this many game hours unless kidnapped (0: never)."
+msgstr "装備をすべてまたは一部奪われたユニークボスは、拉致されていない限り指定のゲーム内時間後に空いた枠を再装備します（0：なし）。"
+
 msgid "Bar recruit respawn"
 msgstr "酒場の新兵補充"
 
 msgid "Depleted generic bar recruit squads in living towns are replenished after this many game hours (0: never)."
 msgstr "存続中の町で減った一般の酒場新兵部隊は、指定のゲーム内時間後に補充されます（0：なし）。"
+
+msgid "Bar recruit despawn"
+msgstr "酒場の新兵消滅"
+
+msgid "Unhired generic bar recruits in living towns despawn after this many game hours to free their slot (0: never)."
+msgstr "存続中の町で雇われていない一般の酒場新兵は、指定のゲーム内時間後に消滅して枠を空けます（0：なし）。"
 
 msgid "Offer to spar"
 msgstr "手合わせを申し込む"
@@ -11570,6 +11656,12 @@ msgstr "手合わせを無効化"
 
 msgid "Disable one-on-one sparring between clans."
 msgstr "異なるクランのメンバー同士の一対一の手合わせを無効にします。"
+
+msgid "Sparring XP"
+msgstr "手合わせの経験値"
+
+msgid "Multiplier on combat XP gained while sparring (0: none, 1: normal)."
+msgstr "手合わせで得られる戦闘経験値の倍率（0: なし、1: 通常）。"
 
 msgid "Kenshi game files differ"
 msgstr "Kenshi のゲームファイルが異なります"
@@ -11974,3 +12066,4018 @@ msgstr "ひげ"
 
 msgid "EXTRAS"
 msgstr "おまけ"
+
+msgid "Santa gi"
+msgstr "サンタの道着"
+
+msgid "Santa trousers"
+msgstr "サンタのズボン"
+
+msgid "Snow everywhere"
+msgstr "全域で降雪"
+
+msgid "Overcast skies"
+msgstr "曇り空"
+
+msgid "Christmas tree"
+msgstr "クリスマスツリー"
+
+msgid "Snowman"
+msgstr "雪だるま"
+
+msgid "Christmas lights"
+msgstr "クリスマスの電飾"
+
+msgid "Ashlands Christmas menu"
+msgstr "アッシュランドのクリスマスメニュー"
+
+msgid "Menu and HUD lights"
+msgstr "メニューとHUDの電飾"
+
+msgid "Wrap dropped items"
+msgstr "落としたアイテムを包装"
+
+msgid "Santa hats"
+msgstr "サンタ帽"
+
+msgid "White beards"
+msgstr "白ひげ"
+
+msgid "Santa's sleigh"
+msgstr "サンタのそり"
+
+msgid "Sleigh trails"
+msgstr "そりの光跡"
+
+msgid "Sleigh bells"
+msgstr "そりの鈴"
+
+msgid "Garru team"
+msgstr "ガルのそり引き"
+
+msgid "Embark"
+msgstr "乗る"
+
+msgid "Disembark"
+msgstr "降りる"
+
+msgid "Load passenger"
+msgstr "乗客を乗せる"
+
+msgid "Unload passenger"
+msgstr "乗客を降ろす"
+
+msgid "You can turn off Christmas effects in Settings > Extras."
+msgstr "クリスマスの演出は「設定」>「おまけ」でオフにできます。"
+
+msgid "Enable snow + overcast"
+msgstr "雪と曇り空をオンにする"
+
+msgid "Disable all"
+msgstr "すべてオフにする"
+
+msgid "Joined channel [{1}]."
+msgstr "チャンネル [{1}] に参加しました。"
+
+msgid "Created channel [{1}]."
+msgstr "チャンネル [{1}] を作成しました。"
+
+msgid "Left channel [{1}]."
+msgstr "チャンネル [{1}] から退出しました。"
+
+msgid "Channel [{1}] was deleted."
+msgstr "チャンネル [{1}] は削除されました。"
+
+msgid "{1} invited you to channel [{2}]. Type /join \"{2}\" to join."
+msgstr "{1} からチャンネル [{2}] に招待されました。/join \"{2}\" で参加できます。"
+
+msgid "Invited {1} to [{2}]."
+msgstr "{1} を [{2}] に招待しました。"
+
+msgid "You were kicked from channel [{1}] by {2}."
+msgstr "{2} によってチャンネル [{1}] からキックされました。"
+
+msgid "Kicked {1} from [{2}]."
+msgstr "{1} を [{2}] からキックしました。"
+
+msgid "Updated settings for channel [{1}]."
+msgstr "チャンネル [{1}] の設定を更新しました。"
+
+msgid "Channel [{1}] does not exist."
+msgstr "チャンネル [{1}] は存在しません。"
+
+msgid "Channel [{1}] already exists."
+msgstr "チャンネル [{1}] はすでに存在します。"
+
+msgid "Invalid channel name: {1}."
+msgstr "無効なチャンネル名: {1}。"
+
+msgid "Wrong password for channel [{1}]."
+msgstr "チャンネル [{1}] のパスワードが違います。"
+
+msgid "Channel [{1}] is invite-only."
+msgstr "チャンネル [{1}] は招待制です。"
+
+msgid "You were kicked from [{1}] and need a new invite to rejoin."
+msgstr "[{1}] からキックされたため、再参加には新しい招待が必要です。"
+
+msgid "You cannot leave channel [{1}]."
+msgstr "チャンネル [{1}] からは退出できません。"
+
+msgid "You do not have permission to manage [{1}]."
+msgstr "[{1}] を管理する権限がありません。"
+
+msgid "Player-created channels are disabled on this server."
+msgstr "このサーバーではプレイヤー作成チャンネルが無効です。"
+
+msgid "Channel limit reached."
+msgstr "チャンネル数の上限に達しました。"
+
+msgid "Player '{1}' is not online."
+msgstr "プレイヤー '{1}' はオンラインではありません。"
+
+msgid "You cannot kick {1} from [{2}]."
+msgstr "{1} を [{2}] からキックすることはできません。"
+
+msgid "You are not in channel [{1}]."
+msgstr "チャンネル [{1}] に参加していません。"
+
+msgid "Leaving Global chat is disabled on this server."
+msgstr "このサーバーでは全体チャットからの退出は無効です。"
+
+msgid "The server could not save channel changes."
+msgstr "サーバーはチャンネルの変更を保存できませんでした。"
+
+msgid "You are already in channel [{1}]."
+msgstr "すでにチャンネル [{1}] に参加しています。"
+
+msgid "{1} is already in channel [{2}]."
+msgstr "{1} はすでにチャンネル [{2}] に参加しています。"
+
+msgid "That channel password is too long."
+msgstr "そのチャンネルのパスワードは長すぎます。"
+
+msgid "Channel action failed."
+msgstr "チャンネル操作に失敗しました。"
+
+msgid "default"
+msgstr "デフォルト"
+
+msgid "invite"
+msgstr "招待"
+
+msgid "password"
+msgstr "パスワード"
+
+msgid "Usage: /join name [password]"
+msgstr "使い方: /join 名前 [パスワード]"
+
+msgid "Usage: /leave name"
+msgstr "使い方: /leave 名前"
+
+msgid "Usage: /delete name"
+msgstr "使い方: /delete 名前"
+
+msgid "Usage: /invite name player"
+msgstr "使い方: /invite 名前 プレイヤー"
+
+msgid "Usage: /kick name player"
+msgstr "使い方: /kick 名前 プレイヤー"
+
+msgid "Usage: /password name [password]"
+msgstr "使い方: /password 名前 [パスワード]"
+
+msgid "Global (joined)"
+msgstr "グローバル (参加中)"
+
+msgid "Global (hidden)"
+msgstr "グローバル (非表示)"
+
+msgid "No custom channels are available."
+msgstr "利用可能なカスタムチャンネルはありません。"
+
+msgid "joined"
+msgstr "参加中"
+
+msgid "not joined"
+msgstr "未参加"
+
+msgid "[{1}] ({2}, {3} online)"
+msgstr "[{1}] ({2}、オンライン {3})"
+
+msgid "Usage: /create name [password]"
+msgstr "使い方: /create 名前 [パスワード]"
+
+msgid "Usage: /channel <invite|default|optout> name <on|off>"
+msgstr "使い方: /channel <invite|default|optout> 名前 <on|off>"
+
+msgid "/channels opens the channels list; /channels list prints channels in chat."
+msgstr "/channels でチャンネル一覧を開き、/channels list でチャットに表示します。"
+
+msgid "/join name [password] joins (or creates) a channel; /leave name leaves or hides one."
+msgstr "/join 名前 [パスワード] で参加または作成、/leave 名前 で退出または非表示にします。"
+
+msgid "/create name [password] creates a custom channel; /delete name deletes one you manage."
+msgstr "/create 名前 [パスワード] でカスタムチャンネルを作成し、/delete 名前 で管理中のものを削除します。"
+
+msgid "/invite name player and /kick name player manage channel members."
+msgstr "/invite 名前 プレイヤー と /kick 名前 プレイヤー でメンバーを管理します。"
+
+msgid "/password name [password] sets or clears a channel password."
+msgstr "/password 名前 [パスワード] でチャンネルのパスワードを設定または解除します。"
+
+msgid "/channel invite name on|off switches invite-only mode."
+msgstr "/channel invite 名前 on|off で招待制を切り替えます。"
+
+msgid "/channel default name on|off and /channel optout name on|off configure admin channels."
+msgstr "/channel default 名前 on|off と /channel optout 名前 on|off で管理者チャンネルを設定します。"
+
+msgid "You are not in that channel."
+msgstr "そのチャンネルに参加していません。"
+
+msgid "Channels"
+msgstr "チャンネル"
+
+msgid "Prev"
+msgstr "前へ"
+
+msgid "Required"
+msgstr "必須"
+
+msgid "Player-created chat channels"
+msgstr "プレイヤー作成チャットチャンネル"
+
+msgid "Allow non-admin players to create, invite, kick, password-protect and delete their own custom chat channels."
+msgstr "非管理者プレイヤーによるカスタムチャットチャンネルの作成、招待、キック、パスワード設定、削除を許可します。"
+
+msgid "Allow leaving Global chat"
+msgstr "全体チャットからの退出を許可"
+
+msgid "Allow players to opt out of Global chat; server announcements still reach everyone."
+msgstr "プレイヤーが全体チャットを非表示にできるようにします。サーバーのお知らせは全員に届きます。"
+
+msgid "Hub spin"
+msgstr "ハブでのカメラ回転"
+
+msgid "Rapid rotation at maximum zoom out"
+msgstr "最大までズームアウトして高速回転"
+
+msgid "Hub spin: rapid rotation at maximum zoom out"
+msgstr "ハブで最大までズームアウトしてカメラを高速回転"
+
+msgid "Fast orbit"
+msgstr "高速回転"
+
+msgid "Reset population"
+msgstr "住民をリセット"
+
+msgid "This deletes everybody in the world, your own squads too. Towns stay empty. Save first if you want to play on.\n\nDelete everybody?"
+msgstr "自分の部隊も含め、世界中の全員を削除します。町は無人のままになります。続けて遊ぶ場合は先にセーブしてください。\n\n全員を削除しますか？"
+
+msgid "Nothing needed fixing. Yay!"
+msgstr "直すところはありませんでした。やった！"
+
+msgid "Snapped {1} buildings."
+msgstr "{1}件の建物を取り付け位置に合わせました。"
+
+msgid "Deleted {1} duplicated buildings."
+msgstr "重複した建物を{1}件削除しました。"
+
+msgid "Fixed {1} building states."
+msgstr "建物の状態を{1}件修正しました。"
+
+msgid "Extra starting towns"
+msgstr "開始地点の町を追加"
+
+msgid "Separate town names or IDs with commas. Leave blank for the original start only."
+msgstr "町の名前またはIDをカンマで区切って入力します。空欄の場合は元の開始地点のみになります。"
+
+msgid "Start in {1}"
+msgstr "{1}から開始"
+
+msgid "Terrain Features"
+msgstr "地形オブジェクト"
+
+msgid "Are you sure you want to save the mod?"
+msgstr "MODを保存してもよろしいですか？"
+
+msgid "{1} enabled mods scanned"
+msgstr "有効なMOD {1}件をスキャン済み"
+
+msgid "{1} files"
+msgstr "{1} ファイル"
+
+msgid "{1} record conflicts, {2} asset overrides, {3} dependency issues"
+msgstr "レコード競合 {1}件、アセット上書き {2}件、依存関係の問題 {3}件"
+
+msgid "{1} records"
+msgstr "{1} レコード"
+
+msgid "Add category"
+msgstr "カテゴリを追加"
+
+msgid "Add starter categories"
+msgstr "標準カテゴリを追加"
+
+msgid "Affected mods"
+msgstr "影響を受けるMOD"
+
+msgid "All header dependencies are met in load order."
+msgstr "すべてのヘッダー依存関係がロード順で満たされています。"
+
+msgid "Animations"
+msgstr "アニメーション"
+
+msgid "Asset overrides"
+msgstr "アセット上書き"
+
+msgid "Category"
+msgstr "カテゴリ"
+
+msgid "Category '{1}' added."
+msgstr "カテゴリ「{1}」を追加しました。"
+
+msgid "Category '{1}' already exists."
+msgstr "カテゴリ「{1}」は既に存在します。"
+
+msgid "Category name"
+msgstr "カテゴリ名"
+
+msgid "Category options"
+msgstr "カテゴリのオプション"
+
+msgid "Click to pick another random color"
+msgstr "クリックして別のランダムな色を選択"
+
+msgid "Click to randomize category color"
+msgstr "クリックしてカテゴリの色をランダム変更"
+
+msgid "Code"
+msgstr "コード"
+
+msgid "Conflict report copied to the clipboard."
+msgstr "競合レポートをクリップボードにコピーしました。"
+
+msgid "Conflicting records"
+msgstr "競合するレコード"
+
+msgid "Conflicts"
+msgstr "競合"
+
+msgid "Conflicts ({1})"
+msgstr "競合 ({1})"
+
+msgid "Copied {1} enabled mods to the clipboard."
+msgstr "有効なMOD {1}件をクリップボードにコピーしました。"
+
+msgid "Copied preset '{1}' ({2} enabled mods) to the clipboard."
+msgstr "プリセット「{1}」（有効なMOD {2}件）をクリップボードにコピーしました。"
+
+msgid "Copy enabled mod list (for feedback)"
+msgstr "有効なMOD一覧をコピー（フィードバック用）"
+
+msgid "Copy preset '{1}' (enabled mods)"
+msgstr "プリセット「{1}」をコピー（有効なMOD）"
+
+msgid "Copy report"
+msgstr "レポートをコピー"
+
+msgid "Copy shareable list (for Paste)"
+msgstr "共有用リストをコピー（貼り付け用）"
+
+msgid "Copy the active mod list or selected preset to the clipboard"
+msgstr "現在のMOD一覧または選択中のプリセットをクリップボードにコピーします"
+
+msgid "Delete category"
+msgstr "カテゴリを削除"
+
+msgid "Delete category '{1}'? Its {2} mods will move to Uncategorized."
+msgstr "カテゴリ「{1}」を削除しますか？所属する {2}件のMODは未分類に移動します。"
+
+msgid "Dependencies ({1})"
+msgstr "依存関係 ({1})"
+
+msgid "Dependency issues"
+msgstr "依存関係の問題"
+
+msgid "Dependency issues: {1}"
+msgstr "依存関係の問題: {1}"
+
+msgid "Disable all in category"
+msgstr "カテゴリ内をすべて無効化"
+
+msgid "Disabled ({1})"
+msgstr "無効 ({1})"
+
+msgid "Drop mods here"
+msgstr "ここにMODをドロップ"
+
+msgid "Enable all in category"
+msgstr "カテゴリ内をすべて有効化"
+
+msgid "Enable at least two mods to check for conflicts."
+msgstr "競合を確認するには2つ以上のMODを有効にしてください。"
+
+msgid "Enter a name for the new mod category:"
+msgstr "新しいMODカテゴリの名前を入力してください:"
+
+msgid "Filter by mod, record or file"
+msgstr "MOD・レコード・ファイルで絞り込み"
+
+msgid "Found {1} record conflicts, {2} asset overrides and {3} dependency issues."
+msgstr "レコード競合 {1}件、アセット上書き {2}件、依存関係の問題 {3}件が見つかりました。"
+
+msgid "Hide expected patch overrides"
+msgstr "想定されたパッチの上書きを隠す"
+
+msgid "Hide overrides where the later mod lists the earlier mod in its .mod header dependencies or references"
+msgstr "後から読み込むMODが.modヘッダーの依存関係または参照に前のMODを含めている上書きを非表示にします"
+
+msgid "Check conflicts"
+msgstr "競合をチェック"
+
+msgid "Checking {1} enabled mods for conflicts..."
+msgstr "有効なMOD {1}件の競合を確認中..."
+
+msgid "Kanban"
+msgstr "カンバン"
+
+msgid "Loads after the mod that requires it"
+msgstr "必要とするMODより後に読み込まれます"
+
+msgid "Loads before required mod: {1}"
+msgstr "必須MODより前に読み込み: {1}"
+
+msgid "Missing or disabled"
+msgstr "不足または無効"
+
+msgid "Missing or disabled dependency: {1}"
+msgstr "不足または無効な依存関係: {1}"
+
+msgid "Mod conflicts"
+msgstr "MODの競合"
+
+msgid "Mod conflicts ({1} enabled mods)"
+msgstr "MODの競合（有効なMOD {1}件）"
+
+msgid "Move category left"
+msgstr "カテゴリを左へ移動"
+
+msgid "Move category right"
+msgstr "カテゴリを右へ移動"
+
+msgid "Move to bottom"
+msgstr "一番下へ移動"
+
+msgid "Move to top"
+msgstr "一番上へ移動"
+
+msgid "New category"
+msgstr "新しいカテゴリ"
+
+msgid "New category..."
+msgstr "新しいカテゴリ..."
+
+msgid "No conflicts found among {1} enabled mods."
+msgstr "有効なMOD {1}件の間に競合は見つかりませんでした。"
+
+msgid "No conflicts match the filter."
+msgstr "フィルターに一致する競合はありません。"
+
+msgid "No dependency issues match the filter."
+msgstr "フィルターに一致する依存関係の問題はありません。"
+
+msgid "Or start with common Kenshi load-order categories, each with its own color:"
+msgstr "または、一般的なKenshiのロード順カテゴリを色分けして追加できます:"
+
+msgid "Organize mods into color-coded category columns"
+msgstr "色分けされたカテゴリ列でMODを整理します"
+
+msgid "Overridden asset files"
+msgstr "上書きされたアセットファイル"
+
+msgid "overridden by"
+msgstr "上書き元:"
+
+msgid "Overridden on {1} entries by: {2}"
+msgstr "{1}件の項目が次により上書き: {2}"
+
+msgid "Overrides {1} entries from: {2}"
+msgstr "次の{1}件の項目を上書き: {2}"
+
+msgid "Patch"
+msgstr "パッチ"
+
+msgid "Patches"
+msgstr "パッチ"
+
+msgid "Pick color"
+msgstr "色を選択"
+
+msgid "Races & Factions"
+msgstr "種族・勢力"
+
+msgid "Randomize color"
+msgstr "ランダムな色"
+
+msgid "Record conflicts"
+msgstr "レコード競合"
+
+msgid "Rename category"
+msgstr "カテゴリ名を変更"
+
+msgid "Re-scan"
+msgstr "再スキャン"
+
+msgid "Scan enabled mods for conflicting records, overridden asset files and dependency issues"
+msgstr "有効なMODをスキャンしてレコード競合、アセットファイルの上書き、依存関係の問題を確認します"
+
+msgid "Show mods as a vertical load-order list"
+msgstr "MODを縦方向のロード順リストとして表示します"
+
+msgid "Starter categories added."
+msgstr "標準カテゴリを追加しました。"
+
+msgid "There are no enabled mods to copy."
+msgstr "コピーできる有効なMODがありません。"
+
+msgid "UI & Graphics"
+msgstr "UI・グラフィック"
+
+msgid "Uncategorized"
+msgstr "未分類"
+
+msgid "Warning"
+msgstr "警告"
+
+msgid "Weapons & Armor"
+msgstr "武器・防具"
+
+msgid "World & Overhauls"
+msgstr "世界・オーバーホール"
+
+msgid "Enter a name for the preset:"
+msgstr "プリセットの名前を入力してください:"
+
+msgid "Filter which mods are shown and how new mods behave"
+msgstr "表示するMODと新しいMODの動作を絞り込みます"
+
+msgid "Filters ({1})"
+msgstr "フィルター ({1})"
+
+msgid "New preset"
+msgstr "新規プリセット"
+
+msgid "Save the current mod list and load order as a new preset"
+msgstr "現在のMOD一覧とロード順を新しいプリセットとして保存します"
+
+msgid "Update the selected preset with the current mod list"
+msgstr "選択中のプリセットを現在のMOD一覧で更新します"
+
+msgid "Upcoming events"
+msgstr "今後のイベント"
+
+msgid "Active"
+msgstr "進行中"
+
+msgid "Sell to townsfolk"
+msgstr "町民に売る"
+
+msgid "Townsfolk: On"
+msgstr "町民販売: オン"
+
+msgid "Townsfolk: Off"
+msgstr "町民販売: オフ"
+
+msgid "Allow NPC townsfolk to buy from this counter and its shop stock storages at your set prices (market price if unpriced)."
+msgstr "NPCの町民がこのカウンターと関連する店在庫ストレージから設定価格で購入できるようにします（未設定の場合は市場価格）。"
+
+msgid "Switch between matching this quality or higher, or only this exact quality."
+msgstr "この品質以上と、この品質のみを切り替えます。"
+
+msgid "Minimum or exact quality for gear sale prices and buy orders (ignored for non-gear items)."
+msgstr "装備の販売価格と買取注文に適用する最低または指定品質（装備以外では無視）。"
+
+msgid "Sell {1} ({2}) at c.{3} each from this counter's storage."
+msgstr "このカウンターの保管庫から {1}（{2}）を1つ c.{3} で販売。"
+
+msgid "{1} prices"
+msgstr "価格 {1}件"
+
+msgid "{1,num} ending"
+msgstr "{1,num} 件終了予定"
+
+msgid "{1,num} overdue"
+msgstr "{1,num} 件延滞"
+
+msgid "+c.{1,num}/d"
+msgstr "+c.{1,num}/日"
+
+msgid "Access"
+msgstr "アクセス"
+
+msgid "Auto-renews daily"
+msgstr "毎日自動更新"
+
+msgid "Bed + Chests"
+msgstr "ベッド + 宝箱"
+
+msgid "Billing"
+msgstr "請求"
+
+msgid "Building type"
+msgstr "建物の種類"
+
+msgid "Buy a town house, build an outpost, or rent a property from the Market tab or an inn to manage it here."
+msgstr "町の家を購入するか、拠点を築くか、市場タブや宿屋で物件を借りると、ここで管理できます。"
+
+msgid "Buy a town house or build an outpost to manage it here."
+msgstr "町の家を購入するか、拠点を築くと、ここで管理できます。"
+
+msgid "c.{1,num}/d"
+msgstr "c.{1,num}/日"
+
+msgid "Complete"
+msgstr "完成"
+
+msgid "Coordinates"
+msgstr "座標"
+
+msgid "Daily rent"
+msgstr "日額家賃"
+
+msgid "Due in"
+msgstr "支払期限"
+
+msgid "End renting"
+msgstr "賃貸を終了"
+
+msgid "End renting {1}? It returns to its landlord immediately with everything inside. Rent already paid is not refunded."
+msgstr "{1} の賃貸を終了しますか？中の物も含めて即座に貸主へ返却されます。支払済みの家賃は返金されません。"
+
+msgid "Ending"
+msgstr "終了予定"
+
+msgid "Ending in"
+msgstr "終了まで"
+
+msgid "Ending in {1,num} h on your notice."
+msgstr "通知によりあと {1,num} 時間で終了します。"
+
+msgid "Enter a new name for this outpost."
+msgstr "この拠点の新しい名前を入力してください。"
+
+msgid "Furniture"
+msgstr "家具"
+
+msgid "Income / day"
+msgstr "収入 / 日"
+
+msgid "Inn"
+msgstr "宿屋"
+
+msgid "Inn bed"
+msgstr "宿屋のベッド"
+
+msgid "Inn unit"
+msgstr "宿屋区画"
+
+msgid "Lease"
+msgstr "賃貸契約"
+
+msgid "Linked chests"
+msgstr "連動チェスト"
+
+msgid "Listed"
+msgstr "出品中"
+
+msgid "Manage your owned and rented properties from anywhere."
+msgstr "所有・賃貸中の物件をどこからでも管理できます。"
+
+msgid "Manage your owned properties from anywhere."
+msgstr "所有している物件をどこからでも管理できます。"
+
+msgid "Market listing"
+msgstr "市場出品"
+
+msgid "Next rent due"
+msgstr "次の家賃"
+
+msgid "No matching properties"
+msgstr "一致する物件がありません"
+
+msgid "No properties match your filter."
+msgstr "フィルターに一致する物件がありません。"
+
+msgid "No properties yet"
+msgstr "物件はまだありません"
+
+msgid "Outpost name"
+msgstr "拠点名"
+
+msgid "Outpost plot"
+msgstr "拠点の区画"
+
+msgid "Overdue"
+msgstr "延滞"
+
+msgid "Overdue (grace period)"
+msgstr "延滞中（猶予期間）"
+
+msgid "Plot"
+msgstr "区画"
+
+msgid "Plots"
+msgstr "物件"
+
+msgid "Properties"
+msgstr "所有・賃貸物件"
+
+msgid "Reclaimed in {1,num} h"
+msgstr "あと {1,num} 時間で収用"
+
+msgid "Reclaiming"
+msgstr "収用中"
+
+msgid "Rename outpost"
+msgstr "拠点名を変更"
+
+msgid "Rent / day"
+msgstr "家賃 / 日"
+
+msgid "Rent per day"
+msgstr "1日あたりの家賃"
+
+msgid "Rented from"
+msgstr "貸主"
+
+msgid "Rented out"
+msgstr "賃貸中"
+
+msgid "Rented to"
+msgstr "借主"
+
+msgid "Ruined"
+msgstr "廃墟"
+
+msgid "Search property, town, or faction..."
+msgstr "物件、町、勢力を検索..."
+
+msgid "Search property or town..."
+msgstr "物件または町を検索..."
+
+msgid "Select a property to view details and manage it remotely."
+msgstr "物件を選択すると詳細を確認し、遠隔で管理できます。"
+
+msgid "Storage chest"
+msgstr "収納チェスト"
+
+msgid "Sub-buildings"
+msgstr "建物数"
+
+msgid "Town house"
+msgstr "町の家"
+
+msgid "PLOTS"
+msgstr "物件"
+msgid "Search settings across every Graphics tab"
+msgstr "すべてのグラフィックタブから設定を検索"
+
+msgid "Showing {1} matching settings across all tabs"
+msgstr "すべてのタブで一致した {1}件の設定を表示中"
+
+msgid "{1} modified"
+msgstr "{1}件変更済み"
+
+msgid "Copy share code"
+msgstr "共有コードをコピー"
+
+msgid "Delete '{1}'"
+msgstr "「{1}」を削除"
+
+msgid "Delete saved visual style '{1}'?"
+msgstr "保存済みのビジュアルスタイル「{1}」を削除しますか？"
+
+msgid "Delete visual style"
+msgstr "ビジュアルスタイルを削除"
+
+msgid "Import share code from clipboard"
+msgstr "クリップボードから共有コードを読み込む"
+
+msgid "Manage"
+msgstr "管理"
+
+msgid "Restore all visual settings to the selected style"
+msgstr "すべてのビジュアル設定を選択中のスタイルに戻します"
+
+msgid "Revert"
+msgstr "元に戻す"
+
+msgid "Revert changes to '{1}'"
+msgstr "変更を「{1}」に戻す"
+
+msgid "Save as new visual style..."
+msgstr "新しいビジュアルスタイルとして保存..."
+
+msgid "Save custom visual styles, copy or import share codes, or delete saved styles"
+msgstr "カスタムビジュアルスタイルの保存、共有コードのコピー/読み込み、保存済みスタイルの削除を行います"
+
+msgid "Save changes to '{1}'"
+msgstr "「{1}」に変更を保存"
+
+msgid "Save visual style"
+msgstr "ビジュアルスタイルを保存"
+
+msgid "Save your current visual settings as a reusable style:"
+msgstr "現在のビジュアル設定を再利用可能なスタイルとして保存:"
+
+msgid "Visual aesthetic preset (Faithful, Meitou, or your own). Separate from performance Quality."
+msgstr "見た目のプリセット（オリジナル、Meitou、またはカスタム）。パフォーマンスの品質設定とは別です。"
+
+msgid "Visual settings tweaked from this style. Changes are already saved to meitou.user.json."
+msgstr "このスタイルから調整されたビジュアル設定です。変更はすでに meitou.user.json に保存されています。"
+
+msgid "Visual style"
+msgstr "ビジュアルスタイル"
+
+msgid "Town Placement"
+msgstr "街の配置"
+
+msgid "Base-game Kenshi look: shows only original game settings and Faithful presets"
+msgstr "オリジナルKenshiの見た目：基本ゲームの設定とオリジナル用プリセットのみ表示します"
+
+msgid "Enhanced Meitou look: shows all settings, effects and Meitou presets"
+msgstr "強化されたMeitouの見た目：すべての設定、エフェクト、Meitou用プリセットを表示します"
+
+msgid "Preset"
+msgstr "プリセット"
+
+msgid "Item placement group '{1}' has no valid items."
+msgstr "アイテム配置グループ「{1}」に有効なアイテムがありません。"
+
+msgid "Save Layout"
+msgstr "レイアウトを保存"
+
+msgid "Interior editor"
+msgstr "内装エディター"
+
+msgid "This will remove this interior for all buildings of this type that reference it.\nAre you sure you want to delete it?"
+msgstr "この内装は、これを使用する同じ種類のすべての建物から削除されます。\n本当に削除しますか？"
+
+msgid "This will remove this exterior for all buildings of this type that reference it.\nAre you sure you want to delete it?"
+msgstr "この外装は、これを使用する同じ種類のすべての建物から削除されます。\n本当に削除しますか？"
+
+msgid "Warning: Automatic building replacements are active. You may lose data editing existing interiors in this town"
+msgstr "警告: 建物の自動置き換えが有効です。この町の既存の内装を編集すると、データが失われる可能性があります"
+
+msgid "Skipped {1} duplicated buildings and {2} duplicated nodes saving this layout"
+msgstr "このレイアウトの保存時に、重複した建物 {1} 件とノード {2} 件を省きました"
+
+msgid "No navmesh loaded."
+msgstr "ナビメッシュが読み込まれていません。"
+
+msgid "Sector rebuild already in progress."
+msgstr "セクターの再構築はすでに進行中です。"
+
+msgid "Rebuilding navmesh sector {1}.{2}..."
+msgstr "ナビメッシュセクター {1}.{2} を再構築中..."
+
+msgid "Rebuilt sector {1}.{2} ({3} ms)."
+msgstr "セクター {1}.{2} を再構築しました ({3} ms)。"
+
+msgid "Sector rebuild failed: {1}"
+msgstr "セクターの再構築に失敗しました: {1}"
+
+msgid "Projected {1} roads."
+msgstr "{1} 本の道路を地形に投影しました。"
+
+msgid "No roads needed projecting."
+msgstr "投影が必要な道路はありませんでした。"
+
+msgid "Road overlay update already running."
+msgstr "道路オーバーレイの更新はすでに実行中です。"
+
+msgid "Nothing selected to render."
+msgstr "描画する対象が選択されていません。"
+
+msgid "Erasing road overlay..."
+msgstr "道路オーバーレイを消去中..."
+
+msgid "Rendering road overlay..."
+msgstr "道路オーバーレイを描画中..."
+
+msgid "Erased overlay ({1} blocks)."
+msgstr "オーバーレイを消去しました ({1} ブロック)。"
+
+msgid "Rendered overlay ({1} blocks)."
+msgstr "オーバーレイを描画しました ({1} ブロック)。"
+
+msgid "No overlay pixels changed."
+msgstr "オーバーレイのピクセルは変更されませんでした。"
+
+msgid "Overlay update failed: {1}"
+msgstr "オーバーレイの更新に失敗しました: {1}"
+
+msgid "Validate Roads"
+msgstr "道路を検証"
+
+msgid "Release outside locked jails"
+msgstr "施錠中の監獄では門の外で釈放"
+
+msgid "When guards release you or someone pays your bail, you leave a locked jail outside its door to avoid a trespassing charge."
+msgstr "監獄が施錠されている場合、看守に釈放されたり保釈金が支払われたりすると、不法侵入の罪に問われないよう扉の外に出ます。"
+
+msgid "active: {1}"
+msgstr "有効: {1}"
+
+msgid "{1} unavailable (see the log), using {2}"
+msgstr "{1} は利用不可 (ログ参照)、{2} を使用中"
+
+msgid "{1} ({2})"
+msgstr "{1} ({2})"
+msgid "Voice"
+msgstr "ボイス"
+
+msgid "Toggle Chat"
+msgstr "チャット表示切替"
+
+msgid "On a server: show or hide the chat panel."
+msgstr "サーバー上: チャットパネルを表示または非表示にします。"
+
+msgid "Hide chat"
+msgstr "チャットを隠す"
+
+msgid "Show chat"
+msgstr "チャットを表示"
+
+msgid "Show town limits"
+msgstr "街の境界を表示"
+
+msgid "Draws town limits as a white circle with a fading wall in build mode and when hovering the town panel."
+msgstr "建築モード中および街パネルにカーソルを合わせたとき、街の境界を白い円と透明へ薄れる壁で表示します。"
+
+msgid "Limits"
+msgstr "境界"
+
+
+msgid "Weapons"
+msgstr "武器"
+
+msgid "Crossbows"
+msgstr "クロスボウ"
+
+msgid "Bags"
+msgstr "バッグ"
+
+msgid "Limbs"
+msgstr "義肢"
+
+msgid "Food"
+msgstr "食料"
+
+msgid "Medical"
+msgstr "医療品"
+
+msgid "Maps"
+msgstr "地図"
+
+msgid "{1} listed"
+msgstr "{1}件出品"
+
+msgid "No orders"
+msgstr "注文なし"
+
+msgid "{1} sell"
+msgstr "売り {1}"
+
+msgid "{1} buy"
+msgstr "買い {1}"
+
+msgid "Show only listed"
+msgstr "出品中のみ表示"
+
+msgid "Select an item or Houses on the left to inspect market orders."
+msgstr "左側からアイテムまたは家を選択して市場の注文を確認してください。"
+
+msgid "Filter shop, town, owner, or quality..."
+msgstr "店、町、所有者、品質で絞り込み..."
+
+msgid "Qty"
+msgstr "数量"
+
+msgid "Distance"
+msgstr "距離"
+
+msgid "No active orders for this item."
+msgstr "このアイテムの有効な注文はありません。"
+
+msgid "No orders match your filter."
+msgstr "条件に一致する注文はありません。"
+
+msgid "No houses match your filter."
+msgstr "条件に一致する家はありません。"
+
+msgid "Filter house, town, or owner..."
+msgstr "家、町、所有者で絞り込み..."
+
+
+msgid "Average price"
+msgstr "平均価格"
+
+msgid "Finances today"
+msgstr "本日の収支"
+
+msgid "Assessed value"
+msgstr "評価額"
+
+msgid "Est. daily upkeep"
+msgstr "推定維持費（日額）"
+
+msgid "Outposts are exempt. Landlords pay for rented houses."
+msgstr "前哨基地は対象外です。賃貸住宅の維持費は家主が支払います。"
+
+msgid "Value or tier"
+msgstr "評価額または段階"
+
+msgid "No properties subject to upkeep"
+msgstr "維持費のかかる物件はありません"
+
+msgid "Outposts per day (tiers 0-3)  {1,num} / {2,num} / {3,num} / {4,num} cats"
+msgstr "前哨基地の1日あたりの維持費（段階0-3） {1,num} / {2,num} / {3,num} / {4,num} キャット"
+
+msgid "Transactions"
+msgstr "取引履歴"
+
+msgid "Total"
+msgstr "合計"
+
+msgid "Property upkeep"
+msgstr "不動産維持費"
+
+msgid "Building upkeep"
+msgstr "建物維持費"
+
+msgid "Gross sales"
+msgstr "売上総額"
+
+msgid "Shop fees"
+msgstr "店舗手数料"
+
+msgid "Sales tax paid"
+msgstr "売上税支払額"
+
+msgid "Shop proceeds"
+msgstr "店舗の手取り"
+
+msgid "Tax income"
+msgstr "税収"
+
+msgid "Paid c.{1,num} in upkeep."
+msgstr "維持費としてc.{1,num}を支払いました。"
+
+msgid "Paid c.{1,num} in rent."
+msgstr "賃料としてc.{1,num}を支払いました。"
+
+msgid "Received c.{1,num} in rent."
+msgstr "賃料としてc.{1,num}を受け取りました。"
+
+msgid "Fee ledger"
+msgstr "収支台帳"
+
+msgid "No transactions yet"
+msgstr "取引はまだありません"
+
+msgid "Rent refund"
+msgstr "賃料の払い戻し"
+
+msgid "House purchase"
+msgstr "家屋購入"
+
+msgid "House sale"
+msgstr "家屋売却"
+
+msgid "Income"
+msgstr "収入"
+
+msgid "Expenses"
+msgstr "支出"
+
+msgid "Net"
+msgstr "差引額"
+
+msgid "+c.{1,num}"
+msgstr "+c.{1,num}"
+
+msgid "-c.{1,num}"
+msgstr "-c.{1,num}"
+
+msgid "Sell back to city"
+msgstr "街に売り戻す"
+
+msgid "Return to owner"
+msgstr "所有者に返す"
+
+msgid "Sell {1} back to the city for c.{2,num}? Furniture and stored items go with the house."
+msgstr "{1}をc.{2,num}で街に売り戻しますか？ 家具や保管中のアイテムも引き渡されます。"
+
+msgid "Are you sure you want to return {1} to the owner of {2} for free? Furniture and stored items go with it."
+msgstr "本当に{1}を{2}の所有者に無償で返しますか？ 家具や保管中のアイテムも引き渡されます。"
+
+msgid "This property can no longer be returned on those terms."
+msgstr "この条件では物件を返せなくなりました。"
+
+msgid "Returned {1} to the outpost owner."
+msgstr "{1}を前哨基地の所有者に返しました。"
+
+msgid "Sold {1} back to the city for c.{2,num}."
+msgstr "{1}をc.{2,num}で街に売り戻しました。"
+
+msgid "Houses in NPC towns cost {1,num}% of their assessed value per game day in upkeep while online."
+msgstr "NPCの街の家には、オンライン中、ゲーム内の1日ごとに評価額の{1,num}%の維持費がかかります。"
+
+msgid "In Properties, sell a house back to the city for {1,num}% of its current city price."
+msgstr "「所有・賃貸物件」から、街の現在の販売価格の{1,num}%で家を街に売り戻せます。"
+
+msgid "Hide robot replies from organics"
+msgstr "生身のキャラクターにロボット用の返答を隠す"
+
+msgid "Hides player replies to robot-only lines when the talker is neither a robot nor fitted with a robot limb. In the game, an organic talker whose squad includes a skeleton can say robot repair lines."
+msgstr "話者がロボットでも義肢装着者でもない場合、ロボット専用の台詞に対するプレイヤーの返答を非表示にします。原作では、部隊にスケルトンがいると生身のキャラクターでもロボット修理の台詞を言えてしまいます。"
+
+
+msgid "{1} is offline."
+msgstr "{1}はオフラインです。"
+
+msgid "No NPC break-ins when offline"
+msgstr "オフライン時のNPC侵入禁止"
+
+msgid "NPCs do not bash doors, gates or walls, or pick locks, to enter an offline clan's base."
+msgstr "NPCはオフラインクランの拠点に入るために扉や門、壁を破壊したり、ピッキングを行ったりしません。"
+
+msgid "No war on offline clans"
+msgstr "オフラインクランへの宣戦布告禁止"
+
+msgid "Wars cannot be declared on a clan with no player online."
+msgstr "オンラインのプレイヤーがいないクランには宣戦布告できません。"
+
+msgid "Simulation downshift"
+msgstr "シミュレーション減速"
+
+msgid "Drops the simulation to 15 ticks per game second under heavy load: smoother frame rates at high speeds in crowds, but coarser physics, combat and AI steps while active."
+msgstr "高負荷時にシミュレーションをゲーム内1秒あたり15ティックに落とします。人混みでの倍速時にフレームレートが安定しますが、有効中は物理・戦闘・AIの更新が粗くなります。"
+
+msgid "Camera leash"
+msgstr "カメラ範囲制限"
+
+msgid "{1,num}% / day"
+msgstr "{1,num}% / 日"
+
+msgid "Clans & Squads"
+msgstr "クランと部隊"
+
+msgid "Each player leads their own faction ({1} characters per player on this server). Use the Clan tab to invite players, promote leaders, or split off with selected characters; delegate per-squad control in Squads."
+msgstr "各プレイヤーは独自の派閥を率います（このサーバーではプレイヤー1人あたり{1}人）。クランタブから招待・リーダー昇格・選択キャラでの独立ができ、部隊タブで部隊ごとの操作権を委譲できます。"
+
+msgid "Trade, Shops & Market"
+msgstr "取引・店舗・マーケット"
+
+msgid "Right-click another player to barter Cats and items directly. Build a Shop Counter with linked Shop Stock and a Shop Sign to sell or post Buy Orders, and browse worldwide shops, orders, and listings in the Market tab. Servers may expire idle orders, hide unfunded ones, or cap NPC prices."
+msgstr "他プレイヤーを右クリックするとキャットやアイテムを直接取引できます。ショップカウンターに連携在庫と看板を置けば販売や買取注文ができ、マーケットタブで世界中の店舗・注文・物件を閲覧できます。サーバー設定で放置注文の期限切れ、残高不足の非表示、NPC購入価格の上限が適用される場合があります。"
+
+msgid "Renting & Property"
+msgstr "賃貸と不動産"
+
+msgid "List town houses, outpost plots, or inn beds and chests for daily rent, set four-tier building access, or click Give to transfer property. Inactive city houses and empty outposts can be reclaimed, and servers may cap houses per town or block road building."
+msgstr "町の家、拠点区画、宿のベッドや箱を日額賃貸に出したり、4段階の建物アクセスを設定したり、「譲渡」で所有権を移せます。長期間放置された町の家や空の拠点は回収される場合があり、町ごとの所有上限や道路沿いの建築禁止が設定されることもあります。"
+
+msgid "Coalitions & PvP"
+msgstr "同盟連合とPvP"
+
+msgid "Form Coalitions on the Faction tab to share allies, building repairs, Coalition chat, map pins, and boss loot claims; hold Alt and drag to drop world pings. Declare war or peace in Factions (Mutual War needs both sides; PvP zones allow open combat), or right-click a friendly player to spar or offer a consensual pick-up."
+msgstr "派閥タブで連合を組むと、同盟関係・建物修理・連合チャット・マップピン・ボス戦利品の権利を共有できます。Altを押しながらドラッグするとワールドピンを出せます。派閥タブで宣戦布告や和平が可能（相互宣戦では双方の同意が必要、PvPゾーンでは自由戦闘）。友好プレイヤーを右クリックすると手合わせや合意の上での担ぎ上げを申し込めます。"
+
+msgid "By default, one fighter at a time attacks a boss in melee and bosses leash at 500 m from home. Deal over half the damage as a faction or Coalition for temporary exclusive loot and carry rights. Servers can adjust slots, leash, guards, respawns, re-gearing, and stealth-KO protection."
+msgstr "標準ではボスへの近接攻撃は同時に1人までで、拠点から500m離れるとボスは帰還します。派閥または連合で総ダメージの過半数を与えると、倒したボスの剥ぎ取りと担ぎ上げの一時独占権を得られます。サーバー設定で攻撃枠・追跡距離・護衛・再出現・装備補充・暗殺保護を変更できます。"
+
+msgid "Switch between Global, Faction, Coalition, Local, and custom channels, mention players with @name, or share map pins; servers can allow Global opt-out and highlight Meitou-weapon carriers. Proximity voice carries nearby speech with distance falloff; use /players to mute anyone."
+msgstr "全体・派閥・連合・ローカル・カスタムチャンネルを切り替え、@名前でのメンションやマップ位置の共有ができます。サーバー設定により全体チャットの非表示やメイトウ武器所持者の強調表示が可能です。近接ボイスチャットは距離減衰付きで届き、/playersからいつでもミュートできます。"
+
+msgid "Offline & World Rules"
+msgstr "オフラインとワールド設定"
+
+msgid "On logout, characters leave at once in towns or your base, or after a combat timer elsewhere; servers can freeze offline factions, block offline raids and wars, and open offline cages. Game speed is voted, cameras default to faction leash, and servers can enable town recovery, daily restock, per-player vendor Cats, learn-in-place blueprints, and loot or nest respawns."
+msgstr "ログアウト時、町や自拠点では即座に、それ以外では戦闘タイマー後にキャラが世界から離脱します。サーバー設定でオフライン派閥の凍結、オフライン襲撃・宣戦の禁止、オフライン檻の開放が可能です。ゲーム速度は投票制、カメラは標準で自派閥周辺に制限され、町の自動復旧・毎日補充・プレイヤー別商人資金・設計図その場習得・戦利品や巣の再出現が有効になる場合があります。"
+
+msgid "Type /unstuck in chat to move selected characters out of terrain or another player's outpost to the nearest safe spot. If wiped out or starting over, use Restart Clan in the pause menu to found a fresh faction."
+msgstr "チャットに /unstuck と入力すると、選択中のキャラを地形や他プレイヤーの拠点から最寄りの安全な場所へ移動できます。全滅したときややり直したいときは、ポーズメニューの「クランを再スタート」から新しい派閥を始められます。"
+
+msgid "Faction tag"
+msgstr "勢力タグ"
+
+msgid "Always"
+msgstr "常に"
+
+msgid "Player tag dots"
+msgstr "プレイヤータグのドット化"
+
+msgid "Replace overlapping overhead player name tags with small faction dots in multiplayer when more than this many player characters are on screen. Always uses dots at any count; Off never uses dots."
+msgstr "マルチプレイで画面上のプレイヤーキャラがこの人数を超えたとき、重なった頭上のプレイヤー名タグを小さな勢力ドットに置き換えます。「常に」は人数に関係なく使用、「オフ」は使用しません。"
+
+msgid "Blood"
+msgstr "出血表現"
+
+msgid "Shows blood pools, smears, splashes and weapon/clothing blood (seeded from settings.cfg; the game: on)."
+msgstr "血だまり・血痕・飛沫および武器・防具の血を表示します（settings.cfg の値を継承、ゲーム既定：オン）。"
+
+msgid "Debug menu"
+msgstr "デバッグメニュー"
+
+msgid "Enable the F10 (Ctrl+F10 on macOS) debug menu shortcut for developer tools and world repair. On by default."
+msgstr "開発者ツールやワールド修復用の F10（macOS では Ctrl+F10）デバッグメニューを有効にします。既定はオン。"
+
+msgid "Toggle Console"
+msgstr "コンソール切替"
+
+msgid "Open or close the developer console (Delete or Backspace unbinds it)."
+msgstr "開発者コンソールを開閉します（Delete または Backspace で割り当て解除）。"
+
+msgid "The FEEDBACK button during play (movable in HUD layout edit). Off, it still shows on the title screen and in the Esc menu."
+msgstr "プレイ中の FEEDBACK ボタン（HUDレイアウト編集で移動可能）。オフでもタイトル画面と Esc メニューには表示されます。"
+
+msgid "Faithful shows only the game's loading screen pictures and replaces tips with the last mod's tips.txt. Meitou also shows mod pictures and merges tips from every enabled mod's tips.txt."
+msgstr "原作準拠ではゲームのロード画像のみ表示し、ヒントは最後の MOD の tips.txt で上書きされます。Meitou では MOD の画像も表示し、有効な全 MOD の tips.txt のヒントを統合します。"
+
+msgid "Storage size:"
+msgstr "保管サイズ:"
+
+msgid "Max capacity:"
+msgstr "最大容量:"
+
+msgid "{1,num} x {2,num}"
+msgstr "{1,num} x {2,num}"
+
+msgid "Ignore"
+msgstr "無視"
+
+msgid "Unignore"
+msgstr "無視を解除"
+
+msgid "ignored"
+msgstr "無視中"
+
+msgid "{1} · ignored"
+msgstr "{1} · 無視中"
+
+msgid "Removed buildings"
+msgstr "撤去された建物"
+
+msgid "Take all"
+msgstr "すべて取る"
+
+msgid "Take 1"
+msgstr "1つ取る"
+
+msgid "Dismiss"
+msgstr "閉じる"
+
+msgid "No items left to claim."
+msgstr "受け取れるアイテムはありません。"
+
+msgid "Select a character first."
+msgstr "先にキャラクターを選択してください。"
+
+msgid "No room in inventory."
+msgstr "インベントリに空きがありません。"
+
+msgid "{1,num} building removed"
+msgid_plural "{1,num} buildings removed"
+msgstr[0] "建物{1,num}件が撤去されました"
+
+msgid "{1,num} item to claim"
+msgid_plural "{1,num} items to claim"
+msgstr[0] "未受取アイテム {1,num}個"
+
+msgid "{1,num} of your buildings was removed by an admin. Click the banner at the top to claim the ingredients."
+msgid_plural "{1,num} of your buildings were removed by an admin. Click the banner at the top to claim the ingredients."
+msgstr[0] "管理者によってあなたの建物{1,num}件が撤去されました。上部のバナーをクリックして資材を受け取ってください。"
+
+msgid "{1,num} of your buildings was removed by an admin."
+msgid_plural "{1,num} of your buildings were removed by an admin."
+msgstr[0] "管理者によってあなたの建物{1,num}件が撤去されました。"
+
+msgid "Decay:"
+msgstr "劣化:"
+
+msgid "{1,num} game hrs"
+msgstr "ゲーム内 {1,num} 時間"
+
+msgid "Decays after {1,num} in-game hours if placed outside a building or outpost."
+msgstr "建物や拠点の外に設置するとゲーム内 {1,num} 時間で劣化・消滅します。"
+
+msgid "Will decay in {1,num} game hrs (outside building/outpost)"
+msgstr "ゲーム内 {1,num} 時間で消滅 (建物・拠点外)"
+
+msgid "Decays in {1} of in-game time unless inside a building or outpost."
+msgstr "建物や拠点の中でない場合、ゲーム内時間で残り {1} で消滅します。"
+
+msgid "Empty build plan expires in {1} of in-game time unless materials are delivered or building starts."
+msgstr "資材の搬入または建築が始まらない場合、空の計画はゲーム内時間で残り {1} で期限切れになります。"
+
+msgid "This container will decay in {1} of in-game time, along with anything inside."
+msgstr "この保管庫は中身ごとゲーム内時間で残り {1} で消滅します。"
+
+msgid "Decay warning: {1} left (in-game)"
+msgstr "劣化警告: 残り {1} (ゲーム内)"
+
+msgid "Decay warning: {1} left"
+msgstr "劣化警告: 残り {1}"
+
+msgid "Removed when the timer reaches zero."
+msgstr "タイマーがゼロになると撤去されます。"
+
+msgid "Outpost upkeep"
+msgstr "拠点維持費"
+
+msgid "{1,num}/{2,num}/{3,num}/{4,num}"
+msgstr "{1,num}/{2,num}/{3,num}/{4,num}"
+
+msgid "Outposts, Upkeep & Expiry"
+msgstr "拠点・維持費・期限切れ"
+
+msgid "Active player outposts pay daily upkeep by tier at midnight while online (no debt; check Plots -> Fee ledger). Standalone camp items, standalone furniture outside buildings or outposts, and empty build plans expire after 72 in-game hours once vacant, including containers and their contents. Dissolved clan ruins expire after 72 real hours if unclaimed, empty outposts are removed, and servers can auto-dismantle inactive solo factions' buildings into a claimable stash."
+msgstr "稼働中のプレイヤー拠点はオンライン中の毎日0時にティア別の維持費が差し引かれます（負債なし。区画 -> 料金台帳で確認可能）。建物や拠点外の単独キャンプ用品・単独家具・未着工の建築予定は未使用のままゲーム内72時間で消滅します（収納箱は中身ごと消滅）。解散したクランの廃墟は未確保のまま現実時間72時間で消滅し、空の拠点は撤去されます。サーバー設定により非アクティブな単独派閥の建物が自動解体され、受取用保管庫に資材が返還される場合もあります。"
+
+msgid "Prosthetic unarmed damage bonus"
+msgstr "義肢の素手ダメージボーナス"
+
+msgid "Fitted prosthetics add their unarmed damage bonus to martial arts attacks. In the game the stat is shown on the item tooltip but never applied."
+msgstr "装着した義肢の素手ダメージボーナスを武術攻撃に加算します。元のゲームではアイテムのツールチップに表示されるだけで、実際には適用されません。"
+
+msgid "Player dogs play near their squad and obey Hold"
+msgstr "味方の犬は部隊の近くで遊び、待機に従う"
+
+msgid "Your dogs run in short legs round the nearest squad mate when they play with a severed limb, and on Hold they leave limbs alone. In the game they run off far with a limb, whatever their orders."
+msgstr "味方の犬は切断された手足で遊ぶとき、最も近い仲間の周りを短い距離だけ走り、待機の命令中は手足に手を出しません。原作では、どんな命令を受けていても手足をくわえて遠くまで走り去ります。"
+
+msgid "Workers skip leftovers that don't fit"
+msgstr "作業者は入らない残り材料を飛ばす"
+
+msgid "At a full bench a worker whose pack has no room for a leftover ingredient leaves it there and takes the finished item instead, so the work goes on. In the game the worker keeps going for the leftover and the bench stands still."
+msgstr "作業台が満杯のとき、荷物に空きがなく持てない残り材料はそのままにして、代わりに完成品を取り出し、作業を続けます。原作では残り材料を取ろうとし続け、作業台が止まったままになります。"
+
+msgid "Reset controls"
+msgstr "操作設定をリセット"
+
+msgid "Reset controls?"
+msgstr "操作設定をリセットしますか？"
+
+msgid "Restore all camera settings, mouse options and key bindings to their defaults?"
+msgstr "すべてのカメラ設定、マウスオプション、キー割り当てを既定値に戻しますか？"
+
+msgid "Controls restored to defaults."
+msgstr "操作設定を既定値に戻しました。"
+
+msgid "Active player outposts pay daily upkeep by tier at midnight (no debt; check Plots -> Fee ledger). Standalone camp items, standalone furniture outside buildings or outposts, and empty build plans expire after 72 in-game hours once vacant, including containers and their contents. Dissolved clan ruins expire after 72 real hours if unclaimed, empty outposts are removed, and servers can auto-dismantle inactive solo factions' buildings into a claimable stash."
+msgstr "稼働中のプレイヤー拠点は毎日0時にティア別の維持費が差し引かれます（負債なし。区画 -> 料金台帳で確認可能）。建物や拠点外の単独キャンプ用品・単独家具・未着工の建築予定は未使用のままゲーム内72時間で消滅します（収納箱は中身ごと消滅）。解散したクランの廃墟は未確保のまま現実時間72時間で消滅し、空の拠点は撤去されます。サーバー設定により非アクティブな単独派閥の建物が自動解体され、受取用保管庫に資材が返還される場合もあります。"
+
+msgid "You restarted less than five minutes ago. You can restart again in {1,num} seconds."
+msgstr "前回のやり直しから5分経っていません。あと{1,num}秒でもう一度やり直せます。"
+
+msgid "Meitou needs MoltenVK"
+msgstr "Meitou には MoltenVK が必要です"
+
+msgid "To draw with Vulkan on this Mac, Meitou needs MoltenVK and the Vulkan loader, and at least one of them is not installed. Run '{1}' in a terminal, then try again. The command needs Homebrew (brew.sh)."
+msgstr "この Mac で Vulkan を使って描画するには MoltenVK と Vulkan ローダーが必要ですが、少なくとも一方がインストールされていません。ターミナルで '{1}' を実行してから、もう一度試してください。このコマンドには Homebrew (brew.sh) が必要です。"
+
+msgid "Copy command"
+msgstr "コマンドをコピー"
+
+msgid "Remove the old Intel builds of Meitou?"
+msgstr "Meitou の古い Intel 用ビルドを削除しますか？"
+
+msgid "The launcher now uses the Apple silicon builds on this Mac and no longer starts these Intel ones. Removing them frees {1}; saves and settings stay."
+msgstr "この Mac では、ランチャーは Apple シリコン用のビルドを使うようになり、これらの Intel 用ビルドはもう起動しません。削除すると {1} の空き容量ができます。セーブと設定はそのまま残ります。"
+
+msgid "Keep"
+msgstr "そのままにする"
+
+# Dedicated server dashboard (Meitou.Game/Administration/index.html).
+msgctxt "admin"
+msgid "Meitou · Server"
+msgstr "Meitou · サーバー"
+
+msgctxt "admin"
+msgid "Server"
+msgstr "サーバー"
+
+msgctxt "admin"
+msgid "Overview"
+msgstr "概要"
+
+msgctxt "admin"
+msgid "Economy"
+msgstr "経済"
+
+msgctxt "admin"
+msgid "Map"
+msgstr "マップ"
+
+msgctxt "admin"
+msgid "Chat"
+msgstr "チャット"
+
+msgctxt "admin"
+msgid "Players"
+msgstr "プレイヤー"
+
+msgctxt "admin"
+msgid "History"
+msgstr "履歴"
+
+msgctxt "admin"
+msgid "Language"
+msgstr "言語"
+
+msgctxt "admin"
+msgid "Connecting…"
+msgstr "接続中…"
+
+msgctxt "admin"
+msgid "Server load"
+msgstr "サーバー負荷"
+
+msgctxt "admin"
+msgid "Chart history"
+msgstr "グラフの表示期間"
+
+msgctxt "admin"
+msgid "Loop work is a running average of simulation, replication capture and other main-thread work."
+msgstr "ループ処理時間はシミュレーション、同期データの取得など、メインスレッドの処理時間の移動平均です。"
+
+msgctxt "admin"
+msgid "Loop work / tick"
+msgstr "ティックあたりのループ処理"
+
+msgctxt "admin"
+msgid "Simulation / tick"
+msgstr "シミュレーション時間/ティック"
+
+msgctxt "admin"
+msgid "Effective game speed"
+msgstr "実際のゲーム速度"
+
+msgctxt "admin"
+msgid "Player updates / s"
+msgstr "プレイヤー更新回数/秒"
+
+msgctxt "admin"
+msgid "10 s samples"
+msgstr "10秒ごとに計測"
+
+msgctxt "admin"
+msgid "Cadence threshold, 1x reference or send target"
+msgstr "更新頻度のしきい値、等速時の基準または送信目標"
+
+msgctxt "admin"
+msgid "Slowshift"
+msgstr "低速モード"
+
+msgctxt "admin"
+msgid "Collecting live stats…"
+msgstr "リアルタイム統計を収集中…"
+
+msgctxt "admin"
+msgid "Live stats refresh twice a second. Tick and send rates average the current 10 s interval. Process rates cover five seconds."
+msgstr "統計は毎秒2回更新されます。ティックと送信の頻度は現在の10秒間の平均、プロセスの統計は5秒間の値です。"
+
+msgctxt "admin"
+msgid "Economy & reconciliation"
+msgstr "経済と収支照合"
+
+msgctxt "admin"
+msgid "Economy window"
+msgstr "経済統計の期間"
+
+msgctxt "admin"
+msgid "Refresh"
+msgstr "更新"
+
+msgctxt "admin"
+msgid "Loading economy statistics…"
+msgstr "経済統計を読み込み中…"
+
+msgctxt "admin"
+msgid "Circulating player cats"
+msgstr "プレイヤー間のキャット流通量"
+
+msgctxt "admin"
+msgid "Daily inflows vs outflows"
+msgstr "日別の流入と流出"
+
+msgctxt "admin"
+msgid "Olive shows inflows and coral shows outflows. Data is kept for 30 real days (UTC), even after restarts."
+msgstr "オリーブ色は流入、コーラル色は流出です。再起動後も実時間で30日間（UTC）保持されます。"
+
+msgctxt "admin"
+msgid "Player GDP"
+msgstr "プレイヤーGDP"
+
+msgctxt "admin"
+msgid "Player factions only (NPCs excluded). Fixed-price output minus inputs. Imports and exports mean player counter trade and do not count toward GDP."
+msgstr "プレイヤー勢力のみが対象です（NPCを除く）。固定価格で生産額から投入額を引きます。輸出入はプレイヤーの店頭取引を指し、GDPには含みません。"
+
+msgctxt "admin"
+msgid "Loading player GDP…"
+msgstr "プレイヤーGDPを読み込み中…"
+
+msgctxt "admin"
+msgid "Daily player GDP trend (UTC)"
+msgstr "プレイヤーGDPの日別推移（UTC）"
+
+msgctxt "admin"
+msgid "Olive bars show gains. Coral bars show losses."
+msgstr "オリーブ色は利益、コーラル色は損失です。"
+
+msgctxt "admin"
+msgid "Faction leaderboard & industry breakdown"
+msgstr "勢力ランキングと産業別内訳"
+
+msgctxt "admin"
+msgid "* Player counter trade only. Excluded from GDP."
+msgstr "* プレイヤーの店頭取引のみ。GDPには含みません。"
+
+msgctxt "admin"
+msgid "Flows by source"
+msgstr "発生源別の収支"
+
+msgctxt "admin"
+msgid "Trading volumes"
+msgstr "取引量"
+
+msgctxt "admin"
+msgid "Mutually exclusive channels (no double counting). Buyback reversals are shown separately from fresh trades."
+msgstr "取引は重複なくチャネルごとに集計します。買い戻しによる取消分は新規取引と分けて表示します。"
+
+msgctxt "admin"
+msgid "Wealth distribution"
+msgstr "資産分布"
+
+msgctxt "admin"
+msgid "Active factions"
+msgstr "活動中の勢力"
+
+msgctxt "admin"
+msgid "Top items by net cashflow"
+msgstr "純キャッシュフロー上位の品目"
+
+msgctxt "admin"
+msgid "Unusual wealth growth alerts"
+msgstr "資産の異常増加アラート"
+
+msgctxt "admin"
+msgid "World map"
+msgstr "ワールドマップ"
+
+msgctxt "admin"
+msgid "Expand"
+msgstr "拡大表示"
+
+msgctxt "admin"
+msgid "Zoom out"
+msgstr "縮小"
+
+msgctxt "admin"
+msgid "Fit"
+msgstr "全体表示"
+
+msgctxt "admin"
+msgid "Zoom in"
+msgstr "拡大"
+
+msgctxt "admin"
+msgid "Click to centre, drag to pan, scroll to zoom. Brass markers show cameras."
+msgstr "クリックで中央に移動、ドラッグで移動、スクロールでズームします。真鍮色のマーカーはカメラの位置です。"
+
+msgctxt "admin"
+msgid "Map layers"
+msgstr "マップレイヤー"
+
+msgctxt "admin"
+msgid "Player towns"
+msgstr "プレイヤーの街"
+
+msgctxt "admin"
+msgid "Owned city buildings"
+msgstr "街で所有する建物"
+
+msgctxt "admin"
+msgid "Filter map markers by name"
+msgstr "名前でマップマーカーを絞り込む"
+
+msgctxt "admin"
+msgid "Filter markers by name"
+msgstr "マーカー名で絞り込み"
+
+msgctxt "admin"
+msgid "Player property"
+msgstr "プレイヤーの不動産"
+
+msgctxt "admin"
+msgid "Abandoned only"
+msgstr "放棄済みのみ"
+
+msgctxt "admin"
+msgid "Minimum inactive days"
+msgstr "最小非活動日数"
+
+msgctxt "admin"
+msgid "Abandoned means the clan dissolved. Unknown activity is excluded when a minimum is set."
+msgstr "氏族が解散すると放棄済みになります。最小日数を指定すると、最終活動が不明な物件は除外されます。"
+
+msgctxt "admin"
+msgid "Server chat"
+msgstr "サーバーチャット"
+
+msgctxt "admin"
+msgid "Last 100 messages"
+msgstr "最新100件"
+
+msgctxt "admin"
+msgid "Show chat channels"
+msgstr "チャットチャンネルを表示"
+
+msgctxt "admin"
+msgid "Global"
+msgstr "全体"
+
+msgctxt "admin"
+msgid "Trade"
+msgstr "取引"
+
+msgctxt "admin"
+msgid "Faction"
+msgstr "勢力"
+
+msgctxt "admin"
+msgid "Local"
+msgstr "周辺"
+
+msgctxt "admin"
+msgid "Coalition"
+msgstr "連合"
+
+msgctxt "admin"
+msgid "Other"
+msgstr "その他"
+
+msgctxt "admin"
+msgid "New messages ↓"
+msgstr "新着メッセージ ↓"
+
+msgctxt "admin"
+msgid "Announcement"
+msgstr "お知らせ"
+
+msgctxt "admin"
+msgid "Announce to everyone"
+msgstr "全員にお知らせを送る"
+
+msgctxt "admin"
+msgid "Send"
+msgstr "送信"
+
+msgctxt "admin"
+msgid "Online now"
+msgstr "現在オンライン"
+
+msgctxt "admin"
+msgid "Filter online players"
+msgstr "オンラインのプレイヤーを絞り込む"
+
+msgctxt "admin"
+msgid "Find a player or faction"
+msgstr "プレイヤーまたは勢力を検索"
+
+msgctxt "admin"
+msgid "Filter players"
+msgstr "プレイヤーを絞り込む"
+
+msgctxt "admin"
+msgid "Search players and factions"
+msgstr "プレイヤーと勢力を検索"
+
+msgctxt "admin"
+msgid "Connection status"
+msgstr "接続状態"
+
+msgctxt "admin"
+msgid "All players"
+msgstr "全プレイヤー"
+
+msgctxt "admin"
+msgid "Online"
+msgstr "オンライン"
+
+msgctxt "admin"
+msgid "Away"
+msgstr "オフライン"
+
+msgctxt "admin"
+msgid "Bans"
+msgstr "アクセス禁止"
+
+msgctxt "admin"
+msgid "Warnings"
+msgstr "警告一覧"
+
+msgctxt "admin"
+msgid "Server saves"
+msgstr "サーバーのセーブデータ"
+
+msgctxt "admin"
+msgid "Save current world"
+msgstr "現在のワールドを保存"
+
+msgctxt "admin"
+msgid "Save name"
+msgstr "セーブ名"
+
+msgctxt "admin"
+msgid "Save"
+msgstr "保存"
+
+msgctxt "admin"
+msgid "Load or import a saved world"
+msgstr "保存済みのワールドをロードまたはインポート"
+
+msgctxt "admin"
+msgid "Saved worlds"
+msgstr "保存済みのワールド"
+
+msgctxt "admin"
+msgid "Load"
+msgstr "ロード"
+
+msgctxt "admin"
+msgid "Import..."
+msgstr "インポート…"
+
+msgctxt "admin"
+msgid "Download"
+msgstr "ダウンロード"
+
+msgctxt "admin"
+msgid "Upload save (.zip)"
+msgstr "セーブデータをアップロード（.zip）"
+
+msgctxt "admin"
+msgid "Save archive (.zip)"
+msgstr "セーブデータのアーカイブ（.zip）"
+
+msgctxt "admin"
+msgid "Uploaded save name"
+msgstr "アップロードするセーブ名"
+
+msgctxt "admin"
+msgid "Upload"
+msgstr "アップロード"
+
+msgctxt "admin"
+msgid "Console"
+msgstr "コンソール"
+
+msgctxt "admin"
+msgid "Status"
+msgstr "状態"
+
+msgctxt "admin"
+msgid "Saves"
+msgstr "セーブデータ"
+
+msgctxt "admin"
+msgid "Help"
+msgstr "ヘルプ"
+
+msgctxt "admin"
+msgid "Command"
+msgstr "コマンド"
+
+msgctxt "admin"
+msgid "Enter a server command"
+msgstr "サーバーコマンドを入力"
+
+msgctxt "admin"
+msgid "Run"
+msgstr "実行"
+
+msgctxt "admin"
+msgid "Run “help” to list commands."
+msgstr "「help」を実行するとコマンド一覧が表示されます。"
+
+msgctxt "admin"
+msgid "Character history"
+msgstr "キャラクター履歴"
+
+msgctxt "admin"
+msgid "Player characters across server sessions. Select a name to follow that character."
+msgstr "サーバーの各セッションにわたるプレイヤーキャラクターの履歴です。名前を選択するとそのキャラクターを追跡できます。"
+
+msgctxt "admin"
+msgid "Name, faction, ID or event"
+msgstr "名前、勢力、ID、イベント"
+
+msgctxt "admin"
+msgid "Search history"
+msgstr "履歴を検索"
+
+msgctxt "admin"
+msgid "Event type"
+msgstr "イベントの種類"
+
+msgctxt "admin"
+msgid "All events"
+msgstr "すべてのイベント"
+
+msgctxt "admin"
+msgid "Task"
+msgstr "タスク"
+
+msgctxt "admin"
+msgid "Combat"
+msgstr "戦闘"
+
+msgctxt "admin"
+msgid "Health"
+msgstr "健康状態"
+
+msgctxt "admin"
+msgid "Death"
+msgstr "死亡"
+
+msgctxt "admin"
+msgid "Name"
+msgstr "名前"
+
+msgctxt "admin"
+msgid "Observed"
+msgstr "初回観測"
+
+msgctxt "admin"
+msgid "Search"
+msgstr "検索"
+
+msgctxt "admin"
+msgid "Clear"
+msgstr "クリア"
+
+msgctxt "admin"
+msgid "Latest"
+msgstr "最新"
+
+msgctxt "admin"
+msgid "Older"
+msgstr "過去の履歴"
+
+msgctxt "admin"
+msgid "Minutes (0 permanent)"
+msgstr "分数（0で無期限）"
+
+msgctxt "admin"
+msgid "Reason"
+msgstr "理由"
+
+msgctxt "admin"
+msgid "Confirm"
+msgstr "確定"
+
+msgctxt "admin"
+msgid "Cancel"
+msgstr "キャンセル"
+
+msgctxt "admin"
+msgid "Are you sure?"
+msgstr "よろしいですか？"
+
+msgctxt "admin"
+msgid "Import save"
+msgstr "セーブデータをインポート"
+
+msgctxt "admin"
+msgid "Starts a fresh world for every player, keeping all player factions and the selected data. Unsaved progress will be lost."
+msgstr "全プレイヤー向けに新しいワールドを開始し、すべてのプレイヤー勢力と選択したデータを引き継ぎます。未保存の進行状況は失われます。"
+
+msgctxt "admin"
+msgid "Reset squad positions (near The Hub)"
+msgstr "部隊の位置をリセット（ハブ付近）"
+
+msgctxt "admin"
+msgid "Import Buildings"
+msgstr "建物をインポート"
+
+msgctxt "admin"
+msgid "Import Research"
+msgstr "研究をインポート"
+
+msgctxt "admin"
+msgid "Import Dead NPCs"
+msgstr "死亡したNPCをインポート"
+
+msgctxt "admin"
+msgid "Import Relations"
+msgstr "勢力関係をインポート"
+
+msgctxt "admin"
+msgid "Import"
+msgstr "インポート"
+
+msgctxt "admin"
+msgid "Server unreachable."
+msgstr "サーバーに接続できません。"
+
+msgctxt "admin"
+msgid "Request failed ({1})"
+msgstr "リクエストに失敗しました（{1}）"
+
+msgctxt "admin"
+msgid "No saved worlds"
+msgstr "保存済みのワールドはありません"
+
+msgctxt "admin"
+msgid "Could not retrieve saves. Try Refresh."
+msgstr "セーブデータを取得できません。リストを更新してください。"
+
+msgctxt "admin"
+msgid "Saved “{1}”."
+msgstr "「{1}」を保存しました。"
+
+msgctxt "admin"
+msgid "Loading “{1}”…"
+msgstr "「{1}」をロード中…"
+
+msgctxt "admin"
+msgid "Import requested."
+msgstr "インポートを要求しました。"
+
+msgctxt "admin"
+msgid "No reply. Check server status before retrying."
+msgstr "応答がありません。再試行する前にサーバーの状態を確認してください。"
+
+msgctxt "admin"
+msgid "Load “{1}”? Unsaved progress will be lost for everyone."
+msgstr "「{1}」をロードしますか？全プレイヤーの未保存の進行状況が失われます。"
+
+msgctxt "admin"
+msgid "Save “{1}”? An existing save with this name will be overwritten."
+msgstr "「{1}」として保存しますか？同名のセーブデータは上書きされます。"
+
+msgctxt "admin"
+msgid "Requesting load..."
+msgstr "ロードを要求中…"
+
+msgctxt "admin"
+msgid "Saving..."
+msgstr "保存中…"
+
+msgctxt "admin"
+msgid "Import “{1}”? Unsaved progress will be lost for everyone."
+msgstr "「{1}」をインポートしますか？全プレイヤーの未保存の進行状況が失われます。"
+
+msgctxt "admin"
+msgid "Requesting import..."
+msgstr "インポートを要求中…"
+
+msgctxt "admin"
+msgid "Import “{1}”?"
+msgstr "「{1}」をインポートしますか？"
+
+msgctxt "admin"
+msgid "Replace “{1}” with “{2}”? The existing save will be overwritten."
+msgstr "「{1}」を「{2}」で置き換えますか？既存のセーブデータは上書きされます。"
+
+msgctxt "admin"
+msgid "Replace"
+msgstr "置換"
+
+msgctxt "admin"
+msgid "Uploading..."
+msgstr "アップロード中…"
+
+msgctxt "admin"
+msgid "Uploading... {1}"
+msgstr "アップロード中… {1}"
+
+msgctxt "admin"
+msgid "{1} MB"
+msgstr "{1} MB"
+
+msgctxt "admin"
+msgid "Upload failed ({1})."
+msgstr "アップロードに失敗しました（{1}）。"
+
+msgctxt "admin"
+msgid "Uploaded “{1}”."
+msgstr "「{1}」をアップロードしました。"
+
+msgctxt "admin"
+msgid "Upload failed. Check connection and try again."
+msgstr "アップロードに失敗しました。接続を確認して再試行してください。"
+
+msgctxt "admin"
+msgid "Working..."
+msgstr "処理中…"
+
+msgctxt "admin"
+msgid "Kick {1} for 10 minutes?"
+msgstr "{1}を10分間キックしますか？"
+
+msgctxt "admin"
+msgid "Ban {1}?"
+msgstr "{1}をBANしますか？"
+
+msgctxt "admin"
+msgid "Warn {1}?"
+msgstr "{1}に警告しますか？"
+
+msgctxt "admin"
+msgid "{1} ms"
+msgstr "{1} ミリ秒"
+
+msgctxt "admin"
+msgid "Unmute"
+msgstr "ミュート解除"
+
+msgctxt "admin"
+msgid "Mute"
+msgstr "ミュート"
+
+msgctxt "admin"
+msgid "Kick"
+msgstr "キック"
+
+msgctxt "admin"
+msgid "Warn"
+msgstr "警告"
+
+msgctxt "admin"
+msgid "Ban"
+msgstr "BAN"
+
+msgctxt "admin"
+msgid "by {1}"
+msgstr "発行者：{1}"
+
+msgctxt "admin"
+msgid "Confirmed {1}"
+msgstr "確認済み：{1}"
+
+msgctxt "admin"
+msgid "Not confirmed yet"
+msgstr "未確認"
+
+msgctxt "admin"
+msgid "Warnings · {1}"
+msgstr "警告一覧 · {1}"
+
+msgctxt "admin"
+msgid "No warnings for this player"
+msgstr "このプレイヤーへの警告はありません"
+
+msgctxt "admin"
+msgid "No warnings"
+msgstr "警告はありません"
+
+msgctxt "admin"
+msgid "Permanent"
+msgstr "無期限"
+
+msgctxt "admin"
+msgid "Unban"
+msgstr "BAN解除"
+
+msgctxt "admin"
+msgid "This player is an admin of this server"
+msgstr "このプレイヤーはこのサーバーの管理者です"
+
+msgctxt "admin"
+msgid "This player is carrying a Meitou weapon"
+msgstr "このプレイヤーは名刀を所持しています"
+
+msgctxt "admin"
+msgid "No messages in the selected channels"
+msgstr "選択したチャンネルにメッセージはありません"
+
+msgctxt "admin"
+msgid "Select a channel to see messages"
+msgstr "チャンネルを選択するとメッセージが表示されます"
+
+msgctxt "admin"
+msgid "Collapse"
+msgstr "縮小"
+
+msgctxt "admin"
+msgid "Map texture unavailable"
+msgstr "マップ画像を読み込めません"
+
+msgctxt "admin"
+msgid "unknown activity"
+msgstr "活動状況不明"
+
+msgctxt "admin"
+msgid "seen just now"
+msgstr "たった今オンライン"
+
+msgctxt "admin"
+msgid "abandoned"
+msgstr "放棄済み"
+
+msgctxt "admin"
+msgid "Factions: {1}"
+msgstr "勢力数：{1}"
+
+msgctxt "admin"
+msgid "{1} (camera)"
+msgstr "{1}（カメラ）"
+
+msgctxt "admin"
+msgid "{1} (character)"
+msgstr "{1}（キャラクター）"
+
+msgctxt "admin"
+msgid "No matching property."
+msgstr "該当する物件はありません。"
+
+msgctxt "admin"
+msgid "Property upkeep"
+msgstr "不動産維持費"
+
+msgctxt "admin"
+msgid "Building upkeep"
+msgstr "建物維持費"
+
+msgctxt "admin"
+msgid "Gross sales"
+msgstr "売上総額"
+
+msgctxt "admin"
+msgid "Shop fees"
+msgstr "店舗手数料"
+
+msgctxt "admin"
+msgid "Sales tax paid"
+msgstr "売上税支払額"
+
+msgctxt "admin"
+msgid "Shop proceeds"
+msgstr "店舗の手取り"
+
+msgctxt "admin"
+msgid "Tax income"
+msgstr "税収"
+
+msgctxt "admin"
+msgid "{1} (today, cats) {2}"
+msgstr "{1}（本日、キャット）{2}"
+
+msgctxt "admin"
+msgid "Player town"
+msgstr "プレイヤーの町"
+
+msgctxt "admin"
+msgid "Admin"
+msgstr "管理者"
+
+msgctxt "admin"
+msgid "Idle"
+msgstr "待機"
+
+msgctxt "admin"
+msgid "Wander"
+msgstr "徘徊"
+
+msgctxt "admin"
+msgid "Move to destination"
+msgstr "目的地に移動"
+
+msgctxt "admin"
+msgid "Follow"
+msgstr "追従"
+
+msgctxt "admin"
+msgid "Attack"
+msgstr "攻撃"
+
+msgctxt "admin"
+msgid "Treat wounds"
+msgstr "治療"
+
+msgctxt "admin"
+msgid "Rest"
+msgstr "休憩"
+
+msgctxt "admin"
+msgid "Pick up"
+msgstr "担ぎ上げる"
+
+msgctxt "admin"
+msgid "Put down"
+msgstr "降ろす"
+
+msgctxt "admin"
+msgid "Loot"
+msgstr "略奪"
+
+msgctxt "admin"
+msgid "Stealth knockout"
+msgstr "隠密KO"
+
+msgctxt "admin"
+msgid "Construct building"
+msgstr "建設"
+
+msgctxt "admin"
+msgid "Dismantle"
+msgstr "解体"
+
+msgctxt "admin"
+msgid "Deliver materials"
+msgstr "資材を搬入"
+
+msgctxt "admin"
+msgid "Operate machine"
+msgstr "機械を操作"
+
+msgctxt "admin"
+msgid "Haul"
+msgstr "運搬"
+
+msgctxt "admin"
+msgid "Prospect"
+msgstr "資源探査"
+
+msgctxt "admin"
+msgid "Fetch materials"
+msgstr "資材を調達"
+
+msgctxt "admin"
+msgid "Sleep"
+msgstr "睡眠"
+
+msgctxt "admin"
+msgid "Talk"
+msgstr "会話"
+
+msgctxt "admin"
+msgid "Dead"
+msgstr "死亡"
+
+msgctxt "admin"
+msgid "Unconscious"
+msgstr "意識不明"
+
+msgctxt "admin"
+msgid "In combat"
+msgstr "戦闘中"
+
+msgctxt "admin"
+msgid "Conscious"
+msgstr "意識あり"
+
+msgctxt "admin"
+msgid "Died"
+msgstr "死亡した"
+
+msgctxt "admin"
+msgid "Lost consciousness"
+msgstr "意識を失った"
+
+msgctxt "admin"
+msgid "Regained consciousness"
+msgstr "意識を取り戻した"
+
+msgctxt "admin"
+msgid "Entered combat"
+msgstr "戦闘開始"
+
+msgctxt "admin"
+msgid "Left combat"
+msgstr "戦闘離脱"
+
+msgctxt "admin"
+msgid "Renamed from {1}"
+msgstr "変更前の名前：{1}"
+
+msgctxt "admin"
+msgid "day {1} {2} tick {3}"
+msgstr "{1}日目 {2} ティック {3}"
+
+msgctxt "admin"
+msgid "No matching events"
+msgstr "該当するイベントはありません"
+
+msgctxt "admin"
+msgid "{1} shown"
+msgstr "{1}件を表示"
+
+msgctxt "admin"
+msgid "History unavailable. Try again."
+msgstr "履歴を取得できません。もう一度お試しください。"
+
+msgctxt "admin"
+msgid "No players found"
+msgstr "プレイヤーが見つかりません"
+
+msgctxt "admin"
+msgid "{1} of {2}"
+msgstr "{1} / {2}"
+
+msgctxt "admin"
+msgid "{1} online"
+msgstr "{1}人オンライン"
+
+msgctxt "admin"
+msgid "No active bans"
+msgstr "現在有効なBANはありません"
+
+msgctxt "admin"
+msgid "Disconnected · retrying"
+msgstr "切断 · 再接続中"
+
+msgctxt "admin"
+msgid "Collecting the first samples"
+msgstr "最初のサンプルを収集中"
+
+msgctxt "admin"
+msgid "{1} ms at 1x"
+msgstr "等速時 {1} ミリ秒"
+
+msgctxt "admin"
+msgid "No ticks"
+msgstr "ティックなし"
+
+msgctxt "admin"
+msgid "{1} ms simulation per tick"
+msgstr "1ティックのシミュレーション時間：{1} ミリ秒"
+
+msgctxt "admin"
+msgid "{1} (slowshift)"
+msgstr "{1}（低速モード）"
+
+msgctxt "admin"
+msgid "{1}x effective speed"
+msgstr "実効速度：{1}倍"
+
+msgctxt "admin"
+msgid "Updates per second: {1}"
+msgstr "毎秒の更新回数：{1}"
+
+msgctxt "admin"
+msgid "Players: {1}"
+msgstr "プレイヤー数：{1}"
+
+msgctxt "admin"
+msgid "{1} ms loop work per tick"
+msgstr "1ティックのループ処理時間：{1} ミリ秒"
+
+msgctxt "admin"
+msgid "{1} ms cadence threshold"
+msgstr "更新頻度の切替しきい値：{1} ミリ秒"
+
+msgctxt "admin"
+msgid "Cadence threshold"
+msgstr "更新頻度の切替しきい値"
+
+msgctxt "admin"
+msgid "Smoothed loop work per tick and active threshold in milliseconds"
+msgstr "1ティックのループ処理時間の移動平均と現在のしきい値（ミリ秒）"
+
+msgctxt "admin"
+msgid "Budget at 1x"
+msgstr "等速時の持ち時間"
+
+msgctxt "admin"
+msgid "Simulation time per tick in milliseconds"
+msgstr "1ティックのシミュレーション時間（ミリ秒）"
+
+msgctxt "admin"
+msgid "Game seconds advanced per real second"
+msgstr "実時間1秒あたりに進むゲーム内の秒数"
+
+msgctxt "admin"
+msgid "{1} a second"
+msgstr "毎秒{1}回"
+
+msgctxt "admin"
+msgid "Updates sent to the players a second"
+msgstr "プレイヤーへの毎秒の更新送信回数"
+
+msgctxt "admin"
+msgid "Inputs"
+msgstr "入力"
+
+msgctxt "admin"
+msgid "Grid"
+msgstr "グリッド"
+
+msgctxt "admin"
+msgid "Sight"
+msgstr "視界"
+
+msgctxt "admin"
+msgid "Schedule"
+msgstr "スケジューリング"
+
+msgctxt "admin"
+msgid "Think"
+msgstr "思考"
+
+msgctxt "admin"
+msgid "Move"
+msgstr "移動"
+
+msgctxt "admin"
+msgid "Act"
+msgstr "行動"
+
+msgctxt "admin"
+msgid "Commit"
+msgstr "確定"
+
+msgctxt "admin"
+msgid "Slow world"
+msgstr "低頻度の世界更新"
+
+msgctxt "admin"
+msgid "Publish"
+msgstr "配信"
+
+msgctxt "admin"
+msgid "{1}: {2} ms a tick, {3}% of the tick"
+msgstr "{1}：1ティックあたり{2} ミリ秒（全体の{3}%）"
+
+msgctxt "admin"
+msgid "{1} GB"
+msgstr "{1} GB"
+
+msgctxt "admin"
+msgid "{1} d {2} h"
+msgstr "{1}日{2}時間"
+
+msgctxt "admin"
+msgid "{1} h {2} min"
+msgstr "{1}時間{2}分"
+
+msgctxt "admin"
+msgid "{1} min {2} s"
+msgstr "{1}分{2}秒"
+
+msgctxt "admin"
+msgid "Step every {1} ticks"
+msgstr "{1}ティックごと"
+
+msgctxt "admin"
+msgid "Step every tick"
+msgstr "毎ティック"
+
+msgctxt "admin"
+msgid "Active characters taking a step covering {1} ticks"
+msgstr "1回で{1}ティック分の処理を進めるアクティブなキャラクター"
+
+msgctxt "admin"
+msgid "Active characters updated every tick"
+msgstr "毎ティック更新されるアクティブなキャラクター"
+
+msgctxt "admin"
+msgid "Reduced background work"
+msgstr "バックグラウンド処理を軽減"
+
+msgctxt "admin"
+msgid "Normal"
+msgstr "通常"
+
+msgctxt "admin"
+msgid "Resume normal cadence"
+msgstr "通常の更新頻度に復帰"
+
+msgctxt "admin"
+msgid "Enter Slowshift"
+msgstr "低速モードに移行"
+
+msgctxt "admin"
+msgid "Restore background work"
+msgstr "バックグラウンド処理を復元"
+
+msgctxt "admin"
+msgid "Reduce background work"
+msgstr "バックグラウンド処理を軽減"
+
+msgctxt "admin"
+msgid "{1} below {2} ms for {3} s"
+msgstr "{2} ミリ秒未満が{3}秒続くと{1}"
+
+msgctxt "admin"
+msgid "{1} above {2} ms for {3} s"
+msgstr "{2} ミリ秒超が{3}秒続くと{1}"
+
+msgctxt "admin"
+msgid "{1} · {2} Hz · {3}x speed"
+msgstr "{1}・{2} Hz・{3}倍速"
+
+msgctxt "admin"
+msgid "{1} ({2} s left)"
+msgstr "{1}（残り{2}秒）"
+
+msgctxt "admin"
+msgid "About {1}"
+msgstr "{1}について"
+
+msgctxt "admin"
+msgid "Background NPCs"
+msgstr "バックグラウンドのNPC"
+
+msgctxt "admin"
+msgid "Routine NPC checks follow the world clock, including 15 Hz during Slowshift."
+msgstr "NPCの定期チェックはワールドの時計に従い、低速モードでは15 Hzで行われます。"
+
+msgctxt "admin"
+msgid "Reduced"
+msgstr "軽減"
+
+msgctxt "admin"
+msgid "With Slowshift disabled, sustained load slows routine NPC decisions and searches. Player actions and combat stay at 30 Hz."
+msgstr "低速モードが無効の場合、負荷が続くとNPCの日常的な判断や探索の頻度が下がります。プレイヤーの行動と戦闘は30 Hzのままです。"
+
+msgctxt "admin"
+msgid "Cadence"
+msgstr "更新頻度"
+
+msgctxt "admin"
+msgid "{1} Hz"
+msgstr "{1} Hz"
+
+msgctxt "admin"
+msgid "Requested speed"
+msgstr "設定速度"
+
+msgctxt "admin"
+msgid "Paused"
+msgstr "一時停止"
+
+msgctxt "admin"
+msgid "Target ticks/s"
+msgstr "目標ティック数/秒"
+
+msgctxt "admin"
+msgid "ms"
+msgstr "ミリ秒"
+
+msgctxt "admin"
+msgid "Worker threads"
+msgstr "ワーカースレッド"
+
+msgctxt "admin"
+msgid "Simulation at 1x"
+msgstr "等速時のシミュレーション"
+
+msgctxt "admin"
+msgid "Share of the 1x budget used by simulation alone"
+msgstr "等速時の持ち時間のうちシミュレーションだけに使った割合"
+
+msgctxt "admin"
+msgid "Ticks a second"
+msgstr "毎秒のティック数"
+
+msgctxt "admin"
+msgid "Effective speed"
+msgstr "実効速度"
+
+msgctxt "admin"
+msgid "Mean budget at 1x"
+msgstr "等速時の平均持ち時間"
+
+msgctxt "admin"
+msgid "World"
+msgstr "ワールド"
+
+msgctxt "admin"
+msgid "Loading"
+msgstr "読み込み中"
+
+msgctxt "admin"
+msgid "Simulated"
+msgstr "シミュレーション対象"
+
+msgctxt "admin"
+msgid "Alive in the last tick and not dormant: each steps as often as its tier"
+msgstr "前のティックで生存し、休止中ではないキャラクター。各自の階層に応じた頻度で更新されます。"
+
+msgctxt "admin"
+msgid "Stepped last tick"
+msgstr "前ティックで更新"
+
+msgctxt "admin"
+msgid "Took a turn in the last tick: simulated, and its tier's turn"
+msgstr "シミュレーション対象のうち、前ティックで更新順が回ってきた階層のキャラクター"
+
+msgctxt "admin"
+msgid "Dormant"
+msgstr "休止中"
+
+msgctxt "admin"
+msgid "In a zone that is not loaded: not updated"
+msgstr "ゾーンが未読み込みのため更新されないキャラクター"
+
+msgctxt "admin"
+msgid "Left out"
+msgstr "更新対象外"
+
+msgctxt "admin"
+msgid "Of players who are away or still joining: no tick takes them"
+msgstr "不在または参加処理中のプレイヤーのキャラクター。どのティックでも更新されません。"
+
+msgctxt "admin"
+msgid "In the world"
+msgstr "ワールド内"
+
+msgctxt "admin"
+msgid "Everyone alive: simulated, dormant and left out"
+msgstr "生存者全員。シミュレーション対象、休止中、更新対象外を含みます。"
+
+msgctxt "admin"
+msgid "Active zones"
+msgstr "アクティブなゾーン"
+
+msgctxt "admin"
+msgid "Loaded towns"
+msgstr "読み込み済みの町"
+
+msgctxt "admin"
+msgid "Squads"
+msgstr "部隊"
+
+msgctxt "admin"
+msgid "Player buildings"
+msgstr "プレイヤーの建物"
+
+msgctxt "admin"
+msgid "Built by players, with what stands inside them"
+msgstr "プレイヤーが建てた建物。内部の設置物も含みます。"
+
+msgctxt "admin"
+msgid "Items on the ground"
+msgstr "地面のアイテム"
+
+msgctxt "admin"
+msgid "Data out"
+msgstr "送信データ"
+
+msgctxt "admin"
+msgid "KB/s"
+msgstr "KB/秒"
+
+msgctxt "admin"
+msgid "Per player"
+msgstr "プレイヤーあたり"
+
+msgctxt "admin"
+msgid "The average of the players"
+msgstr "全プレイヤーの平均"
+
+msgctxt "admin"
+msgid "Busiest player"
+msgstr "プレイヤー別の最大値"
+
+msgctxt "admin"
+msgid "Capture"
+msgstr "キャプチャ"
+
+msgctxt "admin"
+msgid "A send's capture on the tick thread, running average"
+msgstr "ティックスレッドで送信データを取得する時間の移動平均"
+
+msgctxt "admin"
+msgid "Encode"
+msgstr "エンコード"
+
+msgctxt "admin"
+msgid "A send's encode on a worker, running average"
+msgstr "ワーカースレッドで送信データをエンコードする時間の移動平均"
+
+msgctxt "admin"
+msgid "Fan-out"
+msgstr "全員への配信"
+
+msgctxt "admin"
+msgid "From a send's start to its last player, running average"
+msgstr "送信開始から最後のプレイヤーへの送信までの移動平均時間"
+
+msgctxt "admin"
+msgid "Messages in"
+msgstr "メッセージ受信"
+
+msgctxt "admin"
+msgid "Accepting, messages in and joins on the tick thread, running average"
+msgstr "ティックスレッドで接続、受信メッセージ、参加を処理する時間の移動平均"
+
+msgctxt "admin"
+msgid "Sends skipped"
+msgstr "送信スキップ"
+
+msgctxt "admin"
+msgid "Since the server started: the send before was still going out"
+msgstr "サーバー起動後、前回の送信が終わっていなかったためにスキップした回数"
+
+msgctxt "admin"
+msgid "Sends abandoned"
+msgstr "送信中止"
+
+msgctxt "admin"
+msgid "Since the server started: the world moved on before the encode ended"
+msgstr "サーバー起動後、エンコード完了前にワールドが進んだために中止した回数"
+
+msgctxt "admin"
+msgid "Frames dropped"
+msgstr "破棄フレーム"
+
+msgctxt "admin"
+msgid "Since the server started: each made a player resync"
+msgstr "サーバー起動後の合計。破棄のたびにプレイヤーの再同期が発生しました。"
+
+msgctxt "admin"
+msgid "Collections"
+msgstr "GC回数"
+
+msgctxt "admin"
+msgid "Generation 0 / 1 / 2 since the server started"
+msgstr "サーバー起動後の第0／1／2世代別の合計"
+
+msgctxt "admin"
+msgid "Uptime"
+msgstr "稼働時間"
+
+msgctxt "admin"
+msgid "of {1} cores"
+msgstr "全{1}コア中"
+
+msgctxt "admin"
+msgid "Memory"
+msgstr "メモリ"
+
+msgctxt "admin"
+msgid "The process's working set"
+msgstr "プロセスのワーキングセット"
+
+msgctxt "admin"
+msgid "Managed heap"
+msgstr "マネージドヒープ"
+
+msgctxt "admin"
+msgid "Allocations"
+msgstr "メモリ割り当て"
+
+msgctxt "admin"
+msgid "MB/s"
+msgstr "MB/秒"
+
+msgctxt "admin"
+msgid "GC pauses"
+msgstr "GCによる停止"
+
+msgctxt "admin"
+msgid "% of the time"
+msgstr "%（時間比）"
+
+msgctxt "admin"
+msgid "By phase"
+msgstr "フェーズ別"
+
+msgctxt "admin"
+msgid "By system, the largest"
+msgstr "処理時間の長いシステム"
+
+msgctxt "admin"
+msgid "Clock now"
+msgstr "現在のクロック"
+
+msgctxt "admin"
+msgid "Tick profile"
+msgstr "ティック分析"
+
+msgctxt "admin"
+msgid "Characters"
+msgstr "キャラクター"
+
+msgctxt "admin"
+msgid "Network"
+msgstr "ネットワーク"
+
+msgctxt "admin"
+msgid "Process"
+msgstr "プロセス"
+
+msgctxt "admin"
+msgid "N/A"
+msgstr "該当なし"
+
+msgctxt "admin"
+msgid "Inflows"
+msgstr "流入"
+
+msgctxt "admin"
+msgid "Outflows"
+msgstr "流出"
+
+msgctxt "admin"
+msgid "Transfer"
+msgstr "送金"
+
+msgctxt "admin"
+msgid "NPCs only"
+msgstr "NPC 間のみ"
+
+msgctxt "admin"
+msgid "Clan dissolution"
+msgstr "クラン解散"
+
+msgctxt "admin"
+msgid "NPC → NPC"
+msgstr "NPC → NPC"
+
+msgctxt "admin"
+msgid "NPC → player"
+msgstr "NPC → プレイヤー"
+
+msgctxt "admin"
+msgid "Player → NPC"
+msgstr "プレイヤー → NPC"
+
+msgctxt "admin"
+msgid "Player → player"
+msgstr "プレイヤー → プレイヤー"
+
+msgctxt "admin"
+msgid "Starting cats"
+msgstr "初期資金"
+
+msgctxt "admin"
+msgid "Trade purchase"
+msgstr "取引で購入"
+
+msgctxt "admin"
+msgid "Trade sale"
+msgstr "取引で売却"
+
+msgctxt "admin"
+msgid "Sale reversal"
+msgstr "売却の取消"
+
+msgctxt "admin"
+msgid "Purchase reversal"
+msgstr "購入の取消"
+
+msgctxt "admin"
+msgid "Blueprint study"
+msgstr "設計図の学習"
+
+msgctxt "admin"
+msgid "Counter sale to NPC"
+msgstr "店舗で NPC に売却"
+
+msgctxt "admin"
+msgid "Purchase from NPC"
+msgstr "NPC から購入"
+
+msgctxt "admin"
+msgid "NPC shopping"
+msgstr "NPC の買い物"
+
+msgctxt "admin"
+msgid "Player shop counter"
+msgstr "プレイヤーの店頭"
+
+msgctxt "admin"
+msgid "Barter"
+msgstr "物々交換"
+
+msgctxt "admin"
+msgid "House lease"
+msgstr "家屋の賃貸"
+
+msgctxt "admin"
+msgid "Inn rental"
+msgstr "宿屋の利用料"
+
+msgctxt "admin"
+msgid "House market"
+msgstr "不動産市場"
+
+msgctxt "admin"
+msgid "Reclaim compensation"
+msgstr "収用補償金"
+
+msgctxt "admin"
+msgid "Building purchase"
+msgstr "建物の購入"
+
+msgctxt "admin"
+msgid "Bounty"
+msgstr "賞金"
+
+msgctxt "admin"
+msgid "Bail"
+msgstr "保釈金"
+
+msgctxt "admin"
+msgid "Slave sale"
+msgstr "奴隷の売却"
+
+msgctxt "admin"
+msgid "Slave purchase"
+msgstr "奴隷の買い取り"
+
+msgctxt "admin"
+msgid "Animal purchase"
+msgstr "動物の購入"
+
+msgctxt "admin"
+msgid "Dialogue reward"
+msgstr "会話報酬"
+
+msgctxt "admin"
+msgid "Dialogue fee"
+msgstr "会話での支払い"
+
+msgctxt "admin"
+msgid "Plastic surgery"
+msgstr "美容整形"
+
+msgctxt "admin"
+msgid "Bed rental"
+msgstr "ベッドの利用料"
+
+msgctxt "admin"
+msgid "Cash deposit"
+msgstr "現金の入金"
+
+msgctxt "admin"
+msgid "Admin adjustment"
+msgstr "管理者による調整"
+
+msgctxt "admin"
+msgid "Clan merger"
+msgstr "クラン合併"
+
+msgctxt "admin"
+msgid "Purse merger"
+msgstr "資金の統合"
+
+msgctxt "admin"
+msgid "City buyback"
+msgstr "都市による買い戻し"
+
+msgctxt "admin"
+msgid "Absolute jump (1h)"
+msgstr "金額の急増（1時間）"
+
+msgctxt "admin"
+msgid "Relative jump (1h)"
+msgstr "増加率の急上昇（1時間）"
+
+msgctxt "admin"
+msgid "From zero (1h)"
+msgstr "ゼロから増加（1時間）"
+
+msgctxt "admin"
+msgid "Unknown"
+msgstr "不明"
+
+msgctxt "admin"
+msgid "Unattributed"
+msgstr "未分類"
+
+msgctxt "admin"
+msgid "+{1} cats in {2} min (top source: {3})"
+msgstr "{2}分間で +{1} キャット（主な収入源：{3}）"
+
+msgctxt "admin"
+msgid "Collecting snapshots (every 5 minutes)"
+msgstr "5分ごとにデータを収集中"
+
+msgctxt "admin"
+msgid "Circulating player cats over time"
+msgstr "プレイヤーの流通キャットの推移"
+
+msgctxt "admin"
+msgid "No daily records yet"
+msgstr "日次記録なし"
+
+msgctxt "admin"
+msgid "Daily inflows and outflows"
+msgstr "日別の流入と流出"
+
+msgctxt "admin"
+msgid "{1} inflows: {2}"
+msgstr "{1} 流入：{2}"
+
+msgctxt "admin"
+msgid "{1} outflows: {2}"
+msgstr "{1} 流出：{2}"
+
+msgctxt "admin"
+msgid "No daily player GDP records for this window."
+msgstr "この期間のプレイヤー GDP の日次記録はありません。"
+
+msgctxt "admin"
+msgid "Daily player GDP in cats"
+msgstr "プレイヤーの日別 GDP（キャット）"
+
+msgctxt "admin"
+msgid "{1} UTC: {2} cats"
+msgstr "{1} UTC：{2} キャット"
+
+msgctxt "admin"
+msgid "Unknown day"
+msgstr "日付不明"
+
+msgctxt "admin"
+msgid "All daily player GDP values are 0 in this window."
+msgstr "期間中のプレイヤー GDP は全日 0 です。"
+
+msgctxt "admin"
+msgid "{1}d UTC window including today so far"
+msgstr "本日の現時点までを含む {1} 日間（UTC）"
+
+msgctxt "admin"
+msgid "Player GDP data is unavailable."
+msgstr "プレイヤー GDP のデータはありません。"
+
+msgctxt "admin"
+msgid "Player GDP trend is unavailable."
+msgstr "プレイヤー GDP の推移は表示できません。"
+
+msgctxt "admin"
+msgid "Player GDP breakdown is unavailable."
+msgstr "プレイヤー GDP の内訳は表示できません。"
+
+msgctxt "admin"
+msgid "Player GDP ({1}d)"
+msgstr "プレイヤー GDP（{1}日間）"
+
+msgctxt "admin"
+msgid "Fixed-price player output minus inputs in cats (UTC, NPCs and reserved host excluded)."
+msgstr "固定価格での産出額から投入額を引いた値（キャット、UTC）。NPC とホスト予約枠を除きます。"
+
+msgctxt "admin"
+msgid "Growth vs prior {1}d"
+msgstr "前の{1}日間比"
+
+msgctxt "admin"
+msgid "Unavailable"
+msgstr "利用不可"
+
+msgctxt "admin"
+msgid "Prior equal UTC period is unavailable or not positive (retention is 30 days, so 30d growth is unavailable)."
+msgstr "前の同期間（UTC）の値がないか 0 以下です。保存期間は30日間のため、30日間の成長率は表示できません。"
+
+msgctxt "admin"
+msgid "Percent change in player GDP versus the prior {1}-day UTC period."
+msgstr "前の{1}日間（UTC）に対するプレイヤー GDP の変化率。"
+
+msgctxt "admin"
+msgid "Per member"
+msgstr "メンバー当たり"
+
+msgctxt "admin"
+msgid "Player GDP divided by {1} current player faction members."
+msgstr "プレイヤー GDP を現在のプレイヤー派閥の総人数（{1}人）で割った値。"
+
+msgctxt "admin"
+msgid "No current player faction members."
+msgstr "現在プレイヤー派閥にメンバーがいません。"
+
+msgctxt "admin"
+msgid "Wealth / GDP"
+msgstr "資産 / GDP"
+
+msgctxt "admin"
+msgid "Current total faction wealth divided by player GDP. Unavailable when GDP is 0 or negative."
+msgstr "現在の派閥総資産をプレイヤー GDP で割った値。GDP が 0 以下の場合は表示できません。"
+
+msgctxt "admin"
+msgid "Current total wealth ({1} cats) divided by player GDP over this window."
+msgstr "現在の総資産（{1} キャット）を期間中のプレイヤー GDP で割った値。"
+
+msgctxt "admin"
+msgid "Mining"
+msgstr "採掘"
+
+msgctxt "admin"
+msgid "Net output from player mining and resource nodes (finished item value minus recipe inputs)."
+msgstr "プレイヤーの採掘・資源採取による純産出額（完成品の価値から材料費を控除）。"
+
+msgctxt "admin"
+msgid "Agriculture"
+msgstr "農業"
+
+msgctxt "admin"
+msgid "Net output from player farming (harvested crops minus physical irrigation supplies drawn)."
+msgstr "プレイヤーの農業による純産出額（収穫物から実際に使用した灌漑資材を控除）。"
+
+msgctxt "admin"
+msgid "Manufacturing"
+msgstr "製造"
+
+msgctxt "admin"
+msgid "Net output from player crafting and smelting (finished item value minus consumed inputs)."
+msgstr "プレイヤーの製作・精錬による純産出額（完成品の価値から消費した材料費を控除）。"
+
+msgctxt "admin"
+msgid "Construction"
+msgstr "建設"
+
+msgctxt "admin"
+msgid "House assessment minus required materials for new player builds (excludes upgrades, repairs, and free builds)."
+msgstr "プレイヤーの新築物件の評価額から必要資材を控除。改築・修理・無料建築は除きます。"
+
+msgctxt "admin"
+msgid "Members"
+msgstr "メンバー数"
+
+msgctxt "admin"
+msgid "GDP"
+msgstr "GDP"
+
+msgctxt "admin"
+msgid "Share"
+msgstr "割合"
+
+msgctxt "admin"
+msgid "Growth"
+msgstr "成長率"
+
+msgctxt "admin"
+msgid "Imports*"
+msgstr "輸入*"
+
+msgctxt "admin"
+msgid "Exports*"
+msgstr "輸出*"
+
+msgctxt "admin"
+msgid "Trade balance*"
+msgstr "貿易収支*"
+
+msgctxt "admin"
+msgid "Prior equal period unavailable"
+msgstr "前の同期間のデータなし"
+
+msgctxt "admin"
+msgid "Growth vs prior {1}-day UTC period"
+msgstr "前の{1}日間（UTC）比の成長率"
+
+msgctxt "admin"
+msgid "Unavailable when GDP is 0 or negative (wealth: {1} cats)"
+msgstr "GDP が 0 以下のため表示不可（資産：{1} キャット）"
+
+msgctxt "admin"
+msgid "Wealth: {1} cats"
+msgstr "資産：{1} キャット"
+
+msgctxt "admin"
+msgid "No player GDP activity recorded in this window."
+msgstr "この期間にプレイヤー GDP の活動記録はありません。"
+
+msgctxt "admin"
+msgid "Circulating cats"
+msgstr "流通キャット"
+
+msgctxt "admin"
+msgid "Active factions + own-purse shops + reserved host. Excludes dissolved factions."
+msgstr "活動中の派閥＋独立会計の店舗＋ホスト予約枠。解散済みの派閥は除きます。"
+
+msgctxt "admin"
+msgid "Total cats in active player faction purses. The number in parentheses is the count of active factions."
+msgstr "活動中のプレイヤー派閥の所持金合計。括弧内は活動中の派閥数です。"
+
+msgctxt "admin"
+msgid "Own-purse shops"
+msgstr "独立会計の店舗"
+
+msgctxt "admin"
+msgid "Cats held separately on code-mod squads with OwnPurse enabled, instead of sharing the faction purse. Excludes dissolved factions."
+msgstr "コード MOD で OwnPurse を有効にした部隊が派閥とは別に持つ資金。解散した派閥は除きます。"
+
+msgctxt "admin"
+msgid "Reserved host"
+msgstr "ホスト予約枠"
+
+msgctxt "admin"
+msgid "Cats in the empty host faction slot (ordinal 0) when unplayed in Clans mode. Excluded from active factions and GDP."
+msgstr "クランモードでホスト派閥枠（0）が空いている場合の資金。活動中の派閥や GDP に含めません。"
+
+msgctxt "admin"
+msgid "Dissolved (inactive)"
+msgstr "解散済み（非活動）"
+
+msgctxt "admin"
+msgid "Cats left on dissolved factions, including any squad own-purse balances. Excluded from circulating cats."
+msgstr "解散済み派閥の残高。部隊の独立資金を含み、流通額からは除きます。"
+
+msgctxt "admin"
+msgid "Inflows ({1}d)"
+msgstr "流入（{1}日間）"
+
+msgctxt "admin"
+msgid "Cats created into player circulation during this window (UTC)."
+msgstr "期間中に新たにプレイヤー間で流通し始めたキャット（UTC）。"
+
+msgctxt "admin"
+msgid "Outflows ({1}d)"
+msgstr "流出（{1}日間）"
+
+msgctxt "admin"
+msgid "Cats destroyed or paid out to NPC sinks during this window (UTC)."
+msgstr "期間中に消滅したか NPC に支払われたキャット（UTC）。"
+
+msgctxt "admin"
+msgid "Transfers ({1}d)"
+msgstr "送金（{1}日間）"
+
+msgctxt "admin"
+msgid "Internal player-to-player cat moves during this window (zero net creation)."
+msgstr "期間中のプレイヤー間の送金（純増なし）。"
+
+msgctxt "admin"
+msgid "Actual balance change minus inflows, outflows, and dissolved exits inside loaded worlds. 0 means all changes are accounted for."
+msgstr "読み込んだ各ワールドの残高変化から流入・流出・解散の影響を除いた値。0 なら全変動を説明できます。"
+
+msgctxt "admin"
+msgid "Baseline resets"
+msgstr "基準残高のリセット"
+
+msgctxt "admin"
+msgid "Starting balance resets from save loads, imports, or restarts with a different circulating balance (summed across UTC days)."
+msgstr "ロード、インポート、再起動で流通額が変わり、開始残高がリセットされた回数の合計（UTC 日単位）。"
+
+msgctxt "admin"
+msgid "Window: {1} to {2} UTC."
+msgstr "期間：{1} ～ {2}（UTC）。"
+
+msgctxt "admin"
+msgid "Kind"
+msgstr "種類"
+
+msgctxt "admin"
+msgid "Source"
+msgstr "発生源"
+
+msgctxt "admin"
+msgid "Cats"
+msgstr "キャット"
+
+msgctxt "admin"
+msgid "Transactions"
+msgstr "取引回数"
+
+msgctxt "admin"
+msgid "Units"
+msgstr "数量"
+
+msgctxt "admin"
+msgid "No flows recorded in this window."
+msgstr "この期間の資金移動はありません。"
+
+msgctxt "admin"
+msgid "Channel"
+msgstr "チャネル"
+
+msgctxt "admin"
+msgid "Deals"
+msgstr "取引件数"
+
+msgctxt "admin"
+msgid "Delivered"
+msgstr "引き渡し済み"
+
+msgctxt "admin"
+msgid "Consumed"
+msgstr "消費済み"
+
+msgctxt "admin"
+msgid "Buyback cats"
+msgstr "買い戻し額"
+
+msgctxt "admin"
+msgid "No trades recorded in this window."
+msgstr "この期間の取引はありません。"
+
+msgctxt "admin"
+msgid "Factions"
+msgstr "派閥"
+
+msgctxt "admin"
+msgid "Active player factions included in the wealth distribution."
+msgstr "資産分布に含まれる活動中のプレイヤー派閥。"
+
+msgctxt "admin"
+msgid "Gini"
+msgstr "ジニ係数"
+
+msgctxt "admin"
+msgid "Wealth inequality index from 0 (equal) to 1 (all wealth held by one faction)."
+msgstr "資産格差の指標。0 は平等、1 は全資産が一派閥に集中した状態です。"
+
+msgctxt "admin"
+msgid "Median (p50)"
+msgstr "中央値（p50）"
+
+msgctxt "admin"
+msgid "Middle active faction wealth (purse plus own-purse shops)."
+msgstr "活動中の派閥の資産の中央値（派閥資金＋独立会計店舗の資金）。"
+
+msgctxt "admin"
+msgid "90th percentile wealth: 90% of active factions hold this amount or less."
+msgstr "第90百分位数。活動中の派閥の90%がこの金額以下の資産を持ちます。"
+
+msgctxt "admin"
+msgid "Mean"
+msgstr "平均値"
+
+msgctxt "admin"
+msgid "Average total wealth per active faction."
+msgstr "活動中の派閥当たりの平均総資産。"
+
+msgctxt "admin"
+msgid "Top 1 share"
+msgstr "首位の割合"
+
+msgctxt "admin"
+msgid "Share of active faction wealth held by the richest faction."
+msgstr "活動中の派閥の総資産に占める最富裕派閥の割合。"
+
+msgctxt "admin"
+msgid "Top 10% share"
+msgstr "上位10%の割合"
+
+msgctxt "admin"
+msgid "Share of active faction wealth held by the richest 10% of factions (at least 1)."
+msgstr "活動中の派閥の総資産に占める上位10%（最低1派閥）の割合。"
+
+msgctxt "admin"
+msgid "Own purse"
+msgstr "独立資金"
+
+msgctxt "admin"
+msgid "Total"
+msgstr "合計"
+
+msgctxt "admin"
+msgid "In today"
+msgstr "本日の流入"
+
+msgctxt "admin"
+msgid "Out today"
+msgstr "本日の流出"
+
+msgctxt "admin"
+msgid "No active player factions."
+msgstr "活動中のプレイヤー派閥はありません。"
+
+msgctxt "admin"
+msgid "Item"
+msgstr "アイテム"
+
+msgctxt "admin"
+msgid "Net cashflow"
+msgstr "純収支"
+
+msgctxt "admin"
+msgid "Sell rev"
+msgstr "売上額"
+
+msgctxt "admin"
+msgid "Sell units"
+msgstr "販売数"
+
+msgctxt "admin"
+msgid "Sold to NPCs"
+msgstr "NPC への売上"
+
+msgctxt "admin"
+msgid "Sold to players"
+msgstr "プレイヤーへの売上"
+
+msgctxt "admin"
+msgid "Buy spend"
+msgstr "購入費"
+
+msgctxt "admin"
+msgid "Buy units"
+msgstr "購入数"
+
+msgctxt "admin"
+msgid "Reversals"
+msgstr "取消額"
+
+msgctxt "admin"
+msgid "Avg sell"
+msgstr "平均売価"
+
+msgctxt "admin"
+msgid "Avg buy"
+msgstr "平均購入価格"
+
+msgctxt "admin"
+msgid "Other items"
+msgstr "その他のアイテム"
+
+msgctxt "admin"
+msgid "No player item trades recorded in this window."
+msgstr "この期間にプレイヤーのアイテム取引はありません。"
+
+msgctxt "admin"
+msgid "Triggers in {1} min: ≥ {2} cats gained, ≥ {3} cats and ≥ {4} growth, or ≥ {5} cats from zero. Cooldown: {6} min unless the gain doubles."
+msgstr "{1}分以内に {2} キャット以上増加、{3} キャット以上かつ {4} 以上増加、またはゼロから {5} キャット以上増加で警告。増加額が倍になる場合を除き、再通知は{6}分後。"
+
+msgctxt "admin"
+msgid "Time (UTC)"
+msgstr "時刻（UTC）"
+
+msgctxt "admin"
+msgid "Delta"
+msgstr "増減額"
+
+msgctxt "admin"
+msgid "From"
+msgstr "変動前"
+
+msgctxt "admin"
+msgid "To"
+msgstr "変動後"
+
+msgctxt "admin"
+msgid "Top source"
+msgstr "主な収入源"
+
+msgctxt "admin"
+msgid "Net transfers"
+msgstr "送金差額"
+
+msgctxt "admin"
+msgid "Detail"
+msgstr "詳細"
+
+msgctxt "admin"
+msgid "No unusual wealth growth alerts recorded in the last 30 days."
+msgstr "過去30日間に資産の異常増加の警告はありません。"
+
+msgctxt "admin"
+msgid "Economy monitoring is unavailable."
+msgstr "経済監視は利用できません。"
+
+msgctxt "admin"
+msgid "Expected change = inflows - outflows - dissolvedExits. Unattributed = (endCats - startCats) - expected change, measured continuously per loaded world. Server restarts, save loads, and imports reset the live baseline (counted in baselineResets)."
+msgstr "予想変動額＝流入−流出−解散による減少。未分類額＝終了残高−開始残高−予想変動額。読み込んだワールドごとに継続計測します。サーバー再起動、ロード、インポート時に基準残高をリセットし、回数を記録します。"
+
+msgctxt "admin"
+msgid "Gross player sales revenue minus gross player purchase spend per item record over the selected window, with same-window trade buybacks subtracted as reversals. Does not include crafting, looting, or prior inventory cost basis."
+msgstr "期間内のアイテム別のプレイヤー売上総額から購入総額を差し引き、同期間の買い戻しは取消として反映します。製作・略奪・以前の在庫の取得費用は含みません。"
+
+msgctxt "admin"
+msgid "Missing X-Meitou header."
+msgstr "X-Meitou ヘッダーがありません。"
+
+msgctxt "admin"
+msgid "Upload exceeds the 512 MB limit."
+msgstr "アップロード可能な上限の512 MBを超えています。"
+
+msgctxt "admin"
+msgid "Another save upload is already in progress."
+msgstr "別のセーブデータをアップロード中です。"
+
+msgctxt "admin"
+msgid "Upload was cancelled."
+msgstr "アップロードをキャンセルしました。"
+
+msgctxt "admin"
+msgid "That folder already exists and is not a save slot."
+msgstr "そのフォルダーはすでに存在し、セーブスロットではありません。"
+
+msgctxt "admin"
+msgid "A save with that name already exists."
+msgstr "同名のセーブデータがすでにあります。"
+
+msgctxt "admin"
+msgid "A save or load is in progress. Try again in a moment."
+msgstr "セーブまたはロード中です。しばらくしてからもう一度お試しください。"
+
+msgctxt "admin"
+msgid "Zip archive must contain quick.save at the root or inside a single top-level folder."
+msgstr "quick.save はZIPの直下か、最上位にフォルダーが1つだけある場合はその直下に置いてください。"
+
+msgctxt "admin"
+msgid "Zip archive contains a reserved file name."
+msgstr "ZIPに予約済みのファイル名が含まれています。"
+
+msgctxt "admin"
+msgid "Zip archive contains an invalid path."
+msgstr "ZIPに無効なパスが含まれています。"
+
+msgctxt "admin"
+msgid "Zip archive must contain quick.save."
+msgstr "ZIPに quick.save が必要です。"
+
+msgctxt "admin"
+msgid "Zip archive must not contain symbolic links."
+msgstr "ZIPにシンボリックリンクは含められません。"
+
+msgctxt "admin"
+msgid "Zip archive contains more than 50000 files."
+msgstr "ZIP内のファイル数が50,000個を超えています。"
+
+msgctxt "admin"
+msgid "Zip archive is empty."
+msgstr "ZIPが空です。"
+
+msgctxt "admin"
+msgid "Extracted save exceeds the 2 GB limit."
+msgstr "展開後のセーブデータが上限の2 GBを超えています。"
+
+msgctxt "admin"
+msgid "Save name cannot be empty."
+msgstr "セーブ名を入力してください。"
+
+msgctxt "admin"
+msgid "Save name is invalid or nested too deeply."
+msgstr "セーブ名が無効か、フォルダーの階層が深すぎます。"
+
+msgctxt "admin"
+msgid "Save name cannot start with a dot or use a temporary folder name."
+msgstr "セーブ名の先頭にピリオドは使えません。一時フォルダー名も使用できません。"
+
+msgctxt "admin"
+msgid "Save name cannot be placed inside another save slot."
+msgstr "別のセーブスロット内には保存できません。"
+
+msgctxt "admin"
+msgid "Central Directory corrupt."
+msgstr "ZIPのセントラルディレクトリが破損しています。"
+
+msgctxt "admin"
+msgid "End of Central Directory record could not be found."
+msgstr "ZIPのセントラルディレクトリ終端レコードが見つかりません。"
+
+msgctxt "admin"
+msgid "error: save or stop already in progress"
+msgstr "すでにセーブまたはサーバー停止の処理中です。"
+
+msgctxt "admin"
+msgid "error: save or stop in progress"
+msgstr "セーブまたはサーバー停止の処理中です。"
+
+msgctxt "admin"
+msgid "error: save timed out"
+msgstr "セーブがタイムアウトしました。"
+
+msgctxt "admin"
+msgid "error: server hub is not running"
+msgstr "サーバーハブが稼働していません。"
+
+msgctxt "admin"
+msgid "error: Busy"
+msgstr "サーバーは現在処理できません。"
+
+msgctxt "admin"
+msgid "error: BadText"
+msgstr "名前またはテキストが無効です。"
+
+msgctxt "admin"
+msgid "error: NoSuchSave"
+msgstr "セーブデータが見つかりません。"
+
+msgctxt "admin"
+msgid "error: NoSuchPlayer"
+msgstr "プレイヤーが見つかりません。"
+
+msgctxt "admin"
+msgid "error: Protected"
+msgstr "このプレイヤーは保護されています。"
+
+msgctxt "admin"
+msgid "error: NoModerationFile"
+msgstr "モデレーションファイルの読み書きに失敗しました。変更はありません。"
+
+msgctxt "admin"
+msgid "announced"
+msgstr "お知らせを送信しました。"
+
+msgctxt "admin"
+msgid "error: Failed"
+msgstr "処理に失敗しました。サーバーログを確認してください。"
+
+msgctxt "admin"
+msgid "Muted {1}."
+msgstr "{1} をミュートしました。"
+
+msgctxt "admin"
+msgid "Unmuted {1}."
+msgstr "{1} のミュートを解除しました。"
+
+msgctxt "admin"
+msgid "Kicked {1}."
+msgstr "{1} をキックしました。"
+
+msgctxt "admin"
+msgid "Warned {1}."
+msgstr "{1} に警告しました。"
+
+msgctxt "admin"
+msgid "Banned {1}."
+msgstr "{1} をアクセス禁止にしました。"
+
+msgctxt "admin"
+msgid "Unbanned {1}."
+msgstr "{1} のアクセス禁止を解除しました。"
+
+msgctxt "admin"
+msgid "Zip archive contains a duplicate entry: {1}."
+msgstr "ZIP に同じ項目が複数あります（{1}）。"
+
+msgctxt "admin"
+msgid "Zip archive contains an invalid path: {1}."
+msgstr "ZIP に無効なパスがあります（{1}）。"
+
+msgctxt "admin"
+msgid "Invalid quick.save: {1}"
+msgstr "quick.save が無効です。{1}"
+
+msgctxt "admin"
+msgid "Could not install save: {1}"
+msgstr "セーブデータを配置できませんでした。{1}"
+
+msgctxt "admin"
+msgid "Chat characters / sample"
+msgstr "チャット文字数 / サンプル"
+
+msgctxt "admin"
+msgid "Players' chat in the shown history; each character a Unicode code point, spaces included"
+msgstr "表示中の期間のプレイヤーのチャット。1文字はUnicodeの1コードポイントで、空白も数えます"
+
+msgctxt "admin"
+msgid "Characters of players' chat lines a sample"
+msgstr "サンプルごとのプレイヤーのチャット文字数"
+
+msgctxt "admin"
+msgid "{1} lines, {2} characters"
+msgstr "{1} 行、{2} 文字"
+
+msgid "In login queue: position {1} of {2} (server full)"
+msgstr "ログイン待ち行列: {2}人中 {1}番目 (サーバー満員)"
+
+msgid "In login queue: position {1} of {2} (server busy)"
+msgstr "ログイン待ち行列: {2}人中 {1}番目 (サーバー混雑)"
+
+msgid "In login queue: position {1} of {2}"
+msgstr "ログイン待ち行列: {2}人中 {1}番目"
+
+msgid "This service needs a key."
+msgstr "このサービスにはキーが必要です。"
+
+msgid "The game's language"
+msgstr "ゲームの言語"
+
+
+msgid "Translate into"
+msgstr "翻訳先の言語"
+
+msgid "The language texts are translated into. A text already in it stays as it is."
+msgstr "テキストの翻訳先の言語。すでにその言語のテキストはそのままです。"
+
+msgid "Translation service address"
+msgstr "翻訳サービスのアドレス"
+
+msgid "Translation service key"
+msgstr "翻訳サービスのキー"
+
+msgid "The service's key. Google and Azure need one; a LibreTranslate server may. Kept only in Meitou's settings file."
+msgstr "サービスのキー。GoogleとAzureには必要です。LibreTranslateサーバーでも必要な場合があります。Meitouの設定ファイルにのみ保存されます。"
+
+msgid "Azure region"
+msgstr "Azure のリージョン"
+
+msgid "The region of the Azure Translator resource, such as westeurope. Empty for a global resource."
+msgstr "Azure Translator リソースのリージョン（例: westeurope）。グローバルなリソースでは空のままにします。"
+
+
+msgid "Translations by Google Translate."
+msgstr "翻訳: Google 翻訳。"
+
+
+msgid "Last error: {1}"
+msgstr "最後のエラー: {1}"
+
+msgid "The LibreTranslate server's address. Empty for one on this computer ({1})."
+msgstr "LibreTranslate サーバーのアドレス。このコンピューター上のサーバーなら空のままにします（{1}）。"
+
+msgid "The service's address. Empty for its own."
+msgstr "サービスのアドレス。既定のアドレスなら空のままにします。"
+
+msgid "{1} (translated): "
+msgstr "{1}（翻訳）: "
+
+msgid "Translated by Google Translate. Original: {1}"
+msgstr "Google 翻訳による翻訳。原文: {1}"
+
+msgid "Machine translated. Original: {1}"
+msgstr "機械翻訳。原文: {1}"
+
+msgid "This server machine-translates chat between languages. To keep your messages from being sent to its translation service, turn off Translate my chat messages in the Interface settings."
+msgstr "このサーバーはチャットを言語間で機械翻訳します。自分のメッセージを翻訳サービスに送らないようにするには、インターフェース設定で「自分のチャットメッセージを翻訳」をオフにしてください。"
+
+msgid "Translate my chat messages"
+msgstr "自分のチャットメッセージを翻訳"
+
+msgid "On a server that translates chat, your messages may be sent to its translation service so players of other languages can read them. Off, they are never sent and others read them as you wrote them."
+msgstr "チャットを翻訳するサーバーでは、他の言語のプレイヤーが読めるように、あなたのメッセージがその翻訳サービスに送られることがあります。オフにすると送られず、他の人はあなたが書いたとおりに読みます。"
+
+msgid "Show chat translations"
+msgstr "チャットの翻訳を表示"
+
+msgid "On a server that translates chat, other players' messages in another language are shown translated into the game's language. Point at the sender's name to read the original."
+msgstr "チャットを翻訳するサーバーでは、他の言語で書かれた他のプレイヤーのメッセージがゲームの言語に翻訳されて表示されます。送信者の名前にポインターを合わせると原文を読めます。"
+
+msgid "Daily character limit"
+msgstr "1日の文字数上限"
+
+msgid "The most characters sent to the service in a day (UTC), for every language together. Once it is reached, texts show as they are until the next day. Google and Azure bill by the character; Google's free tier is 500,000 characters a month."
+msgstr "1日(UTC)にサービスへ送る文字数の上限です。すべての言語の合計です。上限に達すると、翌日までテキストは元のまま表示されます。GoogleとAzureは文字数で課金します。Googleの無料枠は月50万文字です。"
+
+msgid "{1} of {2} characters sent today."
+msgstr "今日は{2}文字中{1}文字を送信しました。"
+
+msgid "The daily limit is reached: texts show as they are until the next day (UTC)."
+msgstr "1日の上限に達しました。翌日(UTC)までテキストは元のまま表示されます。"
+
+
+msgid "My translation service"
+msgstr "自分の翻訳サービス"
+
+msgid "Also translate game text"
+msgstr "ゲームのテキストも翻訳"
+
+msgid "Translates the interface's untranslated texts, item names and descriptions and dialogue too, for mods not translated into your language and for testing. A text shows as it is until its translation arrives. This sends far more text than chat."
+msgstr "インターフェースの未翻訳のテキスト、アイテム名と説明、会話も翻訳します。自分の言語に翻訳されていないMODやテスト用です。翻訳が届くまでテキストは元のまま表示されます。チャットよりはるかに多くのテキストを送ります。"
+
+msgid "Translates other players' chat messages with a translation service of your own, for a server that does not translate chat. If the server does, yours replaces it for what you read. Google and Azure need a key and may charge for each character sent; LibreTranslate is free on your own computer. Click How to set it up for a guide."
+msgstr "チャットを翻訳しないサーバーのために、他のプレイヤーのチャットメッセージを自分の翻訳サービスで翻訳します。サーバーが翻訳する場合は、あなたが読む内容についてこちらが置き換えます。GoogleとAzureにはキーが必要で、送信した文字ごとに料金がかかることがあります。LibreTranslateは自分のコンピューターなら無料です。手順は「設定方法」をクリックしてください。"
+
+msgid "{1} characters sent."
+msgstr "{1}文字を送信しました。"
+
+msgid "How to set it up"
+msgstr "設定方法"
+
+msgid "No matching rules."
+msgstr "一致するルールがありません。"
+
+msgid "World"
+msgstr "ワールド"
+
+msgid "Economy"
+msgstr "経済"
+
+msgid "Town guard respawn"
+msgstr "町の衛兵のリスポーン"
+
+msgid "Missing town guards are replaced after this many game hours (0: never)."
+msgstr "欠員した町の衛兵がこのゲーム内時間後に補充されます（0：なし）。"
+
+msgid "Police respawn"
+msgstr "警察のリスポーン"
+
+msgid "Missing police chiefs and bounty collectors are replaced after this many game hours (0: never)."
+msgstr "欠員した警察署長や賞金管理官がこのゲーム内時間後に補充されます（0：なし）。"
+
+msgid "Civilian respawn"
+msgstr "民間人のリスポーン"
+
+msgid "Missing civilian town residents are replenished after this many game hours (0: never)."
+msgstr "欠員した町の民間住民がこのゲーム内時間後に補充されます（0：なし）。"
+
+msgid "NPC gate repair"
+msgstr "NPC門の修復"
+
+msgid "Broken NPC town gates are repaired after this many game hours (0: never)."
+msgstr "破壊されたNPCの町の門がこのゲーム内時間後に修復されます（0：なし）。"
+
+msgid "NPC door repair"
+msgstr "NPCドアの修復"
+
+msgid "Repair destroyed or damaged NPC doors overnight."
+msgstr "破壊または損傷したNPCのドアを夜間に修復します。"
+
+msgid "NPC building repair"
+msgstr "NPC建物の修復"
+
+msgid "Damaged NPC buildings gradually repair out of combat over this many game hours (0: never)."
+msgstr "損傷したNPCの建物が非戦闘時にこのゲーム内時間かけて徐々に修復されます（0：なし）。"
+
+msgid "NPC turret repair"
+msgstr "NPC砲塔の修復"
+
+msgid "Broken NPC turret sites are repaired after this many game hours (0: never)."
+msgstr "破壊されたNPCの砲塔がこのゲーム内時間後に修復されます（0：なし）。"
+
+msgid "Town property upkeep (%)"
+msgstr "町の物件維持費（%）"
+
+msgid "Daily percentage upkeep charged on player-owned NPC-town houses (0: none)."
+msgstr "NPCの町にあるプレイヤー所有の家に対する1日あたりの維持費率（0：なし）。"
+
+msgid "Abandoned house reclaim (days)"
+msgstr "放置された家の回収（日）"
+
+msgid "Reclaim player-owned city houses after this many real days of inactivity (0: never)."
+msgstr "この実日数以上活動がないプレイヤー所有の町の家を回収します（0：なし）。"
+
+msgid "Abandoned building dismantle (days)"
+msgstr "放置された建物の解体（日）"
+
+msgid "Dismantle buildings of inactive solo unallied factions after this many real days (0: never)."
+msgstr "この実日数以上活動がない同盟なしのソロ派閥の建物を自動解体します（0：なし）。"
+
+msgid "Password required"
+msgstr "パスワードが必要"
+
+msgid "Kick, ban and mute players, or give one a faction."
+msgstr "プレイヤーのキック・BAN・ミュート、または派閥の割り当てを行います。"
+
+msgid "Server password"
+msgstr "サーバーパスワード"
+
+msgid "Server password is required to join. Admin password unlocks F10 cheats (you are admin as host)."
+msgstr "サーバーパスワードは参加に必要です。管理者パスワードはF10チートを解放します（ホストは自動的に管理者です）。"
+
+msgid "Wrong server password. Try again."
+msgstr "サーバーパスワードが違います。もう一度お試しください。"
+
+msgid "Enter the password for {1}."
+msgstr "{1} のパスワードを入力してください。"
+
+msgid "[Password] {1}"
+msgstr "[パスワード] {1}"
+
+msgid "Translation stopped"
+msgstr "翻訳停止中"
+
+msgid "Chat translation failed ({1} of {2}): {3}"
+msgstr "チャットの翻訳に失敗しました ({1}/{2}): {3}"
+
+msgid "Game text translation failed ({1} of {2}): {3}"
+msgstr "ゲームのテキストの翻訳に失敗しました ({1}/{2}): {3}"
+
+msgid "Chat and game text translation stopped after {1} failures in a row."
+msgstr "チャットとゲームのテキストの翻訳は、{1}回続けて失敗したため停止しました。"
+
+msgid "Chat translation stopped after {1} failures in a row."
+msgstr "チャットの翻訳は、{1}回続けて失敗したため停止しました。"
+
+msgid "Game text translation stopped after {1} failures in a row."
+msgstr "ゲームのテキストの翻訳は、{1}回続けて失敗したため停止しました。"
+
+msgid "It won't try again until you change a translation setting or restart the game."
+msgstr "翻訳の設定を変えるかゲームを再起動するまで、再試行しません。"
+
+msgid "Target {1,num}"
+msgstr "目標 {1,num}"
+
+msgid "Bill name"
+msgstr "製作指示名"
+
+msgid "Added by"
+msgstr "追加元"
+
+msgid "Base game"
+msgstr "基本ゲーム"
+
+msgid "In stock: {1,num}"
+msgstr "在庫：{1,num}"
+
+msgid "Required tech level"
+msgstr "必要技術レベル"
+
+msgid "Item research"
+msgstr "アイテムの研究"
+
+msgid "Model research"
+msgstr "モデルの研究"
+
+msgid "Craft a fixed amount"
+msgstr "指定数を製作"
+
+msgid "Craft until in stock"
+msgstr "目標在庫まで製作"
+
+msgid "Unpause at"
+msgstr "再開する在庫数"
+
+msgid "Bill total ({1,num})"
+msgstr "製作指示の合計（{1,num}）"
+
+
+msgid "Other stations"
+msgstr "その他の作業台"
+
+msgid "Queue: {1,num}"
+msgstr "キュー: {1,num}"
+
+msgid "Whisper"
+msgstr "ささやき"
+
+msgid "That player is not online."
+msgstr "そのプレイヤーはオンラインではありません。"
+
+msgid "You cannot whisper yourself."
+msgstr "自分自身にささやくことはできません。"
+
+msgid "To {1}: "
+msgstr "{1}へ: "
+
+msgid "From {1}: "
+msgstr "{1}から: "
+
+msgid "From {1} (translated): "
+msgstr "{1}から (翻訳済み): "
+
+msgid "Usage: /w player message"
+msgstr "使い方: /w プレイヤー名 メッセージ"
+
+msgid "No one has whispered you yet."
+msgstr "まだ誰からもささやきを受け取っていません。"
+
+msgid "Usage: /r message"
+msgstr "使い方: /r メッセージ"
+
+msgid "Faction chat requires another player in your faction."
+msgstr "派閥チャットを使うには同じ派閥に他のプレイヤーが必要です。"
+
+msgid "/g (/a), /t, /l, /f, /c switch to Global, Trade, Local, Faction, or Coalition chat (add text to send directly)."
+msgstr "/g (/a)、/t、/l、/f、/c でグローバル・取引・ローカル・派閥・同盟チャットに切り替えます（文章を続けると直接送信）。"
+
+msgid "/w player message whispers a player privately; /r message replies to the last whisper."
+msgstr "/w プレイヤー名 メッセージ で個別にささやきます。/r メッセージ で最後のささやきに返信します。"
+
+msgid "Base game: {1}"
+msgstr "ベースゲーム: {1}"
+
+msgid "Blank"
+msgstr "空白"
+
+msgid "Maximum number of melee attackers who can attack a boss at once (0: as in the game)."
+msgstr "1体のボスを同時に近接攻撃できる最大人数（0: 通常と同じ）。"
+
+msgid "Toggle map layers and pin categories (own, custom pins, pings, roads)."
+msgstr "マップのレイヤーとピン表示を切り替えます（自勢力、カスタムピン、ピン通知、道路）。"
+
+
+msgid "Server queue"
+msgstr "サーバー待機列"
+
+msgid "Position {1} of {2}"
+msgstr "{2}人中 {1}番目"
+
+msgid "Server is full"
+msgstr "サーバーが満員です"
+
+msgid "The server is full. Waiting for a slot to open..."
+msgstr "サーバーが満員です。空き枠を待っています..."
+
+msgid "The server is busy. Waiting to join..."
+msgstr "サーバーが混雑しています。参加を待っています..."
+
+msgid "Waiting in the login queue..."
+msgstr "ログイン待機列で待機しています..."
+
+msgid "Waiting for a slot (retrying in {1}s)..."
+msgstr "空き枠を待っています（{1}秒後に再試行）..."
+
+msgid "Checking for an open slot..."
+msgstr "空き枠を確認しています..."
+
+msgid "Time in queue: {1}"
+msgstr "待機時間: {1}"
+
+
+msgid "Are you really sure?"
+msgstr "本当によろしいですか？"
+
+msgid "Are you really sure you want to restart your clan? This cannot be undone."
+msgstr "本当にクランをやり直しますか？この操作は元に戻せません。"
+
+msgid "This is a multiplayer Clans game. Loading it here plays its first faction, not your own, which stays in the save. To go on with your faction, host it from the main menu."
+msgstr "これはマルチプレイのクランのゲームです。ここでロードすると、自分の勢力ではなく最初の勢力でプレイします。自分の勢力はセーブに残っています。自分の勢力で続けるには、メインメニューからホストしてください。"
+
+msgid "The hosted game could not be saved when its server stopped."
+msgstr "ホストしたゲームは、サーバーの停止時にセーブできませんでした。"
+
+msgid "The hosted game could not be saved when its server stopped. Its last save is {1}."
+msgstr "ホストしたゲームは、サーバーの停止時にセーブできませんでした。最後のセーブは{1}です。"

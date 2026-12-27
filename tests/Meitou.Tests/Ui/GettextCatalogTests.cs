@@ -72,4 +72,45 @@ public class GettextCatalogTests
             }
         }
     }
+
+    // Ukrainian is a built-in catalogue Kenshi has no folder for, with the three plural forms of its own rule.
+    [Theory]
+    [InlineData(1, "1 мод")]
+    [InlineData(3, "3 моди")]
+    [InlineData(5, "5 модів")]
+    [InlineData(11, "11 модів")]
+    [InlineData(21, "21 мод")]
+    [InlineData(22, "22 моди")]
+    public void Ukrainian_catalog_is_embedded_with_its_plural_rule(long n, string expected)
+    {
+        Assert.Contains("uk_UA", MeitouTranslations.EmbeddedCodes);
+
+        var catalog = MeitouTranslations.Load("uk_UA", (string?)null);
+        string? form = catalog.FindPlural("{1} mod", n);
+
+        Assert.Equal(expected, form?.Replace("{1}", n.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+    }
+
+    /// <summary>
+    /// No built-in text lost letters to a wrong encoding, which leaves a question mark (or the replacement character) where the source text has none.
+    /// </summary>
+    [Fact]
+    public void Embedded_catalogs_have_no_letters_lost_to_a_wrong_encoding()
+    {
+        var damaged = new List<string>();
+        foreach (string code in MeitouTranslations.EmbeddedCodes)
+        {
+            var catalog = MeitouTranslations.Load(code, (string?)null);
+            foreach (string id in catalog.Messages.Select(m => m.Key))
+            {
+                foreach (string? form in Enumerable.Range(0, 200).Select(n => catalog.FindPlural(id, n)).Distinct())
+                {
+                    if (form!.Contains('\uFFFD') || (form.Contains('?') && !id.Contains('?')) || (form.Contains("??") && !id.Contains("??")))
+                        damaged.Add($"{code}: {id} -> {form}");
+                }
+            }
+        }
+
+        Assert.Empty(damaged);
+    }
 }

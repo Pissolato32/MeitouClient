@@ -446,7 +446,7 @@ public sealed partial class FirstAidSystem(GameConstants constants, BodyOptions 
     bool InReach(in CharacterHot medic, CharacterCold patient, Vector3 spot, Vector3 patientAt)
     {
         float dx = medic.Position.X - spot.X, dz = medic.Position.Z - spot.Z;
-        bool stopped = (medic.Flags & (ushort)MoveFlags.AnyPath) == 0;
+        bool stopped = (medic.Flags & (ushort)MoveFlags.OnItsWay) == 0;
         float reach = spot == patientAt ? ReachOf(patient, stopped) : stopped ? StoppedReach : Settings.Reach;
 
         return dx * dx + dz * dz <= reach * reach && MathF.Abs(medic.Position.Y - spot.Y) <= Settings.ReachHeight;
@@ -568,7 +568,19 @@ public sealed partial class FirstAidSystem(GameConstants constants, BodyOptions 
             }
 
             cold.TreatKneels = false;
-            if (t != i && !TargetStandingStill(world, t)) AskToStandStill(world, i, t, still: false);
+            if (t != i && !TargetStandingStill(world, t))
+            {
+                AskToStandStill(world, i, t, still: false);
+
+                // 64 is planned before the walk and has none of its own: a medic that stands stays standing while it asks. Only a walk already under
+                // way (67 Running, which re-aims at its target) goes on until it is in reach. A slave keeps its place by its master whatever it is
+                // asked, so with its master walking after it to treat it neither ever stopped (#3646). One that found no way gives up below.
+                if ((n.Flags & path) == 0 && !cold.PathFailed)
+                {
+                    n.TaskTime = 0;
+                    continue;
+                }
+            }
 
             n.TaskTime -= dt;
             var goal = new Vector2(spot.X, spot.Z);
@@ -807,8 +819,9 @@ public sealed partial class FirstAidSystem(GameConstants constants, BodyOptions 
         medicCold.UseSkill(StatOf(robot), world.Tick);
         _xp.Medic(stats, race, medicRace, world.FrameSeconds(dt), StatOf(robot));
 
-        // An unconscious patient's faction is grateful to the medic's (engine choice: every update that bandages; the original's update fires it only
-        // when its loop got past the wounds).
+        // An unconscious patient's faction is grateful to the medic's on every update with no wound open and the bleeding under its limit
+        // (FUN_14064d800, which runs before the bandaging; its bandaging pass FUN_140649a00 fires once more only when every part of the kit's kind is
+        // full).
         Deeds?.FirstAid(world, m, p, dt);
     }
 

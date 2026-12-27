@@ -36,7 +36,8 @@ flipped above the pointer near the screen's bottom covered the cursor and took t
   channel webhook, when set. The launcher shows them with the Nightly builds checkbox beside Play ticked ("Play latest nightly"; ticking it asks first, with Yes under the pointer, warning of crashes and corrupted saves) (GitHub pre-releases; `IncludePrereleases` in `launcher.json`). Installed versions stay listed either way; an update is offered only for a release newer than the newest installed. An installed version GitHub does not list (a build made from source and copied into `versions/`, e.g. `99.0.0-dev`; `Releases.LocalReleases`) is a row at the top of the Versions list's All tab, selectable, uninstallable and openable like the others, and is the arrow menu's "Latest" while it is the newest. The Versions page's tabs All, Nightly (pre-releases) and Stable (full releases) filter the list (`VersionsTab` in `launcher.json`); the Nightly builds checkbox still decides whether nightlies not installed are listed. On All, the newest nightly and the newest full release with a build for this platform carry "Latest nightly" / "Latest stable" in the row's state, before "Installed" or "Installed - Play". Double-clicking a row of the Versions list installs it (not while a download runs), or selects it to play when installed.
 - Game assets: `Meitou-<version>-<rid>.zip`, `<rid>` as .NET's `RuntimeInformation.RuntimeIdentifier` (`win-x64`, `linux-x64`,
   `osx-x64`, `osx-arm64`). Legacy Mac assets append `-legacy` to the RID. The legacy launcher selects only those assets and uses
-  matching Velopack channels (`osx-x64-legacy`, `osx-arm64-legacy`), so self-updates stay on .NET 10. Its pack ID and app title are
+  matching Velopack channels (`osx-x64-legacy`, `osx-arm64-legacy`), so self-updates stay on .NET 10. An Intel launcher on Apple silicon
+  (Rosetta) takes the ARM builds, of the game and of itself ([Renderer on macOS](#renderer-on-macos)). Its pack ID and app title are
   `MeitouLauncherLegacy` / `Meitou Launcher Legacy`; installed games live in `versions-legacy/`, separately from standard builds.
   Settings are shared; moving the installed versions to a new install folder moves both build families. A release with no matching zip is listed but not installable.
 - The list comes from the REST API without a token (60 requests an hour per IP). Every page is read (`per_page=100`, until a short page),
@@ -130,12 +131,13 @@ ad-hoc signed, runtime debug symbols (`*.dbg`, ~250 MB) are dropped.
 Native dependencies off Windows:
 - Bundled from NuGet runtimes (**Verified** in the linux-x64 publish output): `libopenal.so`/`.dylib` (OpenAL Soft 1.23.1),
   `libglfw.so.3`/`.3.dylib` (GLFW 3.4), `libshaderc_shared`.
-- Only in the win-x64 zip: DLSS/Streamline 2.14.16 (`sl.*.dll`, `nvngx_dlss.dll`, `nvngx_dlssg.dll`, `NvLowLatencyVk.dll`) and FSR (`amd_fidelityfx_vk.dll`),
-  copied from the vendor SDK zips by `package-release.ps1`; both load via `NativeLibrary.TryLoad` and report a reason when missing. `FfxApi` also loads the Vulkan loader by name (`vulkan-1.dll`, `libvulkan.1.dylib` on macOS).
+- Only in the win-x64 zip: DLSS/Streamline 2.14.16 (`sl.*.dll`, `nvngx_dlss.dll`, `nvngx_dlssg.dll`, `NvLowLatencyVk.dll`) and FSR 3/4 (SDK 1.1.4 `amd_fidelityfx_vk.dll` and SDK 2.4.0 loader, upscaler and frame-generation DLLs),
+  copied from vendor SDKs by `package-release.ps1`; both load via `NativeLibrary.TryLoad` and report a reason when missing. `FfxApi` also loads the Vulkan loader by name (`vulkan-1.dll`, `libvulkan.1.dylib` on macOS).
 - Only in the linux-x64 zip: the DLSS model `libnvidia-ngx-dlss.so.310.9.16` (NVIDIA DLSS SDK 310.9.16, `lib/Linux_x86_64/rel`) and NGX's
   client library `libmeitou_ngx.so` (the SDK's static `libnvsdk_ngx.a`, linked by `tools/scripts/build-ngx-shim.sh`), with NVIDIA's licence,
   added by `package-release.ps1`; NGX's core comes with the NVIDIA driver.
-- In neither zip: FSR 4's library, which the player supplies ([FSR 4](render-post.md#fsr-4)).
+- Linux also bundles the patched SDK 1.1.4 FSR 3 library (`tools/scripts/build-ffx-linux.sh`). It has no FSR 4 library: AMD ships none for
+  Linux, so the player supplies it ([FSR 4](render-post.md#fsr-4)).
 - Linux: the Vulkan loader (`libvulkan.so.1`) and driver come from the system, as do X11/Wayland and the OpenAL backend
   (PipeWire/PulseAudio/ALSA). **Verified** (KDE on Wayland and X11, RTX 3070 Laptop with the NVIDIA driver, GLFW 3.4): the game starts, loads a large save, renders and plays with sound; other distributions, AMD and Intel GPUs were not run. Case-sensitive file systems need `GameFiles.Resolve` for paths from game data.
 - macOS: no Vulkan loader or MoltenVK is bundled (no `Silk.NET.MoltenVK.Native` reference); the user installs them
@@ -148,7 +150,7 @@ Native dependencies off Windows:
 
 The launcher's home folder (its program, once installed, is Velopack's, e.g. `%LocalAppData%/MeitouLauncher`) is `%LocalAppData%/Meitou`,
 `~/.local/share/Meitou` or `~/Library/Application Support/Meitou`. It always holds `launcher.json` (Kenshi folder, install folder, channel, chosen
-version, launch arguments, renderer, Metal memory budget, presets, language, `ModDetailsShown`, `VersionsTab`, the window's normal size and whether it was
+version, launch arguments, Metal memory budget, presets, language, `ModDetailsShown`, `VersionsTab`, the window's normal size and whether it was
 maximised or full screen, restored within the primary screen) and the launcher's `native/` and `vulkan/` libraries.
 
 ### Data folder
@@ -162,24 +164,27 @@ the launcher share them. The launcher still runs the game from that folder and p
 unset variable, or one that is not a fully qualified path (a Linux path under Proton), means the home folder. Versions from before the variable
 keep their saves and caches in the home folder. `--cache-root` and the `MEITOU_*_CACHE` variables still override the caches' place. The game
 gets the Kenshi folder through `KENSHI_PATH`. On macOS, **Vulkan** gets `DYLD_LIBRARY_PATH` pointing at the
-launcher's `vulkan/` folder (both names for the Vulkan loader and a link to MoltenVK when available) plus the
-MoltenVK setting ([macos-port](macos-port.md#running)); Play refuses with a `brew install` hint when no loader is found. Keeping the
-loader in its own folder avoids putting all of Homebrew's `libjpeg`/`libpng` on the game's dyld path. **Metal** gets neither and is
-started with `--renderer metal`.
+launcher's `vulkan/` folder (both names for the Vulkan loader and a link to MoltenVK) plus the MoltenVK setting
+([macos-port](macos-port.md#running)). When the loader or MoltenVK is not installed, Play opens a dialog with Homebrew's command to copy, and a
+benchmark stops with the same text (`MacSupport.VulkanMissing`). Keeping the loader in its own folder avoids putting all of Homebrew's
+`libjpeg`/`libpng` on the game's dyld path. **Metal** gets neither.
 Play refuses while the game it started still runs. A game that exits with a non-zero code is reported in the status line with its
 `log.txt` path.
 
 ### Renderer on macOS
 
-The first-start dialog and Settings offer **Auto**, **Metal (native)** and **Vulkan (MoltenVK)** on macOS. Auto uses Vulkan when
-its loader is installed and falls back to Metal otherwise; on Apple silicon this means a new user does not need Homebrew just to
-start. The value is stored in `launcher.json` and appended to the game's arguments after **Launch arguments**, so it wins over a
-hand-written `--renderer`.
+The Mac decides, not the player (`MacSupport.Renderer`): Metal on Apple silicon, Vulkan through MoltenVK on an Intel Mac. `--renderer` in
+**Launch arguments** overrides it, for Play and for the settings the Graphics page shows. A release whose `settings-schema.json` does not list
+Metal in `renderers` (before 0.15.1) runs on Vulkan. The launcher runs installed GitHub releases, not local checkouts.
 
-Vulkan is the reference path and stays selectable; its **Setup** button copies `brew install molten-vk vulkan-loader` and opens
-brew.sh, and **Check** re-detects the loader. Metal starts without the Vulkan loader and without Homebrew on
-`DYLD_LIBRARY_PATH`. The launcher reads the release's `settings-schema.json` `renderers` list, so a Vulkan-only release does not
-silently claim Metal support. The launcher runs installed GitHub releases, not local checkouts.
+- The renderer choice launchers up to 1.32 kept in `launcher.json` is dropped when it is read, with any `--renderer` in Launch arguments, which
+  it had overridden (`LauncherConfig.DropRendererChoice`).
+- An Intel launcher on Apple silicon (`MacSupport.AppleSilicon`; .NET's `OSArchitecture` is Arm64 under Rosetta too, **Verified** in its 10.0 and
+  11.0 sources) installs and starts ARM games, and its next update is the ARM build, even of the version it already has
+  (`AllowVersionDowngrade`; **Verified** with Velopack 1.2.161's update check on a made-up feed). An Intel game installed there
+  (`MacSupport.IsIntelProgram`, its Mach-O header) does not count as installed: its version is offered again and the ARM build replaces it.
+  While any are left, in `versions/` or among the benchmark's builds, the ARM launcher asks at each start, unless a game runs, whether to
+  remove them (`OfferIntelRemovalAsync`); the answer is not kept.
 
 On Apple silicon, Settings also has a **Metal memory budget**: Auto (default), Safe 5120 MB, Balanced 6144 MB and, on 16 GB-or-larger
 Macs, High 8120 MB. Auto passes nothing and the game sizes the ceiling to the Mac's memory (a third of it, 5120 to 10240 MB: 5376 on 16 GB,
@@ -202,6 +207,10 @@ folder containing `data/gamedata.base`. DepotDownloader is not bundled or automa
 - Settings → **Launch as Kenshi on Steam** (Windows, Linux and macOS, `LaunchAsSteamKenshi`, on by default; also asked in the first-start dialog) gates this. Off, Play sets no app ID, removes inherited `SteamAppId`/`SteamGameId` and a leftover `steam_appid.txt` holding `233860`, so the game skips Steamworks (no overlay or play time).
 - On, for Kenshi installs that include `steam_api64.dll` (the Steam copy; on Linux too, as Steam installs the Windows build), Play writes `steam_appid.txt` (`233860`) in the working directory and beside the Meitou executable (not on macOS: it is inside the app bundle) and sets `SteamAppId`/`SteamGameId` for the game, then removes the files when Meitou exits (or on the next Play, if the launcher closed first). If either place already holds another ID, it writes nothing and sets no variables. The game (not for `--screenshot` or a start listing) loads the Steam API library (`SteamApiLibrary`: the install's `steam_api64.dll` on Windows, [below](#linux-steam-api-library) on Linux) and calls `SteamAPI_InitFlat` when exported, else `SteamAPI_Init`, before creating its graphics device, and `SteamAPI_Shutdown` on exit. macOS, and a missing library, skip it with a `Steamworks: skipped (...)` log line; on macOS the App ID serves only the connection to the Steam client (lobbies, below), so no overlay or screenshot key.
 - **Unknown** (from the [Steamworks API](https://partner.steamgames.com/doc/sdk/api) and [overlay](https://partner.steamgames.com/doc/features/overlay) docs, not yet checked against a Steam run): a direct launch with `steam_appid.txt` counts as Kenshi play time, needs a Kenshi licence and a running Steam client, and gets the overlay on Vulkan, whose FPS counter is under Steam Settings → In Game.
+- On Linux, Play also adds the overlay renderer, `~/.steam/bin64/gameoverlayrenderer.so`, to the game's `LD_PRELOAD` (`SteamOverlay`), because Steam
+  preloads it only into a game that Steam starts. Steam keeps `bin64` linked to the folder of the client that runs. An inherited preload stays, and a
+  renderer that Steam already preloaded is not added again. **Observed** (X11, native Steam client, Meitou 0.46.2, RADV): with the renderer the overlay
+  opens, also without `libsteam_api.so`; without it, or with the older renderer in `ubuntu12_64`, nothing shows.
 
 - Multiplayer through the Steam client (lobbies, Rich Presence, Join Game, `meitou://` links) is [replication](replication.md#steam); it needs the same App ID.
 
@@ -230,7 +239,7 @@ Access Agreement). The first place that has it wins:
   game stays SDR.
 
 The version folders, `downloads/` and the [data folder](#data-folder) live in the install folder, by default the home folder. On first start
-(until `FoldersConfirmed` is saved) an overlay asks for the install folder, the Kenshi folder and the renderer, prefilled with the current and
+(until `FoldersConfirmed` is saved) an overlay asks for the install folder and the Kenshi folder, prefilled with the current and
 the detected ones. Changing the install folder there moves the data and the installed versions (copied, then deleted, across drives). In
 Settings (refused during a download or while the game runs), when the old folders hold data or versions, a question offers **Keep them**,
 **Move, delete caches (size)** (shown when there are caches; the game builds them again) and **Move them**. Kept, they stay in the old
@@ -270,9 +279,13 @@ Rows a computer lacks (tessellation, the Meitou shadows' filter) are listed anyw
 - A section's `groups` (null in older schemas: flat rows) are the menu's features (`FeatureGrouping.FeatureGroups`): one row headed by
   a setting (`header`) or a `title` and `description`, with an arrow folding its `members` under it (closed until opened; open ones stay
   open while the launcher runs), named without the feature's name they repeat, as in the game. The Display section has two: the upscaler (render scale and its custom value, sharpness, DLSS preset, FSR version) and HDR output (white and peak brightness).
-- The page is laid out as the game's Graphics page: the bar (Look and Presets left, Quality and Detect right; the look's status and buttons under
-  them while Presets is on or the look has changes), underlined tabs, a card per setting (warmer for a feature, its members inside), Collapse all
-  and Expand all in the header.
+- The page pins a single-row **Faithful | Meitou** mode toggle, per-mode **Preset** picker (with a live `{1} modified` pill, direct **Revert**
+  button when tweaked, and a **Manage** menu for saving, sharing, importing and deleting custom presets), **Quality** / **Detect**, and
+  **Search settings** above underlined section tabs (with brass dots on tabs holding modified settings) and a recessed scrollable well of
+  compact rounded setting cards (warmer for foldable features, with colour-coded performance impact pills). On **Faithful**, only base-game
+  settings, allowed technique choices (capped by `looks.faithfulCaps`), and Faithful presets are shown, hiding Meitou-only effects and empty
+  tabs; on **Meitou**, all settings, tabs and Meitou presets are shown. Searching filters across every visible tab and auto-expands matching
+  feature groups. Collapse all, Expand all and two-click Reset graphics sit in the header.
 - The look's list and buttons: the look (Faithful, `looks.presets`, then the player's files, then the enabled
   mods' `presets/*.json`, marked with the mod's name and not saved over or deleted; a Faithful preset marked so, choosing it turns
   Faithful on), the changes from it
@@ -295,39 +308,43 @@ Rows a computer lacks (tessellation, the Meitou shadows' filter) are listed anyw
   (`WorldFrame.FaithfulChoices`: sun shadows 1, the game's cascades; ambient occlusion type 0; global illumination 0; not those a Faithful
   preset sets), keeping one already below (shadows off stay off): the game reads a saved choice over the switches it stands for, so without the cap a
   saved indirect light stayed on under Faithful. Choosing one writes them, so the rows show it at once and the game counts no change from
-  it; at Low the game still holds the tier's look switches off at start unless kept on (`QualityTiers.ApplySavedPreset`). No `faithfulLook`
+  it; at Potato and Low the game still holds the tier's look switches off at start unless kept on (`QualityTiers.ApplySavedPreset`). No `faithfulLook`
   reads Faithful when every switch Faithful turns off and Meitou turns on is saved off, as the game does (unsaved, not written back). A look
   slider's Default writes the look's value.
 - `presets` (null in older schemas: no row) is the Quality list over the top-level `graphicsPreset`. The game saves the preset its
   settings sit at (Custom when none) and at start applies a saved one they do not sit at (not under `--low-end`, `--benchmark-baseline`, `--meitou` or `--faithful`), so a preset chosen in
   the launcher takes effect on the next start; choosing one (or Detect, or a look while a preset is set) also writes the preset's
   `values`, so the rows show them at once: `meitou` or `faithful` by the look's side, then each `when` value whose condition holds; under Meitou the
-  switches only another preset sets (Low holds effects off) go back on, and those Low holds off are no change of the look. `LauncherPresets`
+  switches only another preset sets (Potato and Low hold effects off) go back on, and those they hold off are no change of the look. A slider only the preset left behind sets
+  (Potato's render scale) goes back to its start value unless it was moved since. `LauncherPresets`
   computes them from the tier tables. **Verified** (2026-12-23, each tier started from a saved file: every listed value equal to what the game
   saved). An older schema has no `values`: its rows show the old ones until the next start. The page is read again when the game starts and when it closes, as the game saves its
   settings on exit. Changing a row the preset sets (`presets.keys`,
   the technique choices among them: each stands for tier switches) saves Custom, so the game keeps that change. No saved preset shows High without saved graphics, else Custom.
 - Detect (when `presets.detect` names the game's option, `--recommend-preset <file>`) runs the played version's game, which makes a
   headless Vulkan device (the GPU it would pick), reads the memory and the cores, and writes `{ preset, summary, gpu, integrated,
-  videoMemoryMb, memoryMb, cores, problem, software, dlssFrameGeneration }`; the launcher saves `preset` as above and shows `summary`.
-  `dlssFrameGeneration` (by name: a GeForce RTX 40 or later, on Windows and not Wine) turns DLSS frame generation on when no `frameGeneration` is
-  saved yet; a saved on or off is kept. Without Vulkan (a Metal-only
+  videoMemoryMb, memoryMb, cores, problem, software, dlssFrameGeneration, fsr4FrameGeneration }`; the launcher saves `preset` as above and shows `summary`.
+  `dlssFrameGeneration` (by name: a GeForce RTX 40 or later, on Windows and not Wine) turns DLSS frame generation on, and `fsr4FrameGeneration`
+  (an AMD GPU with FSR 4 ML frame-generation features and a 4.x provider) turns FSR 4 frame generation on when no `frameGeneration` is
+  saved yet; a saved on or off is kept. The Vulkan frame-generation provider slider offers FSR 3 (0), DLSS (1) and FSR 4 (2),
+  with its independent on/off switch, as in the game's Display settings ([optional ML runtime](render-post.md#fsr-4-frame-generation)).
+  Without Vulkan (a Metal-only
   Mac, a driver that fails `vkCreateInstance`) Apple silicon takes the GPU's name from Metal (`Apple M6`) and other machines go by memory
   and cores alone; off macOS the summary names the failure (`no Vulkan device: <problem>`).
   Apple silicon goes by its GPU (`AppleGpuTiers`, an engine choice): the chip's Geekbench 7 Metal score (Geekbench Browser, M1 to M6: the
   base chips 28,496 / 43,540 / 48,180 / 54,230 / 72,805 / 89,357; Pro, Max and Ultra in the class) predicts its frame rate in proportion,
-  against an M6 that ran the launcher benchmark's bases scenario at 204 fps Low, 131 Medium, 96 High and 49 Ultra (**Observed** 2026-11-26,
+  against an M6 that ran the launcher benchmark's bases scenario at 131 fps Medium, 96 High and 49 Ultra (**Observed** 2026-11-26,
   two runs each, 1920x1080 without an upscaler; GPU time about the whole frame, so GPU-bound). Extreme (35 fps: on Metal it adds the GI
   radiance cache, 64 probe rays and full-size GTAO, `QualityTiers`) is never recommended. The tier is the highest predicted at 60 fps or
-  more, Ultra only on an M3 or later (hardware ray tracing): from a score of 40.9k Medium, from 56.1k High, from 109.6k Ultra: M1 Low; M2,
+  more, Ultra only on an M3 or later (hardware ray tracing): from a score of 40.9k Medium, from 56.1k High, from 109.6k Ultra, Low below: M1 Low; M2,
   M3 and M4 Medium; M5, M6 and the M1 to M3 Pro High (M1 and M2 Max and Ultra too, without ray tracing); the M4 to M6 Pro (M6 estimated),
   the M3 to M5 Max and the M3 to M5 Ultra Ultra. A chip not in the table: a later generation counts as the
   newest, a missing variant is that variant's newest score scaled by the base chips (M6 Pro: M5 Pro x M6 / M5). Under 12 GB of memory Medium at
-  most, under 8 GB Low; a GPU name that is not an Apple chip's goes by memory (Medium from 16 GB, else Low). A GeForce goes by its model against the classes the tiers are meant for (`GeForceTier`: RTX 3060
+  most, under 8 GB Potato; a GPU name that is not an Apple chip's goes by memory (Medium from 16 GB, else Low). A GeForce goes by its model against the classes the tiers are meant for (`GeForceTier`: RTX 3060
   Medium, 3070 to 4070 High, 4070 Ti to 4080 Ultra, 4080 Super and 4090 Extreme, other series by their place among these, a laptop
   GPU a class lower) and a Radeon by its model (`RadeonTier`: Polaris RX 460–590 and entry RX 5300–5500 / 6400–6500 Low, mid-range RX 5600–5700 /
   6600–6650 / 7600 / 9060 Medium, 6700 XT–6950 / 7700–7800 / 9070 High, 7900 / 9070 XT Ultra); any other card by video memory (under 6 GB Medium, under 12 GB High, under 24 GB Ultra, else Extreme); under
-  12 GB memory or 6 threads Medium at most. Observed: Intel Iris Xe (integrated) is Low, in 2.5 s.
+  12 GB memory or 6 threads Medium at most. An Intel integrated GPU, a card under 3 GB, under 8 GB of memory or under 4 threads is Potato, any other integrated GPU Low.
 - The launcher detects once by itself (`PresetDetected` in `launcher.json`): when the version Play starts can detect and the game has no
   graphics settings or preset saved yet, so the first start (or first install) of a fresh setup gets a preset; saved settings are kept.
   A failed detection is tried again at the next start.
@@ -336,7 +353,7 @@ Rows a computer lacks (tessellation, the Meitou shadows' filter) are listed anyw
   mode's value but under Custom (the game's Display page alike; a value none of them reads Custom), any other slider a slider with a typed value; unsaved, a row shows the game's start value (`shown`). A setting with `shownWhen` (`key`, `value`)
   is shown only while that setting is at that value (the DLSS preset while anti-aliasing is DLSS, the FSR version while it is FSR; the game's Display page alike); with `not`
   at any other value, and with `and` another condition must hold too (older launchers ignore both). A setting with `renderer` (`vulkan`
-  or `metal`) is shown only while Play would start the game with that renderer (`GraphicsRenderer`, as `SetUpRenderer` picks it; no
+  or `metal`) is shown only while Play would start the game with that renderer (`PlayRenderer`; no
   `renderer`: always): the Vulkan anti-aliasing and upscaling rows are Vulkan's, and on macOS the schema adds Metal's Display rows
   after the world tick: the switch `metalUseUpscaling` and two trees under it. The switch and `metalRenderDivisor` show a Retina screen's
   defaults (off, screen / 2), every Apple-silicon Mac's own screen's; unsaved, the game takes its screen's ([metal-backend](metal-backend.md)). On: `metalUpscaler` (MetalFX temporal, MetalFX
@@ -360,8 +377,8 @@ start the `settings.cfg` value wins. The launcher's labels come from the same `.
 ([localisation](formats/localisation.md)), without the mods' `meitou.po`; a string without a translation stays
 English. Mod names, news and release notes are data, not translated.
 Labels the layout holds are translated by one walk of the visual and logical trees (texts, button captions, placeholders, tooltips; a control
-never shown has only logical children). Combo box items are data and not walked, except the label items of the Mac renderer and memory
-boxes (`LabelCombos`); the closed box keeps the content its selected item had when chosen, so a selection-box template redraws it in the
+never shown has only logical children). Combo box items are data and not walked, except the label items of the Mac memory
+and mod sort boxes (`LabelCombos`); the closed box keeps the content its selected item had when chosen, so a selection-box template redraws it in the
 current language rather than a re-selection, which would run the box's change handlers. Texts the code sets later (hints, statuses) go in as
 inlines, which the walk leaves alone, or it would put back the first text it saw. A text the code
 builds with a value in it is a catalog key with the game's `{1}`, `{2}` placeholders (`Tr("Downloading {1}...", title)`), never an
@@ -385,10 +402,23 @@ interpolated string, which no translation could match.
   disabled instead and names them in the status line, so a new subscription is not loaded until the player enables it; ports subscribed
   through the port question below still start enabled. Until the list is next saved, toggling it ticks or unticks that load's new mods in
   place, and they stay shown under **Hide disabled mods**; once saved they are in `__mods.list` and no longer new.
-- Ctrl+click and Shift+click select several mods; dragging a selected row's handle, Alt+Up / Alt+Down or the **Move selected** buttons
-  (up 10, up 1, down 1, down 10) move them all together, keeping their gaps, and stop at the list's ends. Alt+arrows and the buttons
-  count shown rows: under a search or filter the leading mod lands just past the shown row it reaches. The list scrolls to keep the
-  moved mods in view. The buttons work in **Load order** with a mod selected (`ModListDrag`).
+- Ctrl+click and Shift+click select several mods; dragging a selected row's handle or body shows a drop insertion line and auto-scrolls
+  near the top and bottom edges, committing the move once on release. Alt+Up / Alt+Down, Alt+Home / Alt+End, the row context menu and the
+  **Move selected** buttons (top, up 10, up 1, down 1, down 10, bottom) move selected rows together. Unticking a mod moves it past the
+  last enabled mod so disabled rows leave no gap inside the enabled load order; ticking a disabled mod moves it into the enabled section.
+  Enabled rows show their contiguous load-order index (`#1`, `#2`, …). Alt+arrows and the buttons count shown rows and work in **Load order**
+  (`ModListDrag`).
+- **List / Kanban** (`ModsViewMode` in `launcher.json`, `ModKanbanBoard`): switches between the vertical list and color-coded category columns
+  ordered left-to-right in load order (`ModCategories` and `ModCategoryMap` in `launcher.json`). Each new category picks a distinct random
+  color from the dark-theme palette (`ModCategoryPalette`); colors, names and column order are editable, and a first-run button offers starter
+  Kenshi categories. Dragging cards within or between columns, or moving categories left/right, reorders `mods.cfg` accordingly (enabled mods
+  in category order, then enabled uncategorized mods, then disabled mods). Categorized mods also carry color-coded badges in List view and
+  can be assigned from the right-click menu.
+- **Check conflicts** (`ModConflicts` / `ModConflictScan`, Meitou.Core; `ModConflictCheck`, `ModConflictsView`): scans enabled `.mod` files
+  and asset folders off the UI thread for field-level FCS record conflicts (comparing value hashes so identical writes do not trigger false
+  positives), overridden asset files and missing/out-of-order header dependencies. Expected patch overrides (where the later mod declares the
+  earlier mod in its `.mod` dependencies or references) can be hidden (`HideExpectedPatchConflicts` in `launcher.json`). Results mark rows
+  and Kanban cards with winning/overridden/mixed badges and open an inspectable, filterable report with plain-text clipboard export.
 - Search matches names and authors, ignoring case. **Hide incompatible RE_Kenshi plugins** hides DLL plugins without Meitou code,
   a built-in equivalent or their author's word that the mod is compatible with Meitou. An endorsed port is a separate mod. Hidden rows
   retain their enabled state and load order. Select all / Select none act on visible rows.
@@ -413,7 +443,8 @@ interpolated string, which no translation could match.
   links, lists, quotes, code, rules, tables, spoilers, noparse); unknown or unmatched tags stay literal, only http(s) links open and
   `[img]` is a link, never fetched.
 - **Hide disabled mods** persists in `launcher.json`. Hidden rows stay in the load order and are skipped by selection and move controls.
-- **Copy** shares the current list as text (`Meitou mods v1`, then one `+ name` or `- name` per line). **Paste** previews the local order and missing
+- **Copy** opens a menu to copy a clean numbered list of enabled mods (for feedback/bug reports), the selected preset's enabled mods, or the
+  shareable list (`Meitou mods v1`, one `+ name` or `- name` per line) for **Paste**. **Paste** previews the local order and missing
   names before applying. **Undo** restores the pre-import list until the next import, mod refresh or launcher restart.
 - **Save current preset** updates the selected preset. **Save as preset** saves under a typed name. Both capture the full load order
   and enabled flags, including hidden rows.
@@ -483,7 +514,9 @@ launcher reloads the mod list on completion. Unsubscribing stays in Steam (clien
   `SteamAPI_Init`. Every 0.5 s `WorkshopSyncWatch` runs the callbacks, reads `GetSubscribedItems` and each item's
   `GetItemState` (current = Installed without NeedsUpdate, Downloading or DownloadPending), calls `DownloadItem` for an item that is not current,
   and prints `installed of total` when either changes. It ends once every item is current and neither the subscriptions nor a state has
-  changed for 5 s (an engine choice); then `SteamAPI_Shutdown` and it exits. The mod list is read again at the end. A process that has just
+  changed for 5 s (an engine choice), or stops early when incomplete items remain with no change for 30 s (none pending or downloading), 180 s
+  (queued) or 300 s (downloading); then `SteamAPI_Shutdown` and it exits. The runner redirects standard input (`MEITOU_SYNC_WATCH_PARENT=1`) so
+  the child also stops on EOF if the launcher crashes or is killed. The mod list is read again at the end. A process that has just
   started as Kenshi gets the client's cached answers: **Observed** (Steam restarted, 3 items subscribed on the Workshop since): the first
   `GetSubscribedItems` listed the 10 old items, the next poll 0.5 s later 13, the new ones `Subscribed|NeedsUpdate`, and the client began
   downloading them without a `DownloadItem` (installed after 3.5, 14.6 and 16.2 s). **Observed** (the owner, with updates pending): a sync
@@ -578,8 +611,9 @@ by `MarkdownView` (headings, paragraphs, emphasis, code, links, lists, quotes, c
 and links open only for http(s).
 
 News videos are hosted on the site, not in git: `tools/scripts/upload-media.sh` copies them into the `meitou-site` container's
-`/usr/share/nginx/html/media` volume on Cloudovna (5 GB disk), served at `https://meitou.kenshi.wiki/media/<name>` with Range
-support; the site is not behind Cloudflare. **Observed** 2026-10-25: GitHub plays no repository `.webm` in the browser (its file page
+`/usr/share/nginx/html/media` mount on Cloudovna. **Verified** against the 0.15.0 and 0.17.0 videos: Cloudflare serves
+`https://meitou.martinvlcek.sk/media/<name>` with HTTP 206 for byte ranges.
+**Observed** 2026-10-25: GitHub plays no repository `.webm` in the browser (its file page
 offers only the raw file, which raw.githubusercontent.com sends as an attachment), so it cannot host the full video either.
 
 A `.webm` in place of an image is a video (`VideoView`, the post's full width): its first MB is fetched with a Range request (`NewsMediaCache.HeadAsync`, cached as `.head`) for the poster, the whole file (cached like an image) only on the first Play, the button dimmed meanwhile; `WebmFile` reads the
@@ -600,12 +634,13 @@ within rounding, sound length matches), and the win-x64 publish contains libvpx 
 
 The Servers page (`ServersPage.cs`) shows the public server list ([replication](replication.md#server-list)) gathered by the game's own
 worker (`Meitou.Online.ServerScan`): a favorite star, each server's name (its address as the tooltip), players, mode,
-mod count, version, relative last-joined time and ping. Favorites stay at the top; clicking any column header sorts by that column
-(and flips direction on repeat click). Search filters by name or address; *Hide full*, *Hide other versions* and *Favorites* leave rows
+mod count, version, relative last-joined time and ping. Favorites stay at the top; the list opens sorted by players descending,
+and clicking any column header sorts by that column (flipping direction on repeat click). Search filters by name or address; *Hide full*, *Hide other versions* and *Favorites* leave rows
 out; Refresh reads the list again. Favorites and last-joined times are shared with the game in `meitou.user.json`. A version other
 than the one Play starts (a tag's leading `v` ignored) is in the warning colour with what to do; with no version installed nothing is
 marked. Join remembers the join time and starts the played version with `+connect ip:<host>:<port>`, as a join link does. Clicking the mod
-count opens the load order. For nonzero counts the launcher sends a hashless hello (generated at build time for Native AOT) and checks
+count opens the load order. For nonzero counts the launcher asks the server for it (`ClientMessage.ModList`, which every build from protocol 105
+on answers whatever the launcher's own protocol; an older server's list is *Unavailable*) and checks
 the returned manifest against the scan. Join uses the server order via `--mods-cfg` and the [multiplayer session list](replication.md#mod-parity),
 empty for vanilla. If the manifest is unavailable the game handles parity. Join and Continue preserve the regular selection and ask
 before enabling disabled C# mods.
@@ -631,7 +666,7 @@ folder, never in the installed versions or Kenshi's save folder:
   build's list names it in `renderers` (`--renderer metal` on the probe and every run, no Vulkan loader needed), else on Vulkan with the
   loader's environment like Play, refusing without one. The listing starts the game with neither. Every inherited `MEITOU_METAL_*`
   variable is cleared from the game's environment.
-- Choices: scenario check boxes from the build's list (`bases` ticked; before install only `bases`), tiers Low..Extreme with Medium and the
+- Choices: scenario check boxes from the build's list (`bases` ticked; before install only `bases`), tiers Potato..Extreme with Medium and the
   tier the played version's `--recommend-preset` names ticked (nothing is saved to `meitou.user.json`) and Recommended / All quick links;
   Ultra and Extreme are greyed ("Needs ray tracing") once a probe said `rayQueries: false`. The estimate is two runs per ticked scenario
   and tier, each its `seconds` plus 90 s (8 min while the list is unknown).

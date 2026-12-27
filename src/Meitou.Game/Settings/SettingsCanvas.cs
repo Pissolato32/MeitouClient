@@ -14,6 +14,11 @@ namespace Meitou.Game.Settings;
 sealed class SettingsCanvas(SettingsMenu menu)
 {
     /// <summary>
+    /// The text of a row's guide link (<see cref="SettingsMenu.Entry.Help"/>).
+    /// </summary>
+    internal const string HelpLinkText = "How to set it up";
+
+    /// <summary>
     /// The kit's main ink.
     /// </summary>
     internal static readonly Vector4 MainInk = new(175 / 255f, 166 / 255f, 139 / 255f, 1);
@@ -97,6 +102,11 @@ sealed class SettingsCanvas(SettingsMenu menu)
     /// Maximum visible options and their logical row height in an open drop-down.
     /// </summary>
     internal const int ChoiceVisibleRows = 6, ChoiceRowHeight = 24;
+
+    /// <summary>
+    /// Space above a searchable choice's rows, including the filter field and its gap.
+    /// </summary>
+    const int ChoiceFilterHeight = 29;
 
     /// <summary>
     /// The list whose fade-in is running.
@@ -311,9 +321,9 @@ sealed class SettingsCanvas(SettingsMenu menu)
     }
 
     /// <summary>
-    /// A flat horizontal underline tab (used for Graphics sub-tabs to avoid rows of heavy boxed buttons).
+    /// A flat horizontal underline tab (used for Graphics sub-tabs to avoid rows of heavy boxed buttons), with an optional brass dot when modified.
     /// </summary>
-    internal void UnderlineTab(string label, UiRect at, Action action, bool selected)
+    internal void UnderlineTab(string label, UiRect at, Action action, bool selected, bool marked = false)
     {
         bool hovered = at.Contains(menu.Pointer.X, menu.Pointer.Y);
         float hover = menu.Motion.Hover("tab:" + label, hovered);
@@ -321,6 +331,15 @@ sealed class SettingsCanvas(SettingsMenu menu)
 
         var ink = selected ? LightInk : Vector4.Lerp(MutedInk, MainInk, hover);
         Text(label, at, 13, ink, "Center");
+
+        if (marked)
+        {
+            float textW = TextWidth(Loc.Tr(label), 13) * menu.Scale;
+            float dot = MathF.Max(4, MathF.Round(4.5f * menu.Scale));
+            float dotX = MathF.Min(at.X + at.Width - dot - 3 * menu.Scale, at.X + (at.Width + textW) / 2 + 4 * menu.Scale);
+            float dotY = at.Y + (at.Height - dot) / 2;
+            Rect(new(dotX, dotY, dot, dot), Brass);
+        }
 
         if (selected)
         {
@@ -432,14 +451,25 @@ sealed class SettingsCanvas(SettingsMenu menu)
         float top = SettingsMenu.TitleTop + 3;
         float expandW = Math.Max(96, MathF.Ceiling(TextWidth(Loc.Tr("Expand all"), 12)) + 30);
         float collapseW = Math.Max(104, MathF.Ceiling(TextWidth(Loc.Tr("Collapse all"), 12)) + 30);
-        PaperFoldButton("Collapse all", C(right - expandW - collapseW - 6, top, collapseW, 18), collapse, down: false);
-        PaperFoldButton("Expand all", C(right - expandW, top, expandW, 18), expand, down: true);
+        PaperButton("Collapse all", C(right - expandW - collapseW - 6, top, collapseW, 18), collapse, down: false);
+        PaperButton("Expand all", C(right - expandW, top, expandW, 18), expand, down: true);
     }
 
     /// <summary>
-    /// A parchment-strip fold button with a chevron icon and subtle dark translucent frame.
+    /// A single action button seated on the right end of the parchment page title strip.
     /// </summary>
-    void PaperFoldButton(string label, UiRect at, Action action, bool down)
+    internal void TitleButton(string label, Action action)
+    {
+        float right = menu.ContentWidth - CardPadX;
+        float top = SettingsMenu.TitleTop + 3;
+        float width = Math.Max(96, MathF.Ceiling(TextWidth(Loc.Tr(label), 12)) + 20);
+        PaperButton(label, C(right - width, top, width, 18), action);
+    }
+
+    /// <summary>
+    /// A parchment-strip button with a subtle dark translucent frame and optional chevron icon.
+    /// </summary>
+    void PaperButton(string label, UiRect at, Action action, bool? down = null)
     {
         bool hovered = at.Contains(menu.Pointer.X, menu.Pointer.Y);
         var wash = new Vector4(20 / 255f, 8 / 255f, 6 / 255f, hovered ? 0.22f : 0.10f);
@@ -447,8 +477,17 @@ sealed class SettingsCanvas(SettingsMenu menu)
         Rect(at, wash);
         Frame(at, border);
 
-        Arrow(at.X + 10 * menu.Scale, at.Y + at.Height / 2, down, hovered, size: 0.64f);
-        var textAt = new UiRect(at.X + 18 * menu.Scale, at.Y, at.Width - 22 * menu.Scale, at.Height);
+        UiRect textAt;
+        if (down is { } arrowDown)
+        {
+            Arrow(at.X + 10 * menu.Scale, at.Y + at.Height / 2, arrowDown, hovered, size: 0.64f);
+            textAt = new(at.X + 18 * menu.Scale, at.Y, at.Width - 22 * menu.Scale, at.Height);
+        }
+        else
+        {
+            textAt = new(at.X + 6 * menu.Scale, at.Y, at.Width - 12 * menu.Scale, at.Height);
+        }
+
         Text(label, textAt, 12, PaperInk.On(menu.Player) with { W = hovered ? 1f : 0.86f }, "Center");
         menu.Hits.Add(new(at, action, Label: label));
     }
@@ -466,7 +505,7 @@ sealed class SettingsCanvas(SettingsMenu menu)
     /// <summary>
     /// A page-local filter field showing its prompt, or its text and native selection when being edited.
     /// </summary>
-    internal void FilterBox(string id, string prompt, UiRect box, TextField field, bool focused, Action press)
+    internal void FilterBox(string id, string prompt, UiRect box, TextField field, bool focused, Action press, bool showPromptWhenFocused = false)
     {
         bool lit = focused || box.Contains(menu.Pointer.X, menu.Pointer.Y);
         Rect(box, new(0.06f, 0.05f, 0.04f, 0.95f));
@@ -474,10 +513,11 @@ sealed class SettingsCanvas(SettingsMenu menu)
         menu.Hits.Add(new(box, press, Label: prompt));
 
         var textAt = box with { X = box.X + 7 * menu.Scale, Width = box.Width - 14 * menu.Scale };
-        if (!focused && field.Text.Length == 0)
+        if (field.Text.Length == 0 && (!focused || showPromptWhenFocused))
         {
-            Text(prompt, textAt, 13.5f, MutedInk);
-            return;
+            var promptAt = focused ? textAt with { X = textAt.X + 4 * menu.Scale, Width = textAt.Width - 4 * menu.Scale } : textAt;
+            Text(prompt, promptAt, 13.5f, MutedInk);
+            if (!focused) return;
         }
 
         menu.Controls.Add(new(id, "EditBox", textAt, field.Text, "", "", true,
@@ -611,14 +651,39 @@ sealed class SettingsCanvas(SettingsMenu menu)
     void DrawName(SettingsMenu.Entry entry, float y, float row, float indent, float labelSize, float labelHeight, bool labelWrap)
     {
         // A setting that differs from the preset: its name in brass and a Reset link back to the preset's value (a header's resets the feature).
-        var nameInk = entry.Changed ? Brass : entry.Depth == 0 ? LightInk : ChildInk;
+        // Something that does not work (Danger): its name and hint in red.
+        var nameInk = entry.Danger ? DangerInk
+            : entry.Changed ? Brass
+            : entry.Depth == 0 ? LightInk
+            : ChildInk;
         Text(entry.Label, C(CardPadX + indent, y + 3, Math.Max(80, LabelColumnWidth - indent), entry.Hint.Length > 0 ? labelHeight + 1 : row - 6),
             labelSize, nameInk, clip: menu.Viewport, wrap: labelWrap);
 
-        // The restart tag at the column's right end, the impact left of it.
+        // The restart tag at the column's right end, a guide's link and the impact left of it.
         float tagRoom = DrawTag(entry, y);
+        tagRoom += DrawHelpLink(entry, y, tagRoom);
         if (entry.Impact is { } impact)
             Text(impact, C(CardPadX, y + 3, LabelColumnWidth - tagRoom, 16), 12, ImpactInk(impact), "Right VCenter", menu.Viewport);
+    }
+
+    /// <summary>
+    /// A row's guide link at the name column's right end, <paramref name="right"/> left of it, underlined; a click opens the guide in the
+    /// browser. The width it takes, 0 without one.
+    /// </summary>
+    float DrawHelpLink(SettingsMenu.Entry entry, float y, float right)
+    {
+        if (entry.Help is not { } help) return 0;
+
+        float width = MathF.Ceiling(TextWidth(Loc.Tr(HelpLinkText), 12)) + 4;
+        var link = C(CardPadX + LabelColumnWidth - right - width, y + 3, width, 16);
+        bool over = link.Contains(menu.Pointer.X, menu.Pointer.Y) && menu.Viewport.Contains(menu.Pointer.X, menu.Pointer.Y);
+        var ink = over ? LightInk : Brass;
+        Text(HelpLinkText, link, 12, ink, "Right VCenter", menu.Viewport);
+        Rect(new(link.X, link.Y + link.Height - menu.Scale, link.Width, menu.Scale), ink with { W = 0.6f }, menu.Viewport);
+        if (link.Intersect(menu.Viewport).Height >= link.Height - 1)
+            menu.Hits.Add(new(link, () => BrowserLink.Open(help), Label: HelpLinkText + " " + entry.Label));
+
+        return width + 6;
     }
 
     /// <summary>
@@ -675,10 +740,15 @@ sealed class SettingsCanvas(SettingsMenu menu)
         {
             float hintW = HintWidth(entry);
             float hintHeight = TextHeight(Loc.Tr(entry.Hint), hintW, 12);
-            Text(entry.Hint, C(CardPadX + indent, y + 3 + labelHeight + 1, hintW, hintHeight + 1), 12, entry.Warn ? Brass : HintInk,
+            Text(entry.Hint, C(CardPadX + indent, y + 3 + labelHeight + 1, hintW, hintHeight + 1), 12, HintInkOf(entry),
                 "Left Top", menu.Viewport, wrap: true);
         }
     }
+
+    /// <summary>
+    /// The ink of <paramref name="entry"/>'s hint: red for something that does not work, brass for a warning, else the hint's.
+    /// </summary>
+    static Vector4 HintInkOf(SettingsMenu.Entry entry) => entry.Danger ? DangerInk : entry.Warn ? Brass : HintInk;
 
     /// <summary>
     /// The entry's control: a Faithful / Meitou switch, a worded or plain toggle, a choice, a slider, a key binding or a run button.
@@ -1087,13 +1157,24 @@ sealed class SettingsCanvas(SettingsMenu menu)
         var options = choice.Options();
         int count = Math.Min(ChoiceVisibleRows, options.Count);
         menu.ChoiceScroll = Math.Clamp(menu.ChoiceScroll, 0, Math.Max(0, options.Count - count));
-        var at = ChoiceBounds(options.Count);
+        bool searchable = choice.Filter is not null;
+        var at = ChoiceBounds(options.Count, searchable);
         bool scrollable = options.Count > count;
+        float rowsTop = at.Y + (5 + (searchable ? ChoiceFilterHeight : 0)) * menu.Scale;
         Surface(at, "window");
+        if (choice.Filter is { } filter)
+        {
+            var box = ChoiceFilterBounds(options.Count);
+            FilterBox("choice-filter", "Search", box, filter, true, () => menu.PressTextField(filter, box, menu.Pointer),
+                showPromptWhenFocused: true);
+            if (count == 0)
+                Text("No matches", new(at.X, rowsTop, at.Width, 20 * menu.Scale), 13, MutedInk, "Center");
+        }
+
         for (int i = 0; i < count; i++)
         {
             int index = menu.ChoiceScroll + i;
-            var optionAt = new UiRect(at.X + 5 * menu.Scale, at.Y + (5 + i * ChoiceRowHeight) * menu.Scale,
+            var optionAt = new UiRect(at.X + 5 * menu.Scale, rowsTop + i * ChoiceRowHeight * menu.Scale,
                 at.Width - (scrollable ? 25 : 10) * menu.Scale, 20 * menu.Scale);
 
             // An option that cannot be chosen is greyed text with no click target.
@@ -1115,7 +1196,7 @@ sealed class SettingsCanvas(SettingsMenu menu)
         if (scrollable)
         {
             float row = ChoiceRowHeight * menu.Scale;
-            menu.DrawScrollbar(ChoiceScrollTrack(options.Count), (options.Count - count) * row, menu.ChoiceScroll * row, choice: true);
+            menu.DrawScrollbar(ChoiceScrollTrack(options.Count, searchable), (options.Count - count) * row, menu.ChoiceScroll * row, choice: true);
         }
         menu.Motion.Opacity(first, MenuMotion.Ease(_choiceProgress));
     }
@@ -1123,20 +1204,36 @@ sealed class SettingsCanvas(SettingsMenu menu)
     /// <summary>
     /// Bounds of a drop-down below its anchor, kept within the settings window.
     /// </summary>
-    UiRect ChoiceBounds(int optionCount)
+    UiRect ChoiceBounds(int optionCount, bool searchable)
     {
-        float h = (Math.Min(ChoiceVisibleRows, optionCount) * ChoiceRowHeight + 10) * menu.Scale;
-        float y = Math.Min(ChoiceAnchor.Y + ChoiceAnchor.Height + 4 * menu.Scale, menu.Bounds.Y + menu.Bounds.Height - 20 * menu.Scale - h);
+        int count = Math.Min(ChoiceVisibleRows, optionCount);
+        if (searchable) count = Math.Max(1, count);
+
+        float header = searchable ? ChoiceFilterHeight : 0;
+        float h = (count * ChoiceRowHeight + 10 + header) * menu.Scale;
+        float maxHeight = searchable ? (ChoiceVisibleRows * ChoiceRowHeight + 10 + header) * menu.Scale : h;
+        float y = Math.Min(ChoiceAnchor.Y + ChoiceAnchor.Height + 4 * menu.Scale,
+            menu.Bounds.Y + menu.Bounds.Height - 20 * menu.Scale - maxHeight);
         return new(ChoiceAnchor.X, y, ChoiceAnchor.Width, h);
+    }
+
+    /// <summary>
+    /// The searchable drop-down's text field, above its results.
+    /// </summary>
+    internal UiRect ChoiceFilterBounds(int optionCount)
+    {
+        var at = ChoiceBounds(optionCount, true);
+        return new(at.X + 5 * menu.Scale, at.Y + 5 * menu.Scale, at.Width - 10 * menu.Scale, 25 * menu.Scale);
     }
 
     /// <summary>
     /// The drop-down scrollbar's resting track, inside its right edge and aligned with its options.
     /// </summary>
-    internal UiRect ChoiceScrollTrack(int optionCount)
+    internal UiRect ChoiceScrollTrack(int optionCount, bool searchable)
     {
-        var at = ChoiceBounds(optionCount);
-        return new(at.X + at.Width - 12 * menu.Scale, at.Y + 5 * menu.Scale, 4 * menu.Scale, at.Height - 10 * menu.Scale);
+        var at = ChoiceBounds(optionCount, searchable);
+        float header = searchable ? ChoiceFilterHeight * menu.Scale : 0;
+        return new(at.X + at.Width - 12 * menu.Scale, at.Y + 5 * menu.Scale + header, 4 * menu.Scale, at.Height - 10 * menu.Scale - header);
     }
 
     /// <summary>
