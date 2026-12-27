@@ -5,7 +5,10 @@ BASE=/mnt/dados/meitou-arm64
 CONTAINER=meitou-arm64-test
 FAILED="$BASE/.auto-update-failed"
 
+PIPELINE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
 cd "$BASE"
+CURRENT_BUILD=$(docker inspect     -f '{{index .Config.Labels "br.vzn.build"}}'     "$CONTAINER")
 
 CURRENT_IMAGE=$(docker inspect \
   -f '{{.Config.Image}}' "$CONTAINER")
@@ -18,7 +21,7 @@ if [[ "$STATUS" != "running" ]]; then
     exit 0
 fi
 
-if [[ "$CURRENT_IMAGE" =~ ^meitou-server:([0-9]+\.[0-9]+\.[0-9]+)-arm64(-vzn|-r[0-9]+)?$ ]]; then
+if [[ "$CURRENT_IMAGE" =~ ^meitou-server:([0-9]+\.[0-9]+\.[0-9]+)-arm64$ ]]; then
     CURRENT="${BASH_REMATCH[1]}"
 else
     echo "Imagem inesperada: $CURRENT_IMAGE"
@@ -35,12 +38,28 @@ LATEST=$(curl -fsSL \
 echo "Versao instalada: $CURRENT"
 echo "Versao disponivel: $LATEST"
 
-if [[ "$(printf '%s\n' "$CURRENT" "$LATEST" | sort -V | tail -1)" == "$CURRENT" ]]; then
-    echo "Servidor atualizado. Nenhuma acao necessaria."
+if [[ "$(printf '%s\n' "$CURRENT" "$LATEST" | sort -V | tail -1)" == "$CURRENT" ]] &&
+   [[ "$CURRENT" != "$LATEST" ]]; then
+    echo "Versao instalada superior a release disponivel. Downgrade bloqueado."
     exit 0
 fi
 
-if [[ -f "$FAILED" ]] && [[ "$(cat "$FAILED")" == "$LATEST" ]]; then
+if [[ "$CURRENT_BUILD" != "official-release-v1" ]]; then
+    echo "Build de producao nao oficial. Atualizacao bloqueada."
+    exit 1
+fi
+
+if [[ "$CURRENT" == "$LATEST" ]]; then
+    echo "Servidor oficial atualizado. Nenhuma acao necessaria."
+    exit 0
+fi
+
+TARGET_ID="$LATEST:official-v1"
+
+echo "Identidade alvo: $TARGET_ID"
+
+if [[ -f "$FAILED" ]] && { [[ "$(cat "$FAILED")" == "$TARGET_ID" ]] ||
+      [[ "$(cat "$FAILED")" == "$LATEST" ]]; }; then
     echo "Versao $LATEST bloqueada apos falha anterior."
     exit 0
 fi
@@ -52,10 +71,16 @@ fi
 
 echo "Iniciando atualizacao ARM64 para $LATEST"
 
-if ./update-meitou-arm64.sh "$LATEST" \
-    --build-cpus 4 \
+if "$PIPELINE_DIR/update-meitou-arm64.sh" "$LATEST" \
+    --build-cpus 2 \
     --build-memory 5g \
-    --timeout 1800; then
+    --lab-memory 5632m \
+    --bots-memory 512m \
+    --host-reserve 1.5 \
+    --min-runtime 2 \
+    --timeout 1800 \
+    --timeout-global 3600 \
+    --retention-rollbacks 3; then
 
     rm -f "$FAILED"
     echo "Atualizacao concluida com sucesso."
@@ -68,7 +93,7 @@ else
         exit 0
     fi
 
-    printf '%s\n' "$LATEST" > "$FAILED"
+    printf '%s\n' "$TARGET_ID" > "$FAILED"
     echo "Falha. Versao bloqueada ate revisao manual."
     exit 1
 fi

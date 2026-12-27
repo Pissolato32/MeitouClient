@@ -8,6 +8,8 @@ sem comprometer a producao.
 """
 import os
 import re
+import time
+from pathlib import Path
 
 DEFAULT_LAB_MEMORY = "6g"
 DEFAULT_BOTS_MEMORY = "512m"
@@ -55,3 +57,47 @@ def build_min_gib(build_memory, size):
     return mem_to_gib(build_memory) + max(
         size["host_reserve_gib"], size["min_runtime_gib"]
     )
+
+
+def available_memory_gib():
+    meminfo = Path("/proc/meminfo").read_text()
+
+    return int(re.search(
+        r"^MemAvailable:\s+(\d+)",
+        meminfo,
+        re.M
+    )[1]) / 1048576
+
+
+def wait_for_memory(required, phase, timeout):
+    deadline = time.monotonic() + timeout
+    consecutive = 0
+
+    while True:
+        available = available_memory_gib()
+
+        print(
+            f"{phase}: RAM {available:.2f} GiB / "
+            f"{required:.2f} GiB requeridos",
+            flush=True
+        )
+
+        if available >= required:
+            consecutive += 1
+
+            if consecutive >= 2:
+                print(f"{phase}=PASS", flush=True)
+                return True
+        else:
+            consecutive = 0
+
+        remaining = deadline - time.monotonic()
+
+        if remaining <= 0:
+            print(
+                f"ADIADO: RAM insuficiente em {phase}",
+                flush=True
+            )
+            return False
+
+        time.sleep(min(10, remaining))

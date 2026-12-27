@@ -6,7 +6,7 @@ command -v docker >/dev/null || { echo 'Docker CLI not found.' >&2; exit 1; }
 command -v python3 >/dev/null || { echo 'Install python3 first.' >&2; exit 1; }
 
 exec python3 - "$@" <<'PY'
-import argparse, datetime, fcntl, json, os, re, secrets, shutil, subprocess, sys, tempfile, time, urllib.request
+import argparse, datetime, fcntl, json, os, re, secrets, shutil, subprocess, sys, time, urllib.request
 from pathlib import Path
 
 # ============================================================
@@ -32,7 +32,12 @@ parser.add_argument("--lab-memory", help="Homologation lab memory (default: 6g)"
 parser.add_argument("--bots-memory", help="Homologation bots memory (default: 512m)")
 parser.add_argument("--host-reserve", type=float, help="Host reserve in GiB (default: 1.5)")
 parser.add_argument("--min-runtime", type=float, help="Minimum free RAM during test in GiB (default: 2)")
+parser.add_argument("--vzn", action="store_true")
+parser.add_argument("--build-only", action="store_true")
 args = parser.parse_args()
+
+if args.vzn:
+    parser.error("Production accepts official releases only.")
 if not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
     parser.error("use a numeric pinned version")
 if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", args.container):
@@ -62,7 +67,22 @@ TIMEOUT_GLOBAL = args.timeout_global
 GLOBAL_DEADLINE = time.monotonic() + TIMEOUT_GLOBAL
 
 name = args.container
-image = f"meitou-server:{args.version}-arm64"
+image = f"meitou-server:{args.version}-arm64" + ("-vzn" if args.vzn else "")
+manifest = None
+patch_path = None
+
+if args.vzn:
+    import hashlib
+    manifest_path = BASE / "vzn-manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    if manifest["schema"] != 1 or manifest["enabled"] is not True:
+        sys.exit("Invalid VZN manifest.")
+    if manifest["policy"] != "fail-closed":
+        sys.exit("Invalid VZN policy.")
+    patch_path = manifest_path.parent / manifest["patch"]
+    if hashlib.sha256(patch_path.read_bytes()).hexdigest() != manifest["patch_sha256"]:
+        sys.exit("VZN patch checksum mismatch.")
+
 copy_img, rcon_img = "alpine:3.22", "python:3.12-alpine"
 stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
 backup = f"{name}-rollback-{stamp}"
@@ -305,10 +325,10 @@ with socket.create_connection(("127.0.0.1",port),timeout=8) as s:
 
 def rcon(container, command, password, port=27016):
     env = dict(os.environ, MEITOU_RCON_PASSWORD=password)
-    timeout = 135 if command.strip().lower().split()[:1] == ["save"] else 35
     return docker("run", "--rm", "-i", "--network", f"container:{container}",
                   "-e", "MEITOU_RCON_PASSWORD", rcon_img, "python", "-", command, str(port),
-                  capture=True, env=env, input=RCON, timeout=timeout)
+                  capture=True, env=env, input=RCON,
+                  timeout=150 if command.strip().lower().split()[:1] == ["save"] else 35)
 
 def rcon_multi(container, commands, password, port=27016):
     """Executa múltiplos comandos RCON em uma única sessão (menos overhead de container)."""
@@ -389,15 +409,10 @@ def test_backup_integrity(archive_path):
 # ============================================================
 def write_env_file(passwords):
     """Escreve um arquivo temporário com as variáveis de ambiente sensíveis."""
-    fd, name = tempfile.mkstemp(prefix="meitou-env-", suffix=".env")
-    env_path = Path(name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as env_file:
-            for key, value in passwords.items():
-                env_file.write(f"{key}={value}\n")
-    except BaseException:
-        env_path.unlink(missing_ok=True)
-        raise
+    env_path = Path(f"/tmp/meitou-env-{stamp}.env")
+    lines = [f"{k}={v}" for k, v in passwords.items()]
+    env_path.write_text("\n".join(lines) + "\n")
+    os.chmod(env_path, 0o600)
     return env_path
 
 # ============================================================
@@ -494,37 +509,85 @@ try:
             free = shutil.disk_usage(path).free / 1024**3
             print(f"Disk preflight: {path}: {free:.2f} GiB free", flush=True)
             check_global_timeout("check_space")
-            if free < 8:
+            if free < 5:
                 print(f"Insufficient disk space: {path}", flush=True)
                 sys.exit(75)
     check_space()
 
+    # VZN_RELEASE_CACHE_V1
     tag = "v" + args.version
     upstream = "https://github.com/VlcekM/MeitouClient.git"
+
     refs = subprocess.check_output(
-        ["git", "ls-remote", upstream, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"],
-        text=True)
-    resolved = dict(line.split()[::-1] for line in refs.splitlines())
-    expected_commit = resolved.get(f"refs/tags/{tag}^{{}}", resolved.get(f"refs/tags/{tag}"))
-    if not expected_commit or not re.fullmatch(r"[0-9a-f]{40}", expected_commit):
-        sys.exit("Official release tag could not be resolved.")
-    labels = {
-        "org.opencontainers.image.source": upstream.removesuffix(".git"),
-        "org.opencontainers.image.revision": expected_commit,
-        "org.opencontainers.image.version": args.version,
-        "br.vzn.build": "official-release-v1",
+        ["git", "ls-remote", "--tags", upstream,
+         f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"],
+        text=True, timeout=60
+    )
+
+    remote_tags = {
+        line.split()[1]: line.split()[0]
+        for line in refs.splitlines() if line.strip()
     }
-    try:
-        cached = image_inspect(image)
-    except subprocess.CalledProcessError:
-        cached = None
-    reusable = bool(cached and cached.get("Os") == "linux"
-                    and cached.get("Architecture") == "arm64"
-                    and all((cached.get("Config", {}).get("Labels") or {}).get(k) == v
-                            for k, v in labels.items()))
+
+    official_commit = remote_tags.get(
+        f"refs/tags/{tag}^{{}}",
+        remote_tags.get(f"refs/tags/{tag}")
+    )
+
+    if not official_commit:
+        sys.exit("Official release tag not found.")
+
+    if args.vzn and args.version == manifest["validated_release"]:
+        if official_commit != manifest["official_commit"]:
+            sys.exit("Pinned official commit mismatch.")
+
+    build_kind = "vzn-patches-v1" if args.vzn else "official-release-v1"
+    source_url = (
+        "https://github.com/Pissolato32/MeitouClient"
+        if args.vzn else "https://github.com/VlcekM/MeitouClient"
+    )
+
+    cached = None
+    result = subprocess.run(
+        ["docker", "image", "inspect", image],
+        capture_output=True, text=True
+    )
+
+    if result.returncode == 0:
+        cached = json.loads(result.stdout)[0]
+
+    labels = (
+        (cached.get("Config", {}).get("Labels") or {})
+        if cached else {}
+    )
+
+    reusable = bool(
+        cached
+        and cached.get("Os") == "linux"
+        and cached.get("Architecture") == "arm64"
+        and labels.get("org.opencontainers.image.source") == source_url
+        and (
+            labels.get("br.vzn.base-revision") == official_commit
+            if args.vzn else
+            labels.get("org.opencontainers.image.revision") == official_commit
+        )
+        and labels.get("org.opencontainers.image.version")
+            == args.version
+        and labels.get("br.vzn.build") == build_kind
+        and (
+            not args.vzn or (
+                labels.get("br.vzn.patch-sha256") == manifest["patch_sha256"]
+                and labels.get("br.vzn.tests") == "passed"
+            )
+        )
+    )
+
     if reusable:
-        print(f"Reusing verified ARM64 image: {cached['Id']}", flush=True)
+        print(f"Reusing verified ARM64 image: {cached['Id']}",
+              flush=True)
     else:
+        print("No verified cached image. Build required.",
+              flush=True)
         meminfo = Path("/proc/meminfo").read_text()
         available_kib = next(
             int(line.split()[1])
@@ -546,16 +609,48 @@ try:
         source, package, context = (work / "source", work / "package", work / "docker-context")
         package.mkdir()
         context.mkdir()
+        tag = "v" + args.version
         print(f"Building ARM64 release {tag} in {work}. No production container is changed during build.", flush=True)
         subprocess.run(["git", "clone", "--depth", "1", "--branch", tag, "--recurse-submodules",
                         "https://github.com/VlcekM/MeitouClient.git", str(source)], check=True)
-        commit = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
-        if commit != expected_commit:
-            sys.exit("Official tag changed during clone; refusing build.")
+        commit = subprocess.check_output(["git", "-C", str(source), "rev-parse", "--short=9", "HEAD"], text=True).strip()
         print(f"Source commit: {commit}", flush=True)
         project = source / "src/Meitou.Game/Meitou.Game.csproj"
         if not project.is_file():
             sys.exit("Upstream layout changed: Meitou.Game project not found.")
+        base_commit = subprocess.check_output(
+            ["git", "-C", str(source), "rev-parse", "HEAD"],
+            text=True
+        ).strip()
+
+        if base_commit != official_commit:
+            sys.exit("Official release commit mismatch.")
+
+        if args.vzn:
+            subprocess.run(
+                ["git", "-C", str(source), "apply", "--check", str(patch_path)],
+                check=True
+            )
+            subprocess.run(
+                ["git", "-C", str(source), "apply", "--index", str(patch_path)],
+                check=True
+            )
+            subprocess.run(
+                ["git", "-C", str(source), "diff", "--cached", "--check"],
+                check=True
+            )
+            subprocess.run(
+                ["git", "-C", str(source),
+                 "-c", "user.name=VZN Build",
+                 "-c", "user.email=build@vzn.invalid",
+                 "commit", "-m", "Apply verified VZN patches"],
+                check=True
+            )
+            commit = subprocess.check_output(
+                ["git", "-C", str(source), "rev-parse", "--short=9", "HEAD"],
+                text=True
+            ).strip()
+
         docker("pull", "--platform", "linux/arm64", args.sdk)
         publish_cmd = ("nice -n 10 dotnet publish "
             "src/Meitou.Game/Meitou.Game.csproj -c Release -r linux-arm64 "
@@ -572,6 +667,40 @@ try:
            "-v", f"{source}:/src", "-v", f"{package}:/out", "-w", "/src",
            "--entrypoint", "/bin/sh", args.sdk,
            "-c", publish_cmd])
+        if args.vzn:
+            import shlex
+            test_cmd = (
+                "nice -n 10 dotnet test "
+                "tests/Meitou.Tests/Meitou.Tests.csproj "
+                "--verbosity minimal -m:2 --filter "
+                + shlex.quote(manifest["test_filter"])
+            )
+            test_run = publish_run[:-1] + [test_cmd]
+            result = subprocess.run(
+                ["docker", *test_run],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True
+            )
+            (work / "vzn-tests.log").write_text(result.stdout)
+            print(result.stdout, flush=True)
+
+            summaries = re.findall(
+                r"Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+)",
+                result.stdout
+            )
+
+            if (
+                result.returncode != 0
+                or len(summaries) != 1
+                or int(summaries[0][0]) != 0
+                or int(summaries[0][1]) < manifest["minimum_passed_tests"]
+                or int(summaries[0][2]) != 0
+            ):
+                sys.exit("VZN regression tests failed.")
+
+            print("VZN_REGRESSION_TESTS=PASS", flush=True)
+
         docker(*publish_run)
         if not any(package.iterdir()):
             sys.exit("Build produced an empty package.")
@@ -580,14 +709,37 @@ try:
             shutil.copy2(source / "server" / f, context / f)
         for f in ("LICENSE", "LICENSE-EXCEPTION.md", "THIRD_PARTY_NOTICES.md"):
             shutil.copy2(source / f, context / "package" / f)
-        docker("build", "--platform", "linux/arm64", "--progress=plain", "-t", image,
-               *[arg for key, value in labels.items() for arg in ("--label", f"{key}={value}")], str(context))
+        full_commit = subprocess.check_output(
+            ["git", "-C", str(source), "rev-parse", "HEAD"],
+            text=True
+        ).strip()
+
+        if not args.vzn and full_commit != official_commit:
+            sys.exit("Official release commit mismatch.")
+
+        docker("build", "--platform", "linux/arm64",
+               "--progress=plain",
+               "--label", f"org.opencontainers.image.source={source_url}",
+               "--label", f"org.opencontainers.image.revision={full_commit}",
+               "--label", f"org.opencontainers.image.version={args.version}",
+               "--label", f"br.vzn.build={build_kind}",
+               "--label", f"br.vzn.base-revision={official_commit}",
+               *(
+                   ["--label", f"br.vzn.patch-sha256={manifest['patch_sha256']}",
+                    "--label", "br.vzn.tests=passed"]
+                   if args.vzn else []
+               ),
+               "-t", image, str(context))
     built = image_inspect(image)
     if built["Os"] != "linux" or built["Architecture"] != "arm64":
         sys.exit("Build is not linux/arm64. Existing server untouched.")
     docker("run", "--rm", "--platform", "linux/arm64", "--network", "none", "--entrypoint", "/bin/sh",
            image, "-ec", "test \"$(uname -m)\" = aarch64")
     print(f"Native ARM64 image validated: {built['Id']}", flush=True)
+    if args.build_only:
+        print("BUILD_ONLY_OK: production unchanged.", flush=True)
+        sys.exit(0)
+
     docker("pull", copy_img)
     docker("pull", rcon_img)
     check_space()
@@ -665,6 +817,49 @@ try:
     # I1: validar o volume REAL montado no container, nao o nome generico
     print("Validando compatibilidade do world:", source_vol)
     validate_world_compatibility(source_vol)
+
+    world_bytes = int(docker(
+        "run", "--rm", "--network", "none", "--pull", "never",
+        "--mount", f"type=volume,src={source_vol},dst=/source,readonly",
+        rcon_img, "python", "-c",
+        "import os,stat; "
+        "print(sum(s.st_size for d,ds,fs in os.walk('/source') "
+        "for f in fs for s in [os.lstat(os.path.join(d,f))] "
+        "if stat.S_ISREG(s.st_mode)))",
+        capture=True, timeout=120
+    ).strip())
+
+    storage = Path("/mnt/dados")
+
+    if (
+        not os.path.ismount(storage)
+        or os.stat(storage).st_dev == os.stat("/").st_dev
+    ):
+        sys.exit("Secondary storage unavailable. Production unchanged.")
+
+    world_root = storage / "meitou-worlds"
+
+    if world_root.is_symlink():
+        sys.exit("Invalid world storage path.")
+
+    world_root.mkdir(mode=0o700, exist_ok=True)
+
+    if world_root.resolve() != world_root:
+        sys.exit("Invalid resolved world storage path.")
+
+    required = world_bytes + 5 * 1024**3
+    available = shutil.disk_usage(world_root).free
+
+    print(f"World destination: {world_root}", flush=True)
+
+    print(
+        f"World copy preflight: available={available/1024**3:.2f} GiB "
+        f"required={required/1024**3:.2f} GiB",
+        flush=True
+    )
+
+    if available < required:
+        sys.exit(75)
     if "," in game_path:
         sys.exit("Bind path contains comma; review mount manually.")
     if host.get("Privileged") or host.get("NetworkMode") not in ("bridge", "default", "nat"):
@@ -728,7 +923,7 @@ try:
     runtime_env = dict(os.environ, **overrides)
     policy = restart_policy(host["RestartPolicy"])
 
-    if cfg["Image"] == image and old_rcon and was_running and args.public_name is None:
+    if old["Image"] == built["Id"] and old_rcon and was_running and args.public_name is None:
         sys.exit("Requested image already in use.")
 
     # Melhoria 4: timeout global antes do deploy
@@ -761,7 +956,37 @@ try:
         old_renamed = False
         new_renamed = False
         try:
-            docker("volume", "create", volume)
+            if (
+                not os.path.ismount("/mnt/dados")
+                or os.stat("/mnt/dados").st_dev == os.stat("/").st_dev
+            ):
+                raise RuntimeError("Secondary storage unavailable.")
+
+            if shutil.disk_usage(world_root).free < required:
+                raise RuntimeError("Insufficient secondary storage.")
+
+            world_dir = world_root / volume
+
+            world_dir.mkdir(mode=0o700, exist_ok=False)
+
+            docker(
+                "volume", "create",
+                "--driver", "local",
+                "--opt", "type=none",
+                "--opt", "o=bind",
+                "--opt", f"device={world_dir}",
+                volume
+            )
+
+            volume_info = json.loads(subprocess.check_output(
+                ["docker", "volume", "inspect", volume],
+                text=True
+            ))[0]
+
+            if volume_info.get("Options", {}).get("device") != str(world_dir):
+                raise RuntimeError("World volume device mismatch.")
+
+            print(f"WORLD_VOLUME_DEVICE={world_dir}", flush=True)
             new_id = docker(*run, capture=True, env=runtime_env)
             if inspect(new_id)["Image"] != built["Id"]:
                 raise RuntimeError("Candidate image differs from validated image.")
@@ -807,6 +1032,16 @@ try:
                    "echo 'WORLD COPY VALIDATION OK'")
             # P1: ajustar simThreads no volume novo com o container parado
             apply_sim_threads_tuning(volume, TUNING_SIM_THREADS)
+
+            if args.version == "0.51.0":
+                docker(
+                    "run", "--rm", "-i",
+                    "--network", "none", "--pull", "never",
+                    "--mount", f"type=volume,src={volume},dst=/data",
+                    rcon_img, "python", "-", "/data",
+                    input=(BASE / "meitou_config_migration.py").read_text(),
+                    timeout=60
+                )
             if args.version == "0.38.1":
                 docker("run", "--rm", "-i", "--network", "none", "--mount", f"type=volume,src={volume},dst=/data", rcon_img, "python", "-", input=(BASE / "balance-0.38.1.py").read_text())
             docker("rename", oid, backup)
