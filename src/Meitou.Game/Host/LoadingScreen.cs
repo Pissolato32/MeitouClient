@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
+using Meitou.Data;
+using Meitou.Data.Ogre;
 using Meitou.Data.Textures;
 using Meitou.Data.Ui;
 using Meitou.Game.Rendering.Overlays;
@@ -9,6 +11,7 @@ using Meitou.Game.Settings;
 using Meitou.Game.Ui;
 using Meitou.Game.Ui.Hud;
 using Meitou.Game.Ui.Kit;
+using Meitou.Simulation;
 
 namespace Meitou.Game.Host;
 
@@ -61,6 +64,10 @@ sealed class LoadingScreen : IDisposable
     /// </summary>
     readonly MeitouControlPainter _meitouControlPainter = new();
     /// <summary>
+    /// Bottom-right Clans <c>/motd</c> onboarding slide card shown instead of the tip while connecting to a Clans multiplayer server.
+    /// </summary>
+    readonly LoadingSlideCard _slides = new();
+    /// <summary>
     /// The original's MyGUI resources (<c>kenshi_init.xml</c>); null when they did not load.
     /// </summary>
     readonly MyGuiResources? _resources;
@@ -73,10 +80,14 @@ sealed class LoadingScreen : IDisposable
     /// </summary>
     readonly Random _random = new();
     /// <summary>
-    /// What a showing picks from: the tips, the Meitou pictures (the game's numbered <c>loading_screen*.dds</c>) and the image set's groups
-    /// (Faithful).
+    /// What a showing picks from: the faithful single-file tips, the merged base + enabled mod tips, the Meitou pictures (the game's numbered
+    /// <c>loading_screen*.dds</c>) and the image set's groups (Faithful).
     /// </summary>
-    readonly string[] _tips, _pictures, _groups;
+    readonly string[] _tips, _mergedTips, _pictures, _groups;
+    /// <summary>
+    /// Whether <see cref="_mergedTips"/> should be used instead of the faithful single-file <see cref="_tips"/>.
+    /// </summary>
+    readonly Func<bool>? _mergeTips;
     /// <summary>
     /// The other <c>loading_screen*.dds</c> pictures the resource folders hold (mods'), each added to <see cref="_pictures"/> while
     /// <see cref="_shows"/> says so.
@@ -164,13 +175,14 @@ sealed class LoadingScreen : IDisposable
     /// <summary>
     /// A screen with its resources and what it picks from, the first showing's tip and picture picked.
     /// </summary>
-    LoadingScreen(DebugOverlay overlay, UiPainter? painter, MyGuiResources? resources, MyGuiLayout? layout, string[] tips,
-        LoadingPictures pictures, string[] groups, Func<LoadingPicture, bool> shows, string? atlasPath = null)
+    LoadingScreen(DebugOverlay overlay, UiPainter? painter, MyGuiResources? resources, MyGuiLayout? layout, string[] tips, string[] mergedTips,
+        LoadingPictures pictures, string[] groups, Func<LoadingPicture, bool> shows, Func<bool>? mergeTips = null, string? atlasPath = null)
     {
         (this._overlay, this._painter, this._resources, this._layout,
-            this._tips, this._pictures, this._extraPictures, this._groups, _atlasPath) =
-            (overlay, painter, resources, layout, tips, [.. pictures.Numbered], pictures.Extra, groups, atlasPath);
+            this._tips, this._mergedTips, this._pictures, this._extraPictures, this._groups, _atlasPath) =
+            (overlay, painter, resources, layout, tips, mergedTips, [.. pictures.Numbered], pictures.Extra, groups, atlasPath);
         _shows = shows;
+        _mergeTips = mergeTips;
         Pick();
     }
 
@@ -181,7 +193,8 @@ sealed class LoadingScreen : IDisposable
     /// </summary>
     void Pick()
     {
-        _tip = _tips.Length > 0 ? Loc.Tr(_tips[_random.Next(_tips.Length)]) : "";
+        var pool = _mergeTips?.Invoke() == true && _mergedTips.Length > 0 ? _mergedTips : _tips;
+        _tip = pool.Length > 0 ? Loc.Tr(pool[_random.Next(pool.Length)]) : "";
         string[] pictures = [.. _pictures, .. _extraPictures.Where(_shows).Select(p => p.Name)];
         _picture = pictures.Length > 0 ? pictures[_random.Next(pictures.Length)] : null;
         _group = _groups.Length > 0 ? _groups[_random.Next(_groups.Length)] : null;
@@ -193,7 +206,17 @@ sealed class LoadingScreen : IDisposable
     /// one of <paramref name="pictures"/>' numbered ones or of its others that <paramref name="shows"/> lets through.
     /// </summary>
     public static LoadingScreen Create(DebugOverlay overlay, Func<string, string?> resolve, string? dataDirectory, bool faithful,
-        LoadingPictures pictures, Func<LoadingPicture, bool> shows)
+        LoadingPictures pictures, Func<LoadingPicture, bool> shows) =>
+        Create(overlay, resolve, dataDirectory, faithful, pictures, shows, null, null, null);
+
+    /// <summary>
+    /// <see cref="Create(DebugOverlay, Func{string, string?}, string?, bool, LoadingPictures, Func{LoadingPicture, bool})"/> also collecting
+    /// additive tips from enabled mods' <c>tips.txt</c> files (deduplicated against the base game's tips and earlier mods) while
+    /// <paramref name="mergeTips"/> returns true.
+    /// </summary>
+    public static LoadingScreen Create(DebugOverlay overlay, Func<string, string?> resolve, string? dataDirectory, bool faithful,
+        LoadingPictures pictures, Func<LoadingPicture, bool> shows, IReadOnlyList<LoadOrderEntry>? mods, OgreScriptResources? assetResources,
+        Func<bool>? mergeTips)
     {
         // tips.txt through the resource lookup: the active language's own copy (locale/<code>/tips.txt) replaces data/tips.txt; a tip that is also a
         // message of the catalog (main.pot lists the tips) is translated. The original keeps every non-empty line (FUN_14091a280; a written "\n" is a
@@ -201,6 +224,7 @@ sealed class LoadingScreen : IDisposable
         string[] tips = [];
         string? tipsFile = resolve("tips.txt") ?? (dataDirectory is null ? null : Path.Combine(dataDirectory, "tips.txt"));
         if (tipsFile is not null && File.Exists(tipsFile)) tips = ReadTips(tipsFile);
+        string[] mergedTips = mods is { Count: > 0 } ? CollectTips(tips, dataDirectory, mods, assetResources) : tips;
         try
         {
             var resources = MyGuiResources.Load("kenshi_init.xml", resolve, "kenshi_fonts.xml");
@@ -213,7 +237,7 @@ sealed class LoadingScreen : IDisposable
             var meitouCanvas = new KitCanvas(meitouRenderer, new UiTokens(), new KitMotion(), new KitInput());
             var stamp = resolve("MailartRubberstamp-Regular.ttf") is { } stampFile ? DebugOverlay.FromFont(overlay.Gpu, stampFile, 96) : null;
             var step = DebugOverlay.TryCreate(overlay.Gpu, resolve, StepBakedPixels);
-            return new(overlay, painter, resources, layout, tips, pictures, groups, shows, resolve("Kenshi_UI.png"))
+            return new(overlay, painter, resources, layout, tips, mergedTips, pictures, groups, shows, mergeTips, resolve("Kenshi_UI.png"))
             {
                 _meitouRenderer = meitouRenderer,
                 _meitouCanvas = meitouCanvas,
@@ -225,8 +249,70 @@ sealed class LoadingScreen : IDisposable
         catch (Exception e) when (e is IOException or InvalidDataException or System.Xml.XmlException)
         {
             Console.Error.WriteLine($"loading   the original loading screen did not load ({e.Message}); spinner only");
-            return new(overlay, null, null, null, tips, LoadingPictures.Empty, [], shows) { Faithful = faithful };
+            return new(overlay, null, null, null, tips, mergedTips, LoadingPictures.Empty, [], shows, mergeTips) { Faithful = faithful };
         }
+    }
+
+    /// <summary>
+    /// Merges the base game's active-locale <c>tips.txt</c> with every enabled non-base mod's <c>tips.txt</c> in load order, skipping exact
+    /// duplicate lines so mods that copied vanilla tips do not repeat them and mods with only their own tips add cleanly to the pool.
+    /// </summary>
+    internal static string[] CollectTips(string[] fallbackTips, string? dataDirectory, IReadOnlyList<LoadOrderEntry> mods,
+        OgreScriptResources? resources = null)
+    {
+        var collected = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var filesSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddFile(string? path)
+        {
+            if (path is null || !File.Exists(path) || !filesSeen.Add(Path.GetFullPath(path))) return;
+
+            foreach (string line in ReadTips(path))
+            {
+                if (seen.Add(line)) collected.Add(line);
+            }
+        }
+
+        if (dataDirectory is not null) AddFile(Loc.FindTextFile(dataDirectory, "tips.txt"));
+
+        foreach (var entry in mods)
+        {
+            if (LoadOrder.BaseFiles.Contains(entry.Name) || string.IsNullOrEmpty(entry.Path)) continue;
+            if (Path.GetDirectoryName(entry.Path) is not { Length: > 0 } modDir || !Directory.Exists(modDir)) continue;
+
+            AddFile(FindFileInDirectory(modDir, "tips.txt"));
+            if (resources is null) continue;
+
+            string modRoot = Path.GetFullPath(modDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            foreach (var loc in resources.Locations)
+            {
+                string fullLoc = Path.GetFullPath(loc.Path);
+                if (fullLoc.StartsWith(modRoot, StringComparison.OrdinalIgnoreCase))
+                    AddFile(FindFileInDirectory(fullLoc, "tips.txt"));
+            }
+        }
+
+        return collected.Count > 0 ? [.. collected] : fallbackTips;
+    }
+
+    /// <summary>
+    /// Finds a file named <paramref name="fileName"/> (case-insensitive) directly inside <paramref name="directory"/>; null if absent.
+    /// </summary>
+    static string? FindFileInDirectory(string directory, string fileName)
+    {
+        if (!Directory.Exists(directory)) return null;
+
+        string direct = Path.Combine(directory, fileName);
+        if (File.Exists(direct)) return direct;
+
+        foreach (string path in Directory.EnumerateFiles(directory))
+        {
+            if (string.Equals(Path.GetFileName(path), fileName, StringComparison.OrdinalIgnoreCase)) return path;
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -260,10 +346,32 @@ sealed class LoadingScreen : IDisposable
         _exitStart = null;
         _drawn = false;
         _released = false;
+        _slides.Clear();
         if (_painter is not null && (!_painter.HasTexture(MeitouWindowTexture) || !_painter.HasTexture(MeitouTipTexture)))
             _meitouArtReady = false;
         Pick();
     }
+
+    /// <summary>
+    /// Shows the Clans <c>/motd</c> onboarding slides in place of the bottom-right tip in Meitou UI mode when <paramref name="snapshot"/> is a
+    /// Clans multiplayer server.
+    /// </summary>
+    public void SetMultiplayerSlides(WorldSnapshot? snapshot) => _slides.Set(snapshot, _random, _clock.Elapsed.TotalSeconds);
+
+    /// <summary>
+    /// Steps the active multiplayer loading slide by <paramref name="delta"/> when slides are showing.
+    /// </summary>
+    public void StepSlide(int delta) => _slides.Step(delta, _clock.Elapsed.TotalSeconds);
+
+    /// <summary>
+    /// Updates pointer position in framebuffer pixels for interactive links on the Meitou loading screen.
+    /// </summary>
+    public void PointerMove(Vector2 pointer) => _slides.PointerMove(pointer);
+
+    /// <summary>
+    /// Handles a left click at <paramref name="pointer"/> (framebuffer pixels) on the Meitou loading screen; returns true if handled.
+    /// </summary>
+    public bool Click(Vector2 pointer) => !Faithful && _slides.Click(pointer);
 
     /// <summary>
     /// One frame of the screen: the splash while it plays, else the Faithful window or Meitou's two panels with the bar, sliding out as it exits;
@@ -302,7 +410,7 @@ sealed class LoadingScreen : IDisposable
         float slide = (box.Width + margin + 24 * s) * departure;
         box = box with { X = box.X - slide };
         tipBox = tipBox with { X = tipBox.X + slide };
-        DrawPanels(width, height, background, opacity, s, box, tipBox);
+        DrawPanels(width, height, background, departure, opacity, s, box, tipBox);
         DrawProgressRow(width, height, s, box, progress, opacity);
     }
 
@@ -381,10 +489,10 @@ sealed class LoadingScreen : IDisposable
     }
 
     /// <summary>
-    /// The Meitou dark rust plate round <paramref name="box"/> (the loading panel) and worn parchment card round <paramref name="tipBox"/> (the tip),
-    /// over the picture.
+    /// The Meitou dark rust plate round <paramref name="box"/> (the loading panel) and either the Clans multiplayer slide card or the worn
+    /// parchment tip card round <paramref name="tipBox"/>, over the picture.
     /// </summary>
-    void DrawPanels(int width, int height, bool background, float opacity, float s, UiRect box, UiRect tipBox)
+    void DrawPanels(int width, int height, bool background, float departure, float opacity, float s, UiRect box, UiRect tipBox)
     {
         if (_painter is null || _layout is null || _resources is null)
         {
@@ -394,11 +502,16 @@ sealed class LoadingScreen : IDisposable
 
         EnsureMeitouArt();
 
+        bool showSlides = _slides.Active && _meitouRenderer is not null && _meitouCanvas is not null;
+
         // A tip wrapped to more lines than the text box holds grows its panel upwards, so the last line is not cut off; never past the top.
-        var tipTextArea = new UiRect(tipBox.X + 18 * s, tipBox.Y + 12 * s, tipBox.Width - 36 * s, tipBox.Height - 24 * s);
-        float overflow = Math.Min(TipOverflow(tipTextArea, s), tipBox.Y);
-        if (overflow > 0)
-            tipBox = tipBox with { Y = tipBox.Y - overflow, Height = tipBox.Height + overflow };
+        if (!showSlides)
+        {
+            var tipTextArea = new UiRect(tipBox.X + 18 * s, tipBox.Y + 12 * s, tipBox.Width - 36 * s, tipBox.Height - 24 * s);
+            float overflow = Math.Min(TipOverflow(tipTextArea, s), tipBox.Y);
+            if (overflow > 0)
+                tipBox = tipBox with { Y = tipBox.Y - overflow, Height = tipBox.Height + overflow };
+        }
 
         var controls = new List<UiControl>(12);
         if (background && _picture is not null)
@@ -422,8 +535,8 @@ sealed class LoadingScreen : IDisposable
         controls.Add(new("LoadingHeaderRule", "Panel", new(box.X + line, box.Y + headH, box.Width - line * 2, line), "", "", "", true,
             new Dictionary<string, string>(), rim, Pickable: false));
 
-        // Bottom-right worn parchment tip card with dark-ink wrapped tip text.
-        if (_tip.Length > 0)
+        // Bottom-right worn parchment tip card with dark-ink wrapped tip text (replaced by the Clans slide card when loading a Clans MP server).
+        if (!showSlides && _tip.Length > 0)
         {
             AddMeitouParchment(controls, "TipBox", tipBox, s, opacity);
 
@@ -444,6 +557,8 @@ sealed class LoadingScreen : IDisposable
             _meitouRenderer.BeginFrame(width, height);
             _meitouControlPainter.Draw(_meitouCanvas, _resources, _painter?.Textures, controls, width, height, new Vector2(-1, -1), null,
                 1f, 0f, resetEditBoxes: true);
+            if (showSlides)
+                _slides.Draw(_meitouCanvas, _painter?.Textures, width, height, box.Width, s, departure, opacity, _clock.Elapsed.TotalSeconds);
             _meitouRenderer.Flush(_overlay.Target);
         }
         else

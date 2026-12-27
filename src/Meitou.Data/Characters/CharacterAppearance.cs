@@ -293,6 +293,33 @@ public sealed record CharacterOptions
     /// <see cref="CharacterAppearance.WithoutHat"/>).
     /// </summary>
     public bool HideHat { get; init; }
+
+    /// <summary>
+    /// Per-character override for hair visibility while wearing headgear in the hat slot (<see cref="HeadgearHairMode.Default"/> matches the
+    /// headgear's <c>hide hair</c> rule and dynamic hair fitting).
+    /// </summary>
+    public HeadgearHairMode HeadgearHair { get; init; }
+}
+
+/// <summary>
+/// Per-character override for whether hair renders while wearing headgear in the hat slot.
+/// </summary>
+public enum HeadgearHairMode : byte
+{
+    /// <summary>
+    /// Follow the headgear's <c>hide hair</c> rule and the dynamic hair fitting setting (matches original Kenshi when fitting is off).
+    /// </summary>
+    Default = 0,
+
+    /// <summary>
+    /// Show hair while wearing headgear even when the headgear hides hair or is classified as a full enclosure.
+    /// </summary>
+    Show = 1,
+
+    /// <summary>
+    /// Hide hair while wearing headgear even when the headgear allows hair or dynamic hair fitting would restore it.
+    /// </summary>
+    Hide = 2,
 }
 
 /// <summary>
@@ -420,6 +447,33 @@ public sealed class CharacterAppearance
     public GameRecord? Hair { get; private set; }
 
     /// <summary>
+    /// The hair ATTACHMENT that a worn hat's <c>hide hair</c> hid (null when no hat hid it, shaved or decapitated): kept so the renderer's dynamic
+    /// hair fitting can restore and fit it under open headgear without changing the vanilla <see cref="Hair"/> contract.
+    /// </summary>
+    public GameRecord? HiddenHair { get; private set; }
+
+    /// <summary>
+    /// The resolved worn part of <see cref="HiddenHair"/> (null when <see cref="HiddenHair"/> is null or has no mesh for this gender).
+    /// </summary>
+    public CharacterPart? HiddenHairPart { get; private set; }
+
+    /// <summary>
+    /// Per-character override for hair visibility while wearing headgear in the hat slot (<see cref="HeadgearHairMode.Default"/> when unset).
+    /// </summary>
+    public HeadgearHairMode HeadgearHair { get; private set; }
+
+    /// <summary>
+    /// The body's hair ATTACHMENT while a hidden head (<see cref="HidesHead"/>) leaves it out, whether a hat hid it too or not (null when shaved,
+    /// decapitated or the head shows): kept so a costume swap that uncovers the head puts it back (<see cref="UncoverHead"/>).
+    /// </summary>
+    GameRecord? HeadHair { get; set; }
+
+    /// <summary>
+    /// The body's beard ATTACHMENT while a hidden head leaves it out, whether an item hid it too or not; see <see cref="HeadHair"/>.
+    /// </summary>
+    GameRecord? HeadBeard { get; set; }
+
+    /// <summary>
     /// A fixed body shape for a staged character (the Meitou title's wanderer), used instead of <see cref="CharacterShape.InputFor"/>; null in play.
     /// </summary>
     public CharacterShapeInput? Shape { get; set; }
@@ -435,11 +489,120 @@ public sealed class CharacterAppearance
     public Vector3? BeardColour { get; private set; }
 
     /// <summary>
+    /// Replace rendered armour slots on a derived look without editing the loadout. Keep unrelated equipment and its covered body regions.
+    /// </summary>
+    public CharacterAppearance WithCostume(IReadOnlyList<(GameRecord Item, GameRecord Material)> pieces, string? partMap)
+    {
+        if (pieces.Count == 0) return this;
+
+        var copy = CopyFull();
+        foreach (var (item, material) in pieces)
+        {
+            var slot = (AttachSlot)item.GetInt("slot");
+            if (Headless && slot == AttachSlot.Hat) continue;
+
+            copy.Parts.RemoveAll(p => p.Slot == slot);
+            copy.HairUnder(item, slot);
+            copy.AddWorn(item, Female, [], material);
+        }
+
+        if (partMap is not null) copy.PartMap = partMap;
+        copy.CoverAgain(Parts);
+        return copy;
+    }
+
+    /// <summary>
+    /// The hair under costume piece <paramref name="item"/> in <paramref name="slot"/>: a piece that hides hair keeps it as hat-hidden hair
+    /// (<see cref="HiddenHair"/>, for dynamic hair fitting), a hat that hides none brings hat-hidden hair back. A hidden head is no hat's matter:
+    /// <see cref="CoverAgain"/> takes the hair off with it, and puts it back once the head shows (<see cref="UncoverHead"/>).
+    /// </summary>
+    void HairUnder(GameRecord item, AttachSlot slot)
+    {
+        bool hidesHair = slot == AttachSlot.Hat && HeadgearHair != HeadgearHairMode.Default
+            ? HeadgearHair == HeadgearHairMode.Hide
+            : item.GetBool("hide hair");
+        if (hidesHair)
+        {
+            if (!Headless && Hair is not null)
+            {
+                HiddenHair = Hair;
+                HiddenHairPart = Parts.FirstOrDefault(p => p.Slot == AttachSlot.Hair) ?? ResolveWornPart(Hair, Female, [], recordNotes: false);
+            }
+
+            Parts.RemoveAll(p => p.Slot == AttachSlot.Hair);
+            Hair = null;
+        }
+        else if (slot == AttachSlot.Hat && !Headless && Hair is null && HiddenHair is not null)
+        {
+            Hair = HiddenHair;
+            if (HiddenHairPart is not null) Parts.Add(HiddenHairPart);
+            HiddenHair = null;
+            HiddenHairPart = null;
+        }
+    }
+
+    /// <summary>
+    /// The hidden parts and regions again after a costume swap: what the parts of <paramref name="before"/> it took off hid is shown, then every
+    /// worn armour's parts and every worn armour's and worn weapon's regions are hidden again, with the look extras' (<see cref="ExtraRegions"/>),
+    /// so a region another source hides too stays hidden.
+    /// </summary>
+    void CoverAgain(List<CharacterPart> before)
+    {
+        foreach (var part in before)
+        {
+            if (Parts.Contains(part)) continue;
+
+            HiddenParts &= ~part.Record.GetInt("hide parts");
+            HiddenRegions &= ~HideBodyOf(part.Record);
+        }
+
+        var regions = ExtraRegions;
+        foreach (var part in Parts)
+        {
+            if (part.Record.Type == FcsRecordType.Armour) HiddenParts |= part.Record.GetInt("hide parts");
+            if (part.Record.Type == FcsRecordType.Armour || IsWornWeapon(part.Record)) regions |= HideBodyOf(part.Record);
+        }
+
+        HideRegions(regions);
+        if (!HidesHead) UncoverHead();
+    }
+
+    /// <summary>
+    /// The hair and beard a hidden head left out (<see cref="HeadHair"/>, <see cref="HeadBeard"/>) back once no worn item hides the head, by the
+    /// rules a look is built with: under a hat that hides hair the hair is kept aside for dynamic hair fitting (<see cref="HiddenHair"/>), and an
+    /// item that hides the beard keeps it off.
+    /// </summary>
+    void UncoverHead()
+    {
+        if (HeadHair is null && HeadBeard is null) return;
+
+        var (hair, beard) = (HeadHair, HeadBeard);
+        (HeadHair, HeadBeard) = (null, null);
+        List<GameRecord> worn = [.. Parts.Where(p => p.Record.Type == FcsRecordType.Armour).Select(p => p.Record)];
+
+        if (hair is not null && ShouldHideHair(worn, HeadgearHair))
+        {
+            HiddenHair = hair;
+            HiddenHairPart = ResolveWornPart(hair, Female, worn, recordNotes: false);
+        }
+        else if (hair is not null)
+        {
+            Hair = hair;
+            AddWorn(hair, Female, worn);
+        }
+
+        if (beard is null || worn.Any(w => w.GetBool("hide beard"))) return;
+
+        Beard = beard;
+        AddWorn(beard, Female, worn);
+    }
+
+    /// <summary>
     /// Replace the beard on a derived look using the shared skeleton and the standard mesh even on bodies without a beard picker.
     /// </summary>
     public CharacterAppearance WithBeard(GameRecord beard, Vector3 colour)
     {
-        if (Headless || beard.Type != FcsRecordType.Attachment || beard.GetInt("attach slot") != (int)AttachSlot.Beard) return this;
+        if (Headless || HidesHead || beard.Type != FcsRecordType.Attachment || beard.GetInt("attach slot") != (int)AttachSlot.Beard) return this;
         if (beard.GetPath("mesh").Length == 0) return this;
 
         var copy = CopyFull();
@@ -548,6 +711,19 @@ public sealed class CharacterAppearance
     public int HiddenHands { get; private set; }
 
     /// <summary>
+    /// The body regions not drawn (engine extension, docs/characters.md "Hidden body regions"): the OR of every worn item's <c>hide body</c> (a
+    /// worn unarmed weapon's <c>hide hands</c> counts as both hands) and of the code mods' <see cref="LookExtras.HiddenRegions"/>. Hiding the head
+    /// leaves out the hair and beard too; only the body's vertices are hidden, never a worn part's.
+    /// </summary>
+    public BodyRegions HiddenRegions { get; private set; }
+
+    /// <summary>
+    /// The regions the code mods' look extras hide (<see cref="LookExtras.HiddenRegions"/>), part of <see cref="HiddenRegions"/>: kept apart so
+    /// that a costume swap taking off a worn item that hides them too leaves them hidden.
+    /// </summary>
+    BodyRegions ExtraRegions { get; set; }
+
+    /// <summary>
     /// The head is shaven: no hair, and a mesh with <c>bone_horns_top_short</c> has its horns cut (<see cref="CharacterOptions.Shaved"/>, else the
     /// CHARACTER's <c>shaved</c>).
     /// </summary>
@@ -604,14 +780,15 @@ public sealed class CharacterAppearance
         var result = CreateResult(db, race, female, body, bodyFile, loadout, character, faction, random, notes);
         result.Notes.AddRange(notes);
         AddPoseWeights(result, body);
-        if (ModLooks.HasExtras && body is not null) AddExtras(result, body, race, female);
 
         var (items, materials, colours) = CollectItems(db, options, character, loadout, random);
-        AddEquipped(db, result, options, race, items);
+        AddEquipped(db, result, options, items);
         var worn = WornArmour(items);
         if (options.HideHat) worn.RemoveAll(IsHat);
         bool headless = ApplyDecapitation(result, loadout, worn);
+        if (ModLooks.HasExtras && body is not null) AddExtras(result, body, race, female, worn);
         result.Shaved = options.Shaved ?? character?.GetBool("shaved") == true;
+        result.HeadgearHair = options.HeadgearHair;
         AddHairAndBeard(db, result, body, character, race, random, female, worn, headless);
         AddWornItems(db, result, race, female, items, worn, materials, colours, character, faction, loadout);
 
@@ -765,12 +942,15 @@ public sealed class CharacterAppearance
 
     /// <summary>
     /// The code mods' extras for a person's look (docs/modding.md "Look extras"): their pose weights set over the body's (0 takes one off), their
-    /// tints, their body in place of the race's and their radial bulges.
+    /// tints, their body in place of the race's, their radial bulges and the body regions they hide; asked with the ARMOUR worn.
     /// </summary>
-    static void AddExtras(CharacterAppearance result, AppearanceFile body, GameRecord race, bool female)
+    static void AddExtras(CharacterAppearance result, AppearanceFile body, GameRecord race, bool female, List<GameRecord> worn)
     {
-        var context = new LookExtrasContext(body.Record, race, female, result.Head);
+        var context = new LookExtrasContext(body.Record, race, female, result.Head) { Worn = worn.AsReadOnly() };
         if (ModLooks.Merged(context) is not { } extras) return;
+
+        result.ExtraRegions = extras.HiddenRegions;
+        result.HiddenRegions |= extras.HiddenRegions;
 
         foreach (var (name, weight) in extras.PoseWeights)
         {
@@ -859,9 +1039,10 @@ public sealed class CharacterAppearance
     }
 
     /// <summary>
-    /// Adds the --equip items (one that does not exist is a note) and the race's natural armour to <paramref name="items"/>.
+    /// Adds the --equip items (one that does not exist is a note) to <paramref name="items"/>. The race's <c>natural armour</c> list adds none:
+    /// the original never reads it (docs/characters.md).
     /// </summary>
-    static void AddEquipped(GameDatabase db, CharacterAppearance result, CharacterOptions options, GameRecord race, List<GameRecord> items)
+    static void AddEquipped(GameDatabase db, CharacterAppearance result, CharacterOptions options, List<GameRecord> items)
     {
         foreach (var name in options.Equip)
         {
@@ -870,9 +1051,6 @@ public sealed class CharacterAppearance
             if (item is null) result.Notes.Add($"--equip '{name}': no such item");
             else items.Add(item);
         }
-
-        foreach (var natural in race.GetReferences("natural armour").Select(r => db.Find(r.TargetStringId)))
-            if (natural is not null) items.Add(natural);
     }
 
     /// <summary>
@@ -902,9 +1080,66 @@ public sealed class CharacterAppearance
     }
 
     /// <summary>
+    /// Whether the body's head is hidden (<see cref="HiddenRegions"/>), which leaves out the hair and beard.
+    /// </summary>
+    public bool HidesHead => (HiddenRegions & BodyRegions.Head) != 0;
+
+    /// <summary>
+    /// The regions a worn item hides (docs/characters.md "Hidden body regions"): its <c>hide body</c> list, both hands for a <c>hide hands</c>; a
+    /// name that is no region is a note (once, however often the item is read) and hides nothing.
+    /// </summary>
+    BodyRegions HideBodyOf(GameRecord worn)
+    {
+        var regions = BodyRegionNames.Parse(worn.GetString("hide body"), out var unknown);
+        string? note = unknown is null ? null : $"'{worn.Name}': hide body names no region '{string.Join("', '", unknown)}'";
+        if (note is not null && !Notes.Contains(note)) Notes.Add(note);
+        if (worn.GetBool("hide hands")) regions |= BodyRegions.Hands;
+        return regions;
+    }
+
+    /// <summary>
+    /// Hides <paramref name="regions"/> on top of <see cref="HiddenRegions"/>; the head takes the hair and beard already added off too, keeping
+    /// them for a costume swap that uncovers it (<see cref="HeadHair"/>), and leaves no hat-hidden hair for dynamic hair fitting to bring back
+    /// (<see cref="HiddenHair"/>).
+    /// </summary>
+    void HideRegions(BodyRegions regions)
+    {
+        HiddenRegions |= regions;
+        if (!HidesHead) return;
+
+        if (!Headless)
+        {
+            HeadHair ??= Hair ?? HiddenHair;
+            HeadBeard ??= Beard;
+        }
+
+        Parts.RemoveAll(p => p.Slot is AttachSlot.Hair or AttachSlot.Beard);
+        Hair = null;
+        Beard = null;
+        HiddenHair = null;
+        HiddenHairPart = null;
+    }
+
+    /// <summary>
     /// Whether a worn ARMOUR is in the hat slot.
     /// </summary>
     static bool IsHat(GameRecord worn) => (AttachSlot)worn.GetInt("slot", 5) == AttachSlot.Hat;
+
+    /// <summary>
+    /// Whether a worn ARMOUR hides the hair: fcs.def's <c>hide hair</c> (default true) is for hats only.
+    /// </summary>
+    static bool HidesHair(GameRecord worn) => IsHat(worn) && worn.GetBool("hide hair", true);
+
+    /// <summary>
+    /// Whether hair should be hidden by worn headgear, applying any per-character <see cref="HeadgearHairMode"/> override.
+    /// </summary>
+    static bool ShouldHideHair(List<GameRecord> worn, HeadgearHairMode mode) =>
+        worn.Any(IsHat) && mode switch
+        {
+            HeadgearHairMode.Show => false,
+            HeadgearHairMode.Hide => true,
+            _ => worn.Any(HidesHair),
+        };
 
     /// <summary>
     /// The hair and beard: the body's, else (for a character without a body file) a rolled hair; a hat hides the hair, a cut-off head takes both off.
@@ -913,10 +1148,13 @@ public sealed class CharacterAppearance
         GameDatabase db, CharacterAppearance result, AppearanceFile? body, GameRecord? character, GameRecord race, Random? random, bool female,
         List<GameRecord> worn, bool headless)
     {
-        // fcs.def: "hide hair" (default true) is for hats only.
-        bool hideHair = worn.Any(w => IsHat(w) && w.GetBool("hide hair", true));
+        bool hideHair = ShouldHideHair(worn, result.HeadgearHair);
         bool hideBeard = worn.Any(w => w.GetBool("hide beard"));
-        foreach (var w in worn) result.HiddenParts |= w.GetInt("hide parts");
+        foreach (var w in worn)
+        {
+            result.HiddenParts |= w.GetInt("hide parts");
+            result.HiddenRegions |= result.HideBodyOf(w);
+        }
 
         var hair = body?.HairId is { } hairId ? db.Find(hairId)
             : character is null || body is null ? PickHair(db, race, AttachSlot.Hair, random)
@@ -928,9 +1166,17 @@ public sealed class CharacterAppearance
             result.Notes.Add("shaved: no hair");
         }
 
-        result.Hair = hideHair || headless ? null : hair;
-        result.Beard = hideBeard || headless ? null : beard;
-        if (hideHair && hair is not null) result.Notes.Add($"hair '{hair.Name}' hidden by a hat");
+        // A hidden head (hide body) has no hair to fit under a hat either: dynamic hair fitting must not bring it back.
+        bool noHead = headless || result.HidesHead;
+        if (noHead && !headless) (result.HeadHair, result.HeadBeard) = (hair, beard);
+        result.Hair = hideHair || noHead ? null : hair;
+        result.HiddenHair = hideHair && !noHead ? hair : null;
+        result.Beard = hideBeard || noHead ? null : beard;
+        if (hideHair && hair is not null)
+        {
+            result.Notes.Add($"hair '{hair.Name}' hidden by a hat");
+            if (!noHead) result.HiddenHairPart = result.ResolveWornPart(hair, female, worn, recordNotes: false);
+        }
 
         foreach (var attachment in new[] { result.Hair, result.Beard })
             if (attachment is not null) result.AddWorn(attachment, female, worn);
@@ -947,8 +1193,11 @@ public sealed class CharacterAppearance
         foreach (var item in worn.Concat(items.Where(i => i.Type is FcsRecordType.Attachment or FcsRecordType.Container)))
         {
             var instance = colours.GetValueOrDefault(item);
-            var own = instance is null ? Gameplay.ItemColours.Of(db, item) : instance.Colour;
-            var dye = instance?.DyeEnabled == false ? null : Gameplay.ItemColours.Assigned(db, own, character, faction);
+            var recordColour = Gameplay.ItemColours.Of(db, item);
+            var own = instance?.Colour ?? recordColour;
+            var dye = instance?.DyeEnabled == false
+                ? Gameplay.ItemColours.HasDontColorise(item) ? null : recordColour
+                : Gameplay.ItemColours.Assigned(db, own, character, faction);
 
             result.AddWorn(item, female, worn, materials.GetValueOrDefault(item), dye, instance?.DyeEnabled);
         }
@@ -1206,8 +1455,19 @@ public sealed class CharacterAppearance
     void AddWorn(GameRecord item, bool female, List<GameRecord> worn, GameRecord? material = null, GameRecord? colour = null,
         bool? dyeEnabled = null)
     {
+        if (ResolveWornPart(item, female, worn, material, colour, dyeEnabled, recordNotes: true) is { } part) Parts.Add(part);
+    }
+
+    /// <summary>
+    /// Resolves a worn item (ATTACHMENT, ARMOUR) to its shared-skeleton <see cref="CharacterPart"/> and, when <paramref name="recordNotes"/> is
+    /// true, records an ARMOUR's shirt vest layer and missing-mesh note. Null when the item has no mesh for this gender.
+    /// </summary>
+    CharacterPart? ResolveWornPart(GameRecord item, bool female, List<GameRecord> worn, GameRecord? material = null, GameRecord? colour = null,
+        bool? dyeEnabled = null, bool recordNotes = true)
+    {
         AttachSlot? slot = item.Type == FcsRecordType.Attachment ? (AttachSlot)item.GetInt("attach slot", (int)AttachSlot.Hair)
             : item.Ints.ContainsKey("slot") ? (AttachSlot)item.GetInt("slot") : null;
+
         // Mesh: by gender, no fallback for shared-skeleton items; "overlap mesh" when an "overlap items" item is worn too.
         string field = female ? "mesh female" : "mesh";
         string mesh = item.GetPath(field);
@@ -1222,20 +1482,36 @@ public sealed class CharacterAppearance
             }
 
             // Only the shirt slot's vest texture reaches the body (FUN_140533b50); mods put one on body armour and collars too (#533).
+            // Fall back to the base (male) vest paths when female-specific fields are empty so modded shirts still render on female characters (#3707).
             string vest = female ? " female" : "";
-            if (slot == AttachSlot.Shirt && item.GetPath("vest texture" + vest) is { Length: > 0 } diffuse)
+            string diffuse = item.GetPath("vest texture" + vest);
+            if (diffuse.Length == 0 && female) diffuse = item.GetPath("vest texture");
+            if (recordNotes && slot == AttachSlot.Shirt && diffuse.Length > 0)
             {
-                var layer = new BodyLayer(item, diffuse, FilePath(item, "vest normalmap" + vest), FilePath(item, "vest colormap" + vest), colour);
+                string? normal = FilePath(item, "vest normalmap" + vest) ?? (female ? FilePath(item, "vest normalmap") : null);
+                string? colourMap = FilePath(item, "vest colormap" + vest) ?? (female ? FilePath(item, "vest colormap") : null);
+                var layer = new BodyLayer(item, diffuse, normal, colourMap, colour);
                 BodyLayers.Add(layer with { ForceDye = dyeEnabled == true });
             }
         }
+
         if (mesh.Length == 0)
         {
-            if (female && item.GetPath("mesh").Length > 0) Notes.Add($"[Appearance] No female mesh for '{item.Name}'");
-            return;
+            if (recordNotes && female && item.GetPath("mesh").Length > 0) Notes.Add($"[Appearance] No female mesh for '{item.Name}'");
+            return null;
         }
-        Parts.Add(new CharacterPart { Record = item, Mesh = mesh, Field = field, Mode = AttachMode.SharedSkeleton, Slot = slot, Material = material,
-                Colour = colour, DyeEnabled = dyeEnabled });
+
+        return new CharacterPart
+        {
+            Record = item,
+            Mesh = mesh,
+            Field = field,
+            Mode = AttachMode.SharedSkeleton,
+            Slot = slot,
+            Material = material,
+            Colour = colour,
+            DyeEnabled = dyeEnabled,
+        };
     }
 
     /// <summary>
@@ -1298,7 +1574,8 @@ public sealed class CharacterAppearance
 
     /// <summary>
     /// A worn unarmed weapon (<see cref="IsWornWeapon"/>): its <c>mesh</c> (by gender) skinned to the body's skeleton like armour, shown whether
-    /// the character fights or not, in its grade's model; with <c>hide hands</c>, the body's hands are hidden (<see cref="HiddenHands"/>).
+    /// the character fights or not, in its grade's model; the regions its <c>hide body</c> names are hidden, and with <c>hide hands</c> the body's
+    /// hands (<see cref="HiddenRegions"/>).
     /// </summary>
     void AddWornWeapon(GameRecord weapon, bool female, GameRecord? model)
     {
@@ -1319,6 +1596,7 @@ public sealed class CharacterAppearance
             Material = model,
         });
         if (weapon.GetBool("hide hands")) HiddenHands = 3;
+        HideRegions(HideBodyOf(weapon));
     }
 
     /// <summary>
@@ -1486,7 +1764,14 @@ public sealed class CharacterAppearance
     {
         if (Character is null || Loadout is null || !Parts.Any(p => p.Slot == AttachSlot.Hat && p.Record.Type == FcsRecordType.Armour)) return this;
 
-        var options = new CharacterOptions { Loadout = Loadout, Shaved = Shaved, Faction = Faction?.StringId, HideHat = true };
+        var options = new CharacterOptions
+        {
+            Loadout = Loadout,
+            Shaved = Shaved,
+            Faction = Faction?.StringId,
+            HideHat = true,
+            HeadgearHair = HeadgearHair,
+        };
         var bare = Build(db, installRoot, Character.StringId, options);
         bare.Shape = Shape;
         if (Bulges.Count > 0)
@@ -1507,6 +1792,9 @@ public sealed class CharacterAppearance
         copy.HiddenLimbs = HiddenLimbs;
         copy.HiddenParts = HiddenParts;
         copy.HiddenHands = HiddenHands;
+        copy.HiddenRegions = HiddenRegions;
+        copy.ExtraRegions = ExtraRegions;
+        (copy.HeadHair, copy.HeadBeard) = (HeadHair, HeadBeard);
         copy.Headless = Headless;
         copy.Lights.AddRange(Lights);
         foreach (var (name, point) in AttachmentPoints) copy.AttachmentPoints[name] = point;
@@ -1539,6 +1827,9 @@ public sealed class CharacterAppearance
             PartMap = PartMap,
             Head = Head,
             Hair = Hair,
+            HiddenHair = HiddenHair,
+            HiddenHairPart = HiddenHairPart,
+            HeadgearHair = HeadgearHair,
             Shape = Shape,
             Beard = Beard,
             BeardColour = BeardColour,

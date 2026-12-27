@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Numerics;
 using System.Runtime.InteropServices;
 
@@ -45,15 +46,43 @@ public static class OgreMeshArmourFit
     /// position so UV/tangent seams never tear and smoothed outward across adjacent rings. Returns the number of vertices moved.
     /// </summary>
     public static int PushOutFromBody(OgreMesh mesh, OgreMesh body, float tol = 0.05f, float reach = 1.0f, float margin = 0.06f,
-        float maxPush = 0.90f, int smoothRings = 2, int passes = 3) =>
-        PushOutFromSurface(mesh, ReadSurface(body), tol, reach, margin, maxPush, smoothRings, passes);
+        float maxPush = 0.90f, int smoothRings = 2, int passes = 3)
+    {
+        var surface = ReadSurface(body);
+        try
+        {
+            return PushOutFromSurface(mesh, surface, tol, reach, margin, maxPush, smoothRings, passes);
+        }
+        finally
+        {
+            surface.Return();
+        }
+    }
 
     /// <summary>
     /// <see cref="PushOutFromBody(OgreMesh, OgreMesh, float, float, float, float, int, int)"/>, except that a vertex whose nearest body vertex is
     /// hidden (<paramref name="hiddenAt"/> of its texture coordinate) stays: skin a worn item hides is not drawn, so nothing need clear it.
     /// </summary>
     public static int PushOutFromBody(OgreMesh mesh, OgreMesh body, Func<Vector2, bool> hiddenAt) =>
-        PushOutFromSurface(mesh, ReadSurface(body, hiddenAt), 0.05f, 1.0f, 0.06f, 0.90f, 2, 3);
+        PushOutFromBody(mesh, body, (BodyVertex v) => v.Uv is { } uv && hiddenAt(uv));
+
+    /// <summary>
+    /// <see cref="PushOutFromBody(OgreMesh, OgreMesh, float, float, float, float, int, int)"/>, except that a vertex whose nearest body vertex is
+    /// hidden (<paramref name="hidden"/> of its texture coordinate, bind position and strongest bone) stays: skin a worn item hides is not drawn,
+    /// so nothing need clear it.
+    /// </summary>
+    public static int PushOutFromBody(OgreMesh mesh, OgreMesh body, Func<BodyVertex, bool> hidden)
+    {
+        var surface = ReadSurface(body, hidden);
+        try
+        {
+            return PushOutFromSurface(mesh, surface, 0.05f, 1.0f, 0.06f, 0.90f, 2, 3);
+        }
+        finally
+        {
+            surface.Return();
+        }
+    }
 
     /// <summary>
     /// Adapts <paramref name="legs"/> to sit under <paramref name="coat"/> without poking through it or clipping into <paramref name="body"/>:
@@ -79,14 +108,21 @@ public static class OgreMeshArmourFit
         if (profile.YMin > CoatOverlapMaxBottomY) return 0;
 
         var surface = ReadSurface(body);
-        if (surface.Positions.Length == 0) return 0;
+        try
+        {
+            if (surface.Count == 0) return 0;
 
-        var grid = new SpatialGrid(surface.Positions, GridCell);
-        int moved = 0;
-        foreach (var (data, tris) in GeometryBlocks(legs))
-            moved += TuckBlockUnderCoat(data, tris, profile, surface, grid, coatMargin, islandMargin, bodyClearance, maxShrink, smoothRings);
+            var grid = new SpatialGrid(surface.Positions, GridCell, surface.Count);
+            int moved = 0;
+            foreach (var (data, tris) in GeometryBlocks(legs))
+                moved += TuckBlockUnderCoat(data, tris, profile, surface, grid, coatMargin, islandMargin, bodyClearance, maxShrink, smoothRings);
 
-        return moved;
+            return moved;
+        }
+        finally
+        {
+            surface.Return();
+        }
     }
 
     /// <summary>
@@ -101,14 +137,21 @@ public static class OgreMeshArmourFit
     {
         var cloth = TrouserSurface.Read(trousers);
         var flesh = ReadSurface(body);
-        if (cloth is null || flesh.Positions.Length == 0) return 0;
+        try
+        {
+            if (cloth is null || flesh.Count == 0) return 0;
 
-        var grid = new SpatialGrid(flesh.Positions, GridCell);
-        int moved = 0;
-        foreach (var (data, tris) in GeometryBlocks(limb))
-            moved += TuckBlockUnderTrousers(data, tris, cloth, flesh, grid, depth);
+            var grid = new SpatialGrid(flesh.Positions, GridCell, flesh.Count);
+            int moved = 0;
+            foreach (var (data, tris) in GeometryBlocks(limb))
+                moved += TuckBlockUnderTrousers(data, tris, cloth, flesh, grid, depth);
 
-        return moved;
+            return moved;
+        }
+        finally
+        {
+            flesh.Return();
+        }
     }
 
     #endregion
@@ -121,9 +164,9 @@ public static class OgreMeshArmourFit
     static int PushOutFromSurface(OgreMesh mesh, BodySurface surface, float tol, float reach, float margin, float maxPush, int smoothRings,
         int passes)
     {
-        if (surface.Positions.Length == 0) return 0;
+        if (surface.Count == 0) return 0;
 
-        var grid = new SpatialGrid(surface.Positions, GridCell);
+        var grid = new SpatialGrid(surface.Positions, GridCell, surface.Count);
         int moved = 0;
         foreach (var (data, tris) in GeometryBlocks(mesh))
             moved += PushBlockOut(data, tris, surface, grid, tol, reach, margin, maxPush, smoothRings, passes);
@@ -539,12 +582,37 @@ public static class OgreMeshArmourFit
     /// <summary>
     /// A body mesh's surface points and unit normals, flattened across its drawable submeshes, and which points are hidden (null: none).
     /// </summary>
-    readonly record struct BodySurface(Vector3[] Positions, Vector3[] Normals, bool[]? Hidden = null);
+    /// <summary>
+    /// Sampled vertex positions, unit normals and optional hidden-vertex mask of a body mesh, pooled from <see cref="ArrayPool{T}"/>.
+    /// </summary>
+    readonly record struct BodySurface(Vector3[] Positions, Vector3[] Normals, bool[]? Hidden, int Count)
+    {
+        /// <summary>
+        /// An empty pooled surface.
+        /// </summary>
+        public static readonly BodySurface Empty = new([], [], null, 0);
+
+        /// <summary>
+        /// Returns rented arrays back to <see cref="ArrayPool{T}.Shared"/> when non-empty.
+        /// </summary>
+        public void Return()
+        {
+            if (Positions.Length > 0) ArrayPool<Vector3>.Shared.Return(Positions);
+            if (Normals.Length > 0) ArrayPool<Vector3>.Shared.Return(Normals);
+            if (Hidden is { Length: > 0 } h) ArrayPool<bool>.Shared.Return(h);
+        }
+    }
+
+    /// <summary>
+    /// A body vertex as <see cref="PushOutFromBody(OgreMesh, OgreMesh, Func{BodyVertex, bool})"/> asks whether it is hidden: its texture
+    /// coordinate (null without one), its bind position and the bone handle with its strongest weight (-1: none).
+    /// </summary>
+    public readonly record struct BodyVertex(Vector2? Uv, Vector3 Position, int Bone);
 
     /// <summary>
     /// Welded unique positions, per-original-vertex weld index and welded triangle adjacency.
     /// </summary>
-    readonly record struct WeldedMesh(Vector3[] Positions, int[] Inverse, int[][] Adjacency);
+    internal readonly record struct WeldedMesh(Vector3[] Positions, int[] Inverse, int[][] Adjacency);
 
     /// <summary>
     /// Cylindrical radius profile of an outer coat mesh, binned by Y height and XZ azimuth.
@@ -663,13 +731,14 @@ public static class OgreMeshArmourFit
         readonly Dictionary<(int, int, int), List<int>> _cells = [];
 
         /// <summary>
-        /// Builds a grid over <paramref name="points"/> with cell edge <paramref name="cellSize"/>.
+        /// Builds a grid over the first <paramref name="count"/> entries of <paramref name="points"/> with cell edge <paramref name="cellSize"/>.
         /// </summary>
-        public SpatialGrid(Vector3[] points, float cellSize)
+        public SpatialGrid(Vector3[] points, float cellSize, int count = -1)
         {
+            int n = count < 0 ? points.Length : count;
             _pts = points;
             _invCell = 1f / cellSize;
-            for (int i = 0; i < points.Length; i++)
+            for (int i = 0; i < n; i++)
             {
                 var key = CellOf(points[i]);
                 if (!_cells.TryGetValue(key, out var list)) _cells[key] = list = [];
@@ -741,9 +810,22 @@ public static class OgreMeshArmourFit
     /// <summary>
     /// Yields each unique <see cref="OgreVertexData"/> block in <paramref name="mesh"/> with the triangulated indices that reference it.
     /// </summary>
-    static List<(OgreVertexData Data, uint[] Tris)> GeometryBlocks(OgreMesh mesh)
+    internal static List<(OgreVertexData Data, uint[] Tris)> GeometryBlocks(OgreMesh mesh)
     {
-        var blocks = new List<(OgreVertexData, uint[])>();
+        var skinned = SkinnedGeometryBlocks(mesh);
+        var blocks = new List<(OgreVertexData, uint[])>(skinned.Count);
+        for (int i = 0; i < skinned.Count; i++) blocks.Add((skinned[i].Data, skinned[i].Tris));
+        return blocks;
+    }
+
+    /// <summary>
+    /// Yields each unique <see cref="OgreVertexData"/> block in <paramref name="mesh"/> paired with its triangulated indices and owning
+    /// <see cref="OgreBoneAssignment"/> list (<see cref="OgreMesh.BoneAssignments"/> for shared vertices, <see cref="OgreSubMesh.BoneAssignments"/>
+    /// otherwise).
+    /// </summary>
+    internal static List<(OgreVertexData Data, uint[] Tris, List<OgreBoneAssignment> BoneAssignments)> SkinnedGeometryBlocks(OgreMesh mesh)
+    {
+        var blocks = new List<(OgreVertexData, uint[], List<OgreBoneAssignment>)>();
         var sharedTris = new List<uint>();
 
         foreach (var sub in mesh.SubMeshes)
@@ -751,11 +833,11 @@ public static class OgreMeshArmourFit
             var tris = Triangulate(sub);
             if (tris.Length == 0) continue;
             if (sub.UseSharedVertices) sharedTris.AddRange(tris);
-            else if (sub.VertexData is { VertexCount: > 0 } vd) blocks.Add((vd, tris));
+            else if (sub.VertexData is { VertexCount: > 0 } vd) blocks.Add((vd, tris, sub.BoneAssignments));
         }
 
         if (mesh.SharedVertexData is { VertexCount: > 0 } shared && sharedTris.Count > 0)
-            blocks.Insert(0, (shared, sharedTris.ToArray()));
+            blocks.Insert(0, (shared, sharedTris.ToArray(), mesh.BoneAssignments));
 
         return blocks;
     }
@@ -763,7 +845,7 @@ public static class OgreMeshArmourFit
     /// <summary>
     /// Submesh indices as a triangle list (strips and fans converted; unsupported operations empty).
     /// </summary>
-    static uint[] Triangulate(OgreSubMesh sub)
+    internal static uint[] Triangulate(OgreSubMesh sub)
     {
         var src = sub.Indices.Indices;
         if (src.Length < 3) return [];
@@ -822,66 +904,184 @@ public static class OgreMeshArmourFit
     }
 
     /// <summary>
+    /// Strongest bone handle and weight per vertex from <paramref name="weights"/>; unweighted vertices have <c>Weight == -1</c>.
+    /// </summary>
+    internal static (ushort Bone, float Weight)[] StrongestBones(int vertexCount, List<OgreBoneAssignment> weights)
+    {
+        var strongest = new (ushort Bone, float Weight)[vertexCount];
+        FillStrongestBones(strongest, weights);
+        return strongest;
+    }
+
+    /// <summary>
+    /// Fills <paramref name="strongest"/> with each vertex's strongest bone handle and weight from <paramref name="weights"/>; unweighted vertices have
+    /// <c>Weight == -1</c>.
+    /// </summary>
+    internal static void FillStrongestBones(Span<(ushort Bone, float Weight)> strongest, List<OgreBoneAssignment> weights)
+    {
+        strongest.Fill((ushort.MaxValue, -1f));
+        for (int i = 0; i < weights.Count; i++)
+        {
+            var a = weights[i];
+            if (a.VertexIndex < (uint)strongest.Length && a.Weight > strongest[(int)a.VertexIndex].Weight)
+                strongest[(int)a.VertexIndex] = (a.BoneIndex, a.Weight);
+        }
+    }
+
+    /// <summary>
     /// Adds the <paramref name="positions"/> whose strongest weight in <paramref name="weights"/> is not on a bone <paramref name="skip"/> names.
     /// </summary>
     static void AddOffBones(List<Vector3> pts, Vector3[] positions, List<OgreBoneAssignment> weights, Func<ushort, bool> skip)
     {
-        var strongest = new (ushort Bone, float Weight)[positions.Length];
-        Array.Fill(strongest, (ushort.MaxValue, -1f));
-        foreach (var a in weights)
+        var strongest = ArrayPool<(ushort Bone, float Weight)>.Shared.Rent(positions.Length);
+        try
         {
-            if (a.VertexIndex < positions.Length && a.Weight > strongest[a.VertexIndex].Weight)
-                strongest[a.VertexIndex] = (a.BoneIndex, a.Weight);
+            FillStrongestBones(strongest.AsSpan(0, positions.Length), weights);
+            for (int i = 0; i < positions.Length; i++)
+                if (strongest[i].Weight < 0 || !skip(strongest[i].Bone)) pts.Add(positions[i]);
         }
-
-        for (int i = 0; i < positions.Length; i++)
-            if (strongest[i].Weight < 0 || !skip(strongest[i].Bone)) pts.Add(positions[i]);
+        finally
+        {
+            ArrayPool<(ushort Bone, float Weight)>.Shared.Return(strongest);
+        }
     }
 
     /// <summary>
-    /// Reads all vertex positions and unit normals across <paramref name="mesh"/>'s drawable submeshes, with the vertices for which
-    /// <paramref name="hiddenAt"/> (their texture coordinate) is true marked hidden.
+    /// The bone weights of <paramref name="data"/>, one of <paramref name="mesh"/>'s geometry blocks: the mesh's own for its shared vertices, else
+    /// the submesh's that owns it.
     /// </summary>
-    static BodySurface ReadSurface(OgreMesh mesh, Func<Vector2, bool>? hiddenAt = null)
-    {
-        var pts = new List<Vector3>();
-        var nrms = new List<Vector3>();
-        var hidden = new List<bool>();
-        foreach (var (data, _) in GeometryBlocks(mesh))
-        {
-            var p = data.ReadPositions();
-            if (p is null) continue;
-            var nEl = data.Find(OgreVertexSemantic.Normal);
-            float[]? nf = nEl is null ? null : data.ReadFloats(nEl);
-            int nc = nEl?.Type.ComponentCount() ?? 0;
-            var uvEl = hiddenAt is null ? null : data.Find(OgreVertexSemantic.TextureCoordinates);
-            float[]? uv = uvEl is null ? null : data.ReadFloats(uvEl);
-            int uc = uvEl?.Type.ComponentCount() ?? 0;
+    static List<OgreBoneAssignment> WeightsOf(OgreMesh mesh, OgreVertexData data) =>
+        ReferenceEquals(data, mesh.SharedVertexData)
+            ? mesh.BoneAssignments
+            : mesh.SubMeshes.FirstOrDefault(s => ReferenceEquals(s.VertexData, data))?.BoneAssignments ?? [];
 
-            for (int i = 0; i < p.Length; i++)
+    /// <summary>
+    /// Reads all vertex positions and unit normals across <paramref name="mesh"/>'s drawable submeshes, with the vertices for which
+    /// <paramref name="hiddenAt"/> (their texture coordinate, position and strongest bone) is true marked hidden.
+    /// </summary>
+    static BodySurface ReadSurface(OgreMesh mesh, Func<BodyVertex, bool>? hiddenAt = null)
+    {
+        int totalCount = 0;
+        bool hasShared = false;
+        for (int s = 0; s < mesh.SubMeshes.Count; s++)
+        {
+            var sub = mesh.SubMeshes[s];
+            if (sub.Indices.Indices.Length < 3) continue;
+            if (sub.UseSharedVertices)
             {
-                pts.Add(p[i]);
-                hidden.Add(uv is not null && uc >= 2 && hiddenAt!(new Vector2(uv[i * uc], uv[i * uc + 1])));
+                hasShared = true;
+            }
+            else if (sub.VertexData is { VertexCount: > 0 } vd)
+            {
+                totalCount += (int)vd.VertexCount;
+            }
+        }
+
+        if (hasShared && mesh.SharedVertexData is { VertexCount: > 0 } shared) totalCount += (int)shared.VertexCount;
+        if (totalCount == 0) return BodySurface.Empty;
+
+        var pts = ArrayPool<Vector3>.Shared.Rent(totalCount);
+        var nrms = ArrayPool<Vector3>.Shared.Rent(totalCount);
+        var hidden = hiddenAt is null ? null : ArrayPool<bool>.Shared.Rent(totalCount);
+        int written = 0;
+        bool returned = false;
+        try
+        {
+            if (hasShared && mesh.SharedVertexData is { VertexCount: > 0 } sharedData)
+                ReadSurfaceBlock(mesh, sharedData, hiddenAt, pts, nrms, hidden, ref written);
+
+            for (int s = 0; s < mesh.SubMeshes.Count; s++)
+            {
+                var sub = mesh.SubMeshes[s];
+                if (!sub.UseSharedVertices && sub.Indices.Indices.Length >= 3 && sub.VertexData is { VertexCount: > 0 } vd)
+                    ReadSurfaceBlock(mesh, vd, hiddenAt, pts, nrms, hidden, ref written);
+            }
+
+            if (written == 0)
+            {
+                returned = true;
+                ArrayPool<Vector3>.Shared.Return(pts);
+                ArrayPool<Vector3>.Shared.Return(nrms);
+                if (hidden is not null) ArrayPool<bool>.Shared.Return(hidden);
+                return BodySurface.Empty;
+            }
+
+            return new BodySurface(pts, nrms, hidden, written);
+        }
+        catch
+        {
+            if (!returned)
+            {
+                ArrayPool<Vector3>.Shared.Return(pts);
+                ArrayPool<Vector3>.Shared.Return(nrms);
+                if (hidden is not null) ArrayPool<bool>.Shared.Return(hidden);
+            }
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Appends positions, normals and optional hidden flags for one vertex block into pooled surface arrays.
+    /// </summary>
+    static void ReadSurfaceBlock(OgreMesh mesh, OgreVertexData data, Func<BodyVertex, bool>? hiddenAt, Vector3[] pts, Vector3[] nrms,
+        bool[]? hidden, ref int written)
+    {
+        int count = (int)data.VertexCount;
+        if (!data.ReadPositions(pts.AsSpan(written, count))) return;
+
+        float[]? nf = null, uv = null;
+        try
+        {
+            var nEl = data.Find(OgreVertexSemantic.Normal);
+            int nc = nEl?.Type.ComponentCount() ?? 0;
+            if (nEl is not null)
+            {
+                nf = ArrayPool<float>.Shared.Rent(count * nc);
+                data.ReadFloats(nEl, nf.AsSpan(0, count * nc));
+            }
+
+            var uvEl = hiddenAt is null ? null : data.Find(OgreVertexSemantic.TextureCoordinates);
+            int uc = uvEl?.Type.ComponentCount() ?? 0;
+            if (uvEl is not null)
+            {
+                uv = ArrayPool<float>.Shared.Rent(count * uc);
+                data.ReadFloats(uvEl, uv.AsSpan(0, count * uc));
+            }
+
+            var bones = hiddenAt is null ? null : StrongestBones(count, WeightsOf(mesh, data));
+
+            for (int i = 0; i < count; i++)
+            {
+                if (hidden is not null)
+                {
+                    Vector2? at = uv is not null && uc >= 2 ? new Vector2(uv[i * uc], uv[i * uc + 1]) : null;
+                    hidden[written + i] = hiddenAt!(new BodyVertex(at, pts[written + i], bones![i].Weight < 0 ? -1 : bones[i].Bone));
+                }
                 if (nf is not null && nc >= 3)
                 {
                     var n = new Vector3(nf[i * nc], nf[i * nc + 1], nf[i * nc + 2]);
                     float len = n.Length();
-                    nrms.Add(len > 1e-6f ? n / len : Vector3.UnitY);
+                    nrms[written + i] = len > 1e-6f ? n / len : Vector3.UnitY;
                 }
                 else
                 {
-                    nrms.Add(Vector3.UnitY);
+                    nrms[written + i] = Vector3.UnitY;
                 }
             }
-        }
 
-        return new BodySurface(pts.ToArray(), nrms.ToArray(), hiddenAt is null ? null : hidden.ToArray());
+            written += count;
+        }
+        finally
+        {
+            if (nf is not null) ArrayPool<float>.Shared.Return(nf);
+            if (uv is not null) ArrayPool<float>.Shared.Return(uv);
+        }
     }
 
     /// <summary>
     /// Locates the Float3 POSITION buffer, vertex stride and byte offset in <paramref name="data"/>.
     /// </summary>
-    static bool TryLocatePositions(OgreVertexData data, out byte[] buffer, out int stride, out int offset)
+    internal static bool TryLocatePositions(OgreVertexData data, out byte[] buffer, out int stride, out int offset)
     {
         buffer = [];
         stride = 0;
@@ -900,7 +1100,7 @@ public static class OgreMeshArmourFit
     /// <summary>
     /// Reads <paramref name="count"/> Float3 positions from <paramref name="buffer"/>.
     /// </summary>
-    static Vector3[] ReadVertexPositions(byte[] buffer, int stride, int offset, int count)
+    internal static Vector3[] ReadVertexPositions(byte[] buffer, int stride, int offset, int count)
     {
         var pts = new Vector3[count];
         for (int i = 0; i < count; i++)
@@ -910,67 +1110,202 @@ public static class OgreMeshArmourFit
     }
 
     /// <summary>
+    /// Bounded shared pool of <see cref="WeldGraphScratch"/> instances reused across <see cref="ThreadPool"/> and worker threads.
+    /// </summary>
+    static readonly WeldGraphScratch?[] WeldScratchPool = new WeldGraphScratch?[Math.Max(Environment.ProcessorCount * 2, 16)];
+
+    /// <summary>
+    /// Rents a reusable <see cref="WeldGraphScratch"/> workspace from <see cref="WeldScratchPool"/>.
+    /// </summary>
+    static WeldGraphScratch RentWeldScratch()
+    {
+        var slots = WeldScratchPool;
+        int start = Environment.CurrentManagedThreadId % slots.Length;
+        for (int i = 0; i < slots.Length; i++)
+        {
+            int idx = (start + i) % slots.Length;
+            if (slots[idx] is not null && Interlocked.Exchange(ref slots[idx], null) is { } s) return s;
+        }
+        return new WeldGraphScratch();
+    }
+
+    /// <summary>
+    /// Returns a <see cref="WeldGraphScratch"/> workspace to <see cref="WeldScratchPool"/> if a free slot is available.
+    /// </summary>
+    static void ReturnWeldScratch(WeldGraphScratch scratch)
+    {
+        var slots = WeldScratchPool;
+        int start = Environment.CurrentManagedThreadId % slots.Length;
+        for (int i = 0; i < slots.Length; i++)
+        {
+            int idx = (start + i) % slots.Length;
+            if (slots[idx] is null && Interlocked.CompareExchange(ref slots[idx], scratch, null) is null) return;
+        }
+    }
+
+    /// <summary>
+    /// Reusable deduplication map and linked-list adjacency workspace for <see cref="Weld"/>.
+    /// </summary>
+    sealed class WeldGraphScratch
+    {
+        /// <summary>
+        /// Quantized-coordinate to welded-vertex-index lookup.
+        /// </summary>
+        public readonly Dictionary<(int, int, int), int> Map = [];
+
+        /// <summary>
+        /// Unique welded vertex positions.
+        /// </summary>
+        public readonly List<Vector3> Unique = [];
+
+        /// <summary>
+        /// Linked-list head edge index per welded vertex (-1 when empty).
+        /// </summary>
+        public int[] Head = [];
+
+        /// <summary>
+        /// Unique neighbor count per welded vertex.
+        /// </summary>
+        public int[] Deg = [];
+
+        /// <summary>
+        /// Neighbor vertex index for each directed edge entry.
+        /// </summary>
+        public int[] EdgeTo = new int[1024];
+
+        /// <summary>
+        /// Next edge index in the per-vertex chain (-1 at tail).
+        /// </summary>
+        public int[] EdgeNext = new int[1024];
+
+        /// <summary>
+        /// Prepares <see cref="Head"/> and <see cref="Deg"/> for <paramref name="nw"/> welded vertices.
+        /// </summary>
+        public void PrepareVertices(int nw)
+        {
+            if (Head.Length < nw)
+            {
+                Head = new int[nw];
+                Deg = new int[nw];
+            }
+            Array.Fill(Head, -1, 0, nw);
+            Array.Clear(Deg, 0, nw);
+        }
+
+        /// <summary>
+        /// Adds undirected-deduplicated directed edge (<paramref name="u"/>, <paramref name="v"/>) if not already recorded.
+        /// </summary>
+        public void AddDirectedEdge(int u, int v, ref int edgeCount)
+        {
+            for (int e = Head[u]; e >= 0; e = EdgeNext[e])
+                if (EdgeTo[e] == v) return;
+
+            if (edgeCount == EdgeTo.Length)
+            {
+                int nextCap = Math.Max(EdgeTo.Length * 2, 1024);
+                Array.Resize(ref EdgeTo, nextCap);
+                Array.Resize(ref EdgeNext, nextCap);
+            }
+
+            EdgeTo[edgeCount] = v;
+            EdgeNext[edgeCount] = Head[u];
+            Head[u] = edgeCount++;
+            Deg[u]++;
+        }
+    }
+
+    /// <summary>
     /// Welds coincident positions at <see cref="WeldScale"/> and builds the deduplicated vertex adjacency graph from <paramref name="tris"/>.
     /// </summary>
-    static WeldedMesh Weld(Vector3[] positions, uint[] tris)
+    internal static WeldedMesh Weld(Vector3[] positions, uint[] tris)
     {
         int n = positions.Length;
-        var map = new Dictionary<(int, int, int), int>(n);
-        var unique = new List<Vector3>(n);
-        var inv = new int[n];
-
-        for (int i = 0; i < n; i++)
+        var scratch = RentWeldScratch();
+        var map = scratch.Map;
+        var unique = scratch.Unique;
+        map.Clear();
+        unique.Clear();
+        map.EnsureCapacity(n);
+        unique.EnsureCapacity(n);
+        try
         {
-            var p = positions[i];
-            var key = ((int)MathF.Round(p.X * WeldScale), (int)MathF.Round(p.Y * WeldScale), (int)MathF.Round(p.Z * WeldScale));
-            if (!map.TryGetValue(key, out int id))
+            var inv = new int[n];
+
+            for (int i = 0; i < n; i++)
             {
-                id = unique.Count;
-                map[key] = id;
-                unique.Add(p);
+                var p = positions[i];
+                var key = ((int)MathF.Round(p.X * WeldScale), (int)MathF.Round(p.Y * WeldScale), (int)MathF.Round(p.Z * WeldScale));
+                if (!map.TryGetValue(key, out int id))
+                {
+                    id = unique.Count;
+                    map[key] = id;
+                    unique.Add(p);
+                }
+
+                inv[i] = id;
+            }
+            map.Clear();
+
+            int nw = unique.Count;
+            var uniqueArr = unique.ToArray();
+            unique.Clear();
+
+            scratch.PrepareVertices(nw);
+            int edgeCount = 0;
+            for (int t = 0; t + 2 < tris.Length; t += 3)
+            {
+                uint ia = tris[t], ib = tris[t + 1], ic = tris[t + 2];
+                if (ia >= (uint)n || ib >= (uint)n || ic >= (uint)n) continue;
+                int a = inv[(int)ia], b = inv[(int)ib], c = inv[(int)ic];
+                if (a != b)
+                {
+                    scratch.AddDirectedEdge(a, b, ref edgeCount);
+                    scratch.AddDirectedEdge(b, a, ref edgeCount);
+                }
+
+                if (b != c)
+                {
+                    scratch.AddDirectedEdge(b, c, ref edgeCount);
+                    scratch.AddDirectedEdge(c, b, ref edgeCount);
+                }
+
+                if (c != a)
+                {
+                    scratch.AddDirectedEdge(c, a, ref edgeCount);
+                    scratch.AddDirectedEdge(a, c, ref edgeCount);
+                }
             }
 
-            inv[i] = id;
+            var adj = new int[nw][];
+            for (int i = 0; i < nw; i++)
+            {
+                int d = scratch.Deg[i];
+                if (d == 0)
+                {
+                    adj[i] = [];
+                    continue;
+                }
+
+                var arr = new int[d];
+                int k = 0;
+                for (int e = scratch.Head[i]; e >= 0; e = scratch.EdgeNext[e]) arr[k++] = scratch.EdgeTo[e];
+                adj[i] = arr;
+            }
+
+            return new WeldedMesh(uniqueArr, inv, adj);
         }
-
-        int nw = unique.Count;
-        var sets = new HashSet<int>[nw];
-        for (int i = 0; i < nw; i++) sets[i] = [];
-
-        for (int t = 0; t + 2 < tris.Length; t += 3)
+        finally
         {
-            uint ia = tris[t], ib = tris[t + 1], ic = tris[t + 2];
-            if (ia >= n || ib >= n || ic >= n) continue;
-            int a = inv[ia], b = inv[ib], c = inv[ic];
-            if (a != b)
-            {
-                sets[a].Add(b);
-                sets[b].Add(a);
-            }
-
-            if (b != c)
-            {
-                sets[b].Add(c);
-                sets[c].Add(b);
-            }
-
-            if (c != a)
-            {
-                sets[c].Add(a);
-                sets[a].Add(c);
-            }
+            map.Clear();
+            unique.Clear();
+            ReturnWeldScratch(scratch);
         }
-
-        var adj = new int[nw][];
-        for (int i = 0; i < nw; i++) adj[i] = sets[i].ToArray();
-
-        return new WeldedMesh(unique.ToArray(), inv, adj);
     }
 
     /// <summary>
     /// Writes any moved welded vertex positions back into <paramref name="buffer"/> and returns how many vertices moved.
     /// </summary>
-    static int WriteMovedPositions(byte[] buffer, int stride, int offset, Vector3[] orig, Vector3[] weldedNew, int[] inv)
+    internal static int WriteMovedPositions(byte[] buffer, int stride, int offset, Vector3[] orig, Vector3[] weldedNew, int[] inv)
     {
         int moved = 0;
         for (int i = 0; i < orig.Length; i++)

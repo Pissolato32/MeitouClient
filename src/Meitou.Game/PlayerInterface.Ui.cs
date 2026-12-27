@@ -142,8 +142,14 @@ sealed partial class PlayerInterface
     /// The interface is drawn and takes input (F7 and the cinema's clean picture hide it).
     /// </summary>
     public bool UiVisible { get; set; } = true;
-    /// <summary>The title screen is Meitou's (its menu over the staged world) rather than the original's picture; a switch of its own, not <see cref="UiMode"/>.</summary>
-    public bool MeitouMainMenu { get; set; } = true;
+    /// <summary>
+    /// The seasonal scene temporarily overrides the regular main menu style, independently of <see cref="UiMode"/>.
+    /// </summary>
+    public bool MeitouMainMenu
+    {
+        get => field || Title.TitleSpots.ChristmasMenu(Session.ChristmasMask?.Invoke() ?? 0);
+        set;
+    } = true;
 
     /// <summary>
     /// The share of the screen under fully opaque controls in the last drawn UI frame (<see cref="UiPainter.OpaqueCoverage"/>); 0 without a painter.
@@ -291,6 +297,7 @@ sealed partial class PlayerInterface
         FaithfulScreens.Register(Multiplayer.MultiplayerLayouts.WarningScreen, Multiplayer.MultiplayerLayouts.Warning(), modal: true);
         FaithfulScreens.Register(Multiplayer.MultiplayerLayouts.RulesScreen, Multiplayer.MultiplayerLayouts.ServerRules(), modal: true);
         FaithfulScreens.Register(ExchangeWindow.ScreenId, ExchangeWindow.Layout(), modal: false);
+        FaithfulScreens.Register(DismantleStashWindow.ScreenId, DismantleStashWindow.Layout(), modal: false);
         FaithfulScreens.Register(Building.ShopSignPicker.ScreenId, Multiplayer.MultiplayerLayouts.ShopSignPicker(), modal: false);
         FeedbackPanel.ButtonLayout = MyGuiTemplates.Expand(FeedbackPanel.FeedbackButtonLayout(), UiResources);
         FaithfulScreens.Follow("bag", "inventory");   // the bag window is married to the inventory, opened and closed by OPEN BAG only
@@ -319,8 +326,15 @@ sealed partial class PlayerInterface
     /// <summary>
     /// The expanded layout and the current bindings of the HUD (<c>"hud"</c>) or of a faithful screen, for the layout audit test.
     /// </summary>
-    internal (MyGuiLayout Layout, UiBindings Bindings) FaithfulBindings(string id) =>
-        id == "hud" ? (FaithfulHud, BindUi()) : (FaithfulScreens.Layout(id), ScreenRouter.BindFaithfulScreen(id));
+    internal (MyGuiLayout Layout, UiBindings Bindings) FaithfulBindings(string id)
+    {
+        if (id == "hud") return (FaithfulHud, BindUi());
+
+        // Binding can add widgets such as the faction tag box to the registered layout.
+        var bindings = ScreenRouter.BindFaithfulScreen(id);
+
+        return (FaithfulScreens.Layout(id), bindings);
+    }
 
     /// <summary>
     /// Whether text measurement is available (via <see cref="HudComposer"/> in Meitou mode or <see cref="UiPainter"/> in Faithful mode).
@@ -427,6 +441,7 @@ sealed partial class PlayerInterface
             Mode = UiMode,
             FontSizeSetting = _fontSize,
             InterfaceScale = _interfaceScale,
+            MapRoads = WorldMap.DrawFaithfulLines,
         };
 
         // The screens' pictures are read ahead (the overview's map is 43 MB), so that opening a screen only uploads them.
@@ -541,6 +556,24 @@ sealed partial class PlayerInterface
         return PopulationOf?.Invoke() is { } d && d.Relations.Knows(faction)
             ? d.ShownFactionName(faction, name)
             : ShownName("faction", "", name);
+    }
+
+    /// <summary>
+    /// Faction <paramref name="faction"/>'s 3-letter multiplayer tag: its custom tag (<see cref="HumanFactionView.Tag"/> or
+    /// <see cref="SeatView.FactionTag"/>), else the first three letters of its shown name (<see cref="PlayerSystem.DefaultFactionTag"/>).
+    /// </summary>
+    internal string ShownFactionTag(int faction)
+    {
+        var snap = Session.CurrentSnapshot;
+        if (faction == snap.Viewer.Faction && snap.Viewer.FactionTag is { Length: > 0 } ownTag) return ownTag;
+
+        for (int i = 0; i < snap.HumanFactions.Count; i++)
+        {
+            var human = snap.HumanFactions[i];
+            if (human.Index == faction && human.Tag is { Length: > 0 } tag) return tag;
+        }
+
+        return PlayerSystem.DefaultFactionTag(ShownFactionName(faction) ?? FactionName?.Invoke(faction));
     }
 
     /// <summary>
@@ -794,6 +827,16 @@ sealed partial class PlayerInterface
         _uiHost.MapMarkers(context, knownGroup, imageProblem);
 
     /// <summary>
+    /// Whether any UI extension adds lines to the world map.
+    /// </summary>
+    internal bool HasModMapLines => _uiHost.HasMapLines;
+
+    /// <summary>
+    /// The lines the UI extensions add to the world map (<see cref="UiHost.MapLines"/>).
+    /// </summary>
+    internal IReadOnlyList<UiMapLine> ModMapLines(UiMapContext context) => _uiHost.MapLines(context);
+
+    /// <summary>
     /// The rows the interface extensions add to <paramref name="target"/>'s right-click menu (<see cref="ModTargetVerbs"/> with the character as
     /// the target); none without such an extension or a selection.
     /// </summary>
@@ -839,6 +882,16 @@ sealed partial class PlayerInterface
     /// Whether any interface extension changes overhead character name tags.
     /// </summary>
     internal bool HasModNameTags => _uiHost.HasNameTagOverrides;
+
+    /// <summary>
+    /// Whether any interface extension filters which characters open interiors.
+    /// </summary>
+    internal bool HasModInteriorOpeners => _uiHost.HasInteriorOpenerFilters;
+
+    /// <summary>
+    /// Whether a character opens the building it stands in after the interface extensions' filters (<see cref="UiHost.OpensInterior"/>).
+    /// </summary>
+    internal bool ModOpensInterior(in UiInteriorOpenerContext context) => _uiHost.OpensInterior(in context);
 
     /// <summary>
     /// Hands a world map input to the interface extensions (<see cref="UiHost.MapInput"/>); false without such an extension.
@@ -1209,6 +1262,12 @@ sealed partial class PlayerInterface
     int _topControlsStart;
 
     /// <summary>
+    /// With the native Meitou HUD, the end index in <see cref="_uiBase"/> of the Back and Hud mod overlay controls, which lead it, under the
+    /// screens, and are drawn over the HUD's docks and under its windows (<see cref="DrawGameUi"/>); 0 otherwise.
+    /// </summary>
+    int _modOverlayOverHudEnd;
+
+    /// <summary>
     /// Pooled frame control list filled by <see cref="ArrangeUi"/> so steady-state frames avoid allocating a fresh list each frame.
     /// </summary>
     readonly List<UiControl> _frameControls = [];
@@ -1298,6 +1357,7 @@ sealed partial class PlayerInterface
         DialogueWindow.SyncDialogueScreen();
         TradeWindows.SyncCharacterTradeScreen();
         Exchange.Sync();
+        DismantleStash.Sync();
         InventoryWindows.ValidateInventoryDrag();
         CharactersWindow.Sync();
         ItemsWindow.Sync();
@@ -1317,6 +1377,7 @@ sealed partial class PlayerInterface
         var b = faithfulHud ? BindUi() : new UiBindings();
         var controls = faithfulHud ? ArrangeHud(b) : [];
         ILookup<UiOverlayLayer, UiControl>? layers = null;
+        _modOverlayOverHudEnd = 0;
 
         // Arranged on every HUD frame, mods or not: the arrangement makes the frame the HUD's actions run with (UiHost.Run does nothing
         // before one), the built-in ones such as a squad bar portrait's click included.
@@ -1333,6 +1394,7 @@ sealed partial class PlayerInterface
             layers = _uiHost.Arrange(UiMode, Width, Height, b, slots).ToList().ToLookup(UiHost.LayerOf);
             controls.InsertRange(0, layers[UiOverlayLayer.Back]);
             controls.AddRange(layers[UiOverlayLayer.Hud]);
+            if (NativeMeitouHud) _modOverlayOverHudEnd = controls.Count;
         }
 
         PortraitBar.SquadBarRow = 0;
@@ -1349,7 +1411,7 @@ sealed partial class PlayerInterface
         if (faithfulHud) OrdersPanel.ModButtons.AddContent(controls);
         if (faithfulHud) AddModScreenControls(UiScreens.Hud, controls);
         AddScreens(controls, hud);
-        if (layers is not null) controls.AddRange(layers[UiOverlayLayer.Popup]);
+        if (layers is not null) AddPopupOverlays(controls, [.. layers[UiOverlayLayer.Popup]]);
 
         if (controls.Count == 0) return controls;
 
@@ -1368,7 +1430,8 @@ sealed partial class PlayerInterface
     {
         FaithfulScreens.WindowScale = InterfaceScale;
         FaithfulScreens.SkipScreen = NativeMeitouHud
-            ? static id => id is "stats" or "build" or "overview" or "prospect" or ExchangeWindow.ScreenId or "menu" or "new-game" or "load" or "import" or "save"
+            ? static id => id is "stats" or "build" or "overview" or "prospect" or ExchangeWindow.ScreenId or DismantleStashWindow.ScreenId
+                or "menu" or "new-game" or "load" or "import" or "save"
                 or "dialogue" or "message" or "editor" or "file" or Multiplayer.MultiplayerLayouts.DialogScreen
                 or Multiplayer.MultiplayerLayouts.HostScreen or Multiplayer.MultiplayerLayouts.PlayersScreen
                 or Multiplayer.MultiplayerLayouts.MotdScreen or Multiplayer.MultiplayerLayouts.WarningScreen
@@ -1406,6 +1469,25 @@ sealed partial class PlayerInterface
     }
 
     /// <summary>
+    /// Adds the popup mod overlays over the screens just added. The native Meitou HUD paints the windows it skins over every control drawn in list
+    /// order, so there they go under the first of those: the press goes to what is drawn on top, a popup over a mod's screen included.
+    /// </summary>
+    void AddPopupOverlays(List<UiControl> controls, IReadOnlyList<UiControl> popups)
+    {
+        int at = _nativeSkinnedRanges.Count > 0 ? _nativeSkinnedRanges[0].Start : controls.Count;
+        controls.InsertRange(at, popups);
+
+        // The screens' starts recorded at or after that place move along.
+        if (_modalControlsStart >= at) _modalControlsStart += popups.Count;
+        if (_messageControlsStart >= at) _messageControlsStart += popups.Count;
+        for (int i = 0; i < _nativeSkinnedRanges.Count; i++)
+        {
+            var (start, end) = _nativeSkinnedRanges[i];
+            if (start >= at) _nativeSkinnedRanges[i] = (start + popups.Count, end + popups.Count);
+        }
+    }
+
+    /// <summary>
     /// The Meitou title's mark, top right: the logo once it is loaded, the word until then.
     /// </summary>
     void AddTitleMark(List<UiControl> controls)
@@ -1436,7 +1518,10 @@ sealed partial class PlayerInterface
             float nextY = FaithfulBannerStartY(controls);
             if (hud)
             {
+                ChristmasNotice?.AddBanner(this, controls, ref nextY);
+                PvpZoneBanner.AddBanner(controls, ref nextY);
                 Exchange.AddBanner(controls, ref nextY);
+                DismantleStash.AddBanner(controls, ref nextY);
                 TownShops.AddBanner(controls, ref nextY);
                 CarryOffers.AddBanner(controls, ref nextY);
             }
@@ -1454,6 +1539,7 @@ sealed partial class PlayerInterface
         PointerPanel.AddPointerChance(controls);
         PointerPanel.AddPointerRefill(controls);
         ContextMenuWindow.AddContextMenu(controls);
+        if (!NativeMeitouHud) ChatPanel.AddPopup(controls);
         FeedbackPanel.AddFeedbackButton(controls);
         MemoryWarning.AddMemoryWarning(controls);
     }
@@ -1494,6 +1580,7 @@ sealed partial class PlayerInterface
         GroundItemPicks.AddItemLabels(_nameTagLayer);
         StealthView.AddNameTags(_nameTagLayer);
         StealthView.AddTaskBars(_nameTagLayer);
+        TownShops.AddNameTags(_nameTagLayer);
         _dialogLayer.Clear();
         DamageFloaters.AddFloaters(_dialogLayer);
         SpeechBubbles.AddSpeech(_dialogLayer);
@@ -1552,7 +1639,8 @@ sealed partial class PlayerInterface
     /// <summary>
     /// The base shows something that moves on real time or with the camera: it is arranged every frame.
     /// </summary>
-    bool UiAnimating => TitleOpen || CharacterEditor.EditorOpen || Frontend.ShowCredits || BiomeBanner.BiomeShown || WorldMap.MapShown
+    bool UiAnimating => TitleOpen || CharacterEditor.EditorOpen || Frontend.ShowCredits || BiomeBanner.BiomeShown || PvpZoneBanner.Animating
+        || WorldMap.MapShown
         || CharactersWindow.Shown || ItemsWindow.Shown || SpawnWindow.Shown || ResearchWindow.Shown || (!NativeMeitouHud && RelationsEditor.Shown)
         || (!NativeMeitouHud && RulesPrompt.IsOpen && !RulesPrompt.TimerComplete)
         || PortraitBar.PortraitFlashes.Count > 0
@@ -1590,7 +1678,8 @@ sealed partial class PlayerInterface
 
     /// <summary>
     /// The topmost <see cref="UiOverlayLayer.Popup"/> mod overlay control at <paramref name="p"/> in <paramref name="controls"/>, or null.
-    /// Popup overlays draw over <see cref="FaithfulScreens"/> and the native Meitou HUD, so their input is tested before either.
+    /// Popup overlays draw over the native Meitou HUD's docks and over <see cref="FaithfulScreens"/>, so their input is tested before either; the
+    /// windows the native HUD skins draw over them and lie after them in <paramref name="controls"/>, so they win there.
     /// </summary>
     UiControl? PopupOverlayAt(IReadOnlyList<UiControl> controls, Vector2 p) =>
         _uiHost.HasOverlayNodes && MyGuiPresentation.HitTest(controls, p.X, p.Y) is { } c && UiHost.LayerOf(c) == UiOverlayLayer.Popup ? c : null;
@@ -1601,6 +1690,28 @@ sealed partial class PlayerInterface
     internal bool OverPopupOverlay(Vector2 p) => UiVisible && PopupOverlayAt(ArrangeUi(), p) is not null;
 
     /// <summary>
+    /// Whether a mod overlay control the native Meitou HUD draws over its docks is the topmost control at <paramref name="p"/>: the press is that
+    /// control's then, not the HUD's under it.
+    /// </summary>
+    internal bool ModOverlayOverHud(Vector2 p)
+    {
+        if (!UiVisible || !NativeMeitouHud) return false;
+
+        var controls = ArrangeUi();
+        return TopIsModOverlay(controls, _modOverlayOverHudEnd, p);
+    }
+
+    /// <summary>
+    /// Whether the topmost control at <paramref name="p"/> in <paramref name="controls"/> lies before <paramref name="overlayEnd"/>, where the mod
+    /// overlay controls drawn over the native Meitou HUD end: a control after them (a screen, a popup overlay) covering <paramref name="p"/> wins.
+    /// </summary>
+    internal static bool TopIsModOverlay(IReadOnlyList<UiControl> controls, int overlayEnd, Vector2 p)
+    {
+        int top = MyGuiPresentation.HitIndex(controls, p.X, p.Y);
+        return top >= 0 && top < overlayEnd;
+    }
+
+    /// <summary>
     /// The tutorial tip or tutorial popup control under <paramref name="p"/> when no modal dialog is open; null otherwise.
     /// </summary>
     internal UiControl? TutorialOverlayAt(IReadOnlyList<UiControl> controls, Vector2 p) =>
@@ -1609,12 +1720,13 @@ sealed partial class PlayerInterface
 
     /// <summary>
     /// Whether the native Meitou HUD composer may take pointer or wheel input at <paramref name="p"/>: always over an active native frontend modal
-    /// dialog or floating overlay layer, otherwise only when neither a faithful screen nor a popup mod overlay covers <paramref name="p"/>.
+    /// dialog or floating overlay layer, otherwise only when no faithful screen, popup mod overlay or mod overlay drawn over the HUD
+    /// (<see cref="ModOverlayOverHud"/>) covers <paramref name="p"/>: input follows what is drawn on top.
     /// </summary>
     internal bool HudComposerTakesPointer(Vector2 p, bool overPopup) =>
         NativeFrontendDialogActive
         || (CharacterEditor.EditorOpen && HudComposer!.ContainsOverlay(p))
-        || !ModalOpen && (HudComposer!.ContainsOverlay(p) || !FaithfulScreens.Contains(p) && !overPopup);
+        || !ModalOpen && (HudComposer!.ContainsOverlay(p) || !FaithfulScreens.Contains(p) && !overPopup && !ModOverlayOverHud(p));
 
     /// <summary>
     /// A left press on interface control <paramref name="c"/>: an overlay edit box takes it, else any focused edit box is blurred. A squad portrait
@@ -1624,6 +1736,7 @@ sealed partial class PlayerInterface
     void PressHudControl(UiControl c, Vector2 p)
     {
         if (FaithfulScreens.PressOverlayEdit(c, p)) return;
+        if (!NativeMeitouHud && ChatPanel.TryPointerDown(c, p)) return;
 
         FaithfulScreens.Blur();
         if (c.Action == "member" || _uiHost.ActsOnPress(c))
@@ -1645,7 +1758,8 @@ sealed partial class PlayerInterface
 
         if (SquadWindows.SquadTabClick(c)) return;
         if (!NativeMeitouHud && ChatPanel.TryClick(c)) return;
-        if (!NativeMeitouHud && (Exchange.TryClickBanner(c) || TownShops.TryClickBanner(c))) return;
+        if (!NativeMeitouHud && ChristmasNotice?.TryClick(this, c) == true) return;
+        if (!NativeMeitouHud && (Exchange.TryClickBanner(c) || DismantleStash.TryClickBanner(c) || TownShops.TryClickBanner(c))) return;
         if (!NativeMeitouHud && CarryOffers.TryClickBanner(c)) return;
         if (c.Action.StartsWith("faithful:", StringComparison.Ordinal))
         {
@@ -1683,7 +1797,14 @@ sealed partial class PlayerInterface
     bool UiMouseDown(Vector2 p)
     {
         if (!UiVisible) return false;
+        if (!NativeMeitouHud && Chat.ChannelsPopupOpen && !ChatPanel.ContainsPopup(p)) Chat.ChannelsPopupOpen = false;
         var controls = ArrangeUi();
+        if (!NativeMeitouHud && Chat.ChannelsPopupOpen && MyGuiPresentation.HitTest(controls, p.X, p.Y) is { } chatPopup
+            && Multiplayer.FaithfulChatPanel.IsPopupInteractive(chatPopup.Name))
+        {
+            PressHudControl(chatPopup, p);
+            return true;
+        }
         if (PopupOverlayAt(controls, p) is { } popup)
         {
             PressHudControl(popup, p);
@@ -2192,7 +2313,7 @@ sealed partial class PlayerInterface
             return true;
         }
         if (!ModalOpen && !UiEditing && Build.BuildShortcutKey(key, ctrl, shift)) return true;
-        if (ModKeyInput(key, ctrl, shift)) return true;
+        if (!EscapeForWindowsOnTop(key) && ModKeyInput(key, ctrl, shift)) return true;
         if (key == Key.Escape && (InventoryWindows.CancelInventoryDrag() || ItemsWindow.CancelDrag())) return true;
 
         // toggle_camera_grid (Shift+; fixed: a binding carries no modifier, and ; alone is the free camera's).
@@ -2202,8 +2323,12 @@ sealed partial class PlayerInterface
             return true;
         }
         if (key == Key.Escape && Build.CancelPlaceDrag()) return true;
+        if (key == Key.Escape && Chat.ClosePopup()) return true;
         if (key == Key.Escape && Build.Search.Escape()) return true;
-        if (key == Key.Escape && LevelEditorPanel.LevelEscape()) return true;
+        if (key == Key.Escape && (LevelEditorPanel.Records.Drop() || LevelEditorPanel.LevelEscape())) return true;
+        if (key == Key.Delete && !FaithfulScreens.HasKeyboardFocus && LevelEditorPanel.DeleteSelected()) return true;
+        // A mod's map mode takes Esc before it closes the map, but not from a text box or a window that holds the keys.
+        if (key == Key.Escape && !FaithfulScreens.HasKeyboardFocus && EscapeClosesAll() && WorldMap.ModMapKey(key, ctrl, shift)) return true;
         if (key == Key.Escape) return EscapeKey();
         if (FaithfulScreens.HasKeyboardFocus && EditFocusKey(key, ctrl, shift)) return true;
         if (!FaithfulScreens.HasKeyboardFocus) LuaKeyDown?.Invoke(key);
@@ -2302,13 +2427,28 @@ sealed partial class PlayerInterface
     }
 
     /// <summary>
+    /// Whether <paramref name="key"/> is an Esc for the game's windows rather than the mods': Esc would close windows (<see cref="EscapeClosesAll"/>)
+    /// and they are drawn over every mod overlay control, so they are the windows on top.
+    /// </summary>
+    bool EscapeForWindowsOnTop(Key key) =>
+        key == Key.Escape && !FaithfulScreens.HasKeyboardFocus && EscapeClosesAll() && WindowsOverModOverlays(NativeMeitouHud, _uiBase);
+
+    /// <summary>
+    /// Whether the game's windows are drawn over every mod overlay control in <paramref name="controls"/>: always with the native Meitou HUD
+    /// (<paramref name="nativeHud"/>, <see cref="DrawGameUi"/>), else while no <see cref="UiOverlayLayer.Popup"/> overlay, which the Faithful style
+    /// draws over its screens, is arranged.
+    /// </summary>
+    internal static bool WindowsOverModOverlays(bool nativeHud, IReadOnlyList<UiControl> controls) =>
+        nativeHud || !controls.Any(c => UiHost.LayerOf(c) == UiOverlayLayer.Popup);
+
+    /// <summary>
     /// Whether Esc runs the original's close-all (<see cref="EscapeCloseAll"/>): an inventory, prospecting, overview or stats window is shown and no
     /// modal window other than the game menu and its New Game panel is open.
     /// </summary>
     bool EscapeClosesAll()
     {
         bool shown = InventoryWindows.AnyInventoryWindowOpen()
-            || new[] { "prospect", "overview", "stats", ExchangeWindow.ScreenId }.Any(FaithfulScreens.IsOpen);
+            || new[] { "prospect", "overview", "stats", ExchangeWindow.ScreenId, DismantleStashWindow.ScreenId }.Any(FaithfulScreens.IsOpen);
         bool held = FaithfulScreens.OpenScreens.Any(id => FaithfulScreens.IsModal(id) && id is not ("menu" or "new-game"));
         return shown && !held;
     }
@@ -2538,8 +2678,9 @@ sealed partial class PlayerInterface
         if (key == EngineKey.Enter)
         {
             FaithfulScreens.EditEnter(ctrl);
-            // Enter accepts the faction name
-            if (FaithfulScreens.Focus is { Screen: "overview", Widget: FactionWindow.FactionNameBox }) FaithfulScreens.Blur();
+            // Enter accepts the faction name or tag
+            if (FaithfulScreens.Focus is { Screen: "overview", Widget: FactionWindow.FactionNameBox or FactionWindow.FactionTagBox })
+                FaithfulScreens.Blur();
             // and the outpost name (FUN_140722d60)
             if (FaithfulScreens.Focus is { Screen: TownPanel.TownScreen, Widget: TownPanel.TownNameBox }) FaithfulScreens.Blur();
         }

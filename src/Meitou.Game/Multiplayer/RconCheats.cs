@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Text;
 using Meitou.Data.Fcs;
 using Meitou.Data.Gameplay.Bodies;
+using Meitou.Game.DevTools;
 using Meitou.Simulation;
 using Meitou.Simulation.Ai;
 using Meitou.Simulation.Dialogue;
@@ -37,6 +38,8 @@ sealed class RconCheats(Func<(World World, PopulationData Data)?> scope)
             + "player characters and the dead; animals only with --animals"),
         ("remove", "remove <who>", "take characters out of the world at once, living or dead, with what they carry"),
         ("clearcorpses", "clearcorpses [radius <x> <z>]", "remove dead non-player corpses (not carried or held) and severed limbs on the ground"),
+        ("clearitems", "clearitems [radius <place> | --radius <m> <place>]",
+            "remove dropped items on the ground (keeps building item-slot and camp/nest items)"),
         ("ko", "ko <who> [seconds]", "knock characters out (default 30 s)"),
         ("wake", "wake <who>", "wake knocked-out characters"),
         ("maxstats", "maxstats <who>", "set every stat of characters to 100"),
@@ -46,8 +49,9 @@ sealed class RconCheats(Func<(World World, PopulationData Data)?> scope)
         ("removelimb", "removelimb <who> [part id]", "sever characters' limbs (every limb without a part id); prosthetics are dropped"),
         ("strip", "strip <who> [--backpack]", "take characters' items away (--backpack: only the backpack's)"),
         ("tp", "tp <who> <x> <z> | <town> | @<player>", "teleport characters"),
-        ("give", "give <who> \"<item>\" [qty] [quality] [--equip]", "give each character items (quality 0-100; --equip wears them and fits a "
-            + "robotic limb onto its stump: removelimb first)"),
+        ("give", "give <who> \"<item>\" [qty] [quality] [--equip] [--maker <id or name>] [--model <id or name>] [--level <n>]",
+            "give each character items (quality 0-100, or exact weapon grade flags; --equip wears them and fits a robotic limb onto its stump: "
+            + "removelimb first)"),
         ("clear-bounties", "clear-bounties <who>", "clear characters' bounties"),
         ("recruit", "recruit <player> --id <c:slot.gen>", "the character joins the player's faction and squad"),
         ("money", "money <player> [delta]", "add (or with a minus take) cats; without a delta show the purse"),
@@ -80,6 +84,7 @@ sealed class RconCheats(Func<(World World, PopulationData Data)?> scope)
         "kill" => Kill(world, data, args),
         "remove" => Remove(world, args),
         "clearcorpses" => ClearCorpses(world, args),
+        "clearitems" => ClearItems(world, data, args),
         "ko" => KnockOut(world, args),
         "wake" => Wake(world, args),
         "maxstats" => MaxStats(world, args),
@@ -401,6 +406,9 @@ sealed class RconCheats(Func<(World World, PopulationData Data)?> scope)
     static string Give(World world, PopulationData data, List<string> args)
     {
         bool equip = RconTargets.TakeFlag(args, "--equip");
+        IReadOnlyList<string> rest = args;
+        var exact = DebugMenu.TakeGrade(ref rest);
+        args = [.. rest];
         if (!RconTargets.Characters(world, args, living: null, out var seat, out var ids, out string error)) return $"error: {error}";
 
         int quantity = 1, quality = 0;
@@ -413,7 +421,12 @@ sealed class RconCheats(Func<(World World, PopulationData Data)?> scope)
         quantity = DebugGiveItem.ClampQuantity(quantity);
         quality = DebugGiveItem.ClampQuality(quality);
         int before = Units(world, ids, item.StringId);
-        Apply(world, seat, [.. ids.Select(id => new DebugGiveItem(id, item.StringId, quantity, quality) { Tick = world.Tick, Equip = equip })]);
+        Apply(world, seat, [.. ids.Select(id => new DebugGiveItem(id, item.StringId, quantity, quality)
+        {
+            Tick = world.Tick,
+            Equip = equip,
+            Exact = exact,
+        })]);
 
         int given = Units(world, ids, item.StringId) - before;
         if (given <= 0) return $"error: no {item.Name} went into the inventory (the faction log says why: dropped, or no room)";
@@ -518,6 +531,34 @@ sealed class RconCheats(Func<(World World, PopulationData Data)?> scope)
 
         var (corpses, limbs) = DebugCheats.ClearCorpsesOperator(world, new DebugClearCorpses(at, radius) { Tick = world.Tick });
         return $"cleared {corpses} corpse(s) and {limbs} severed limb(s)";
+    }
+
+    /// <summary>
+    /// The <c>clearitems</c> command (<see cref="DebugCheats.ClearItemsOperator"/>).
+    /// </summary>
+    static string ClearItems(World world, PopulationData data, List<string> args)
+    {
+        if (!RconTargets.TakeOption(args, "--radius", out string? radiusText, out string error)) return $"error: {error}";
+
+        if (radiusText is null && args.Count == 0)
+        {
+            int all = DebugCheats.ClearItemsOperator(world, new DebugClearItems { Tick = world.Tick });
+            return $"cleared {all} dropped item(s)";
+        }
+
+        if (radiusText is null)
+        {
+            if (args.Count < 2) return Usage("clearitems");
+
+            radiusText = args[0];
+            args.RemoveAt(0);
+        }
+
+        if (!RconTargets.Number(radiusText, out float radius) || radius <= 0) return Usage("clearitems");
+        if (!RconTargets.Position(world, data, args, out var pos, out string label, out error)) return $"error: {error}";
+
+        int items = DebugCheats.ClearItemsOperator(world, new DebugClearItems(new Vector2(pos.X, pos.Z), radius) { Tick = world.Tick });
+        return string.Create(CultureInfo.InvariantCulture, $"cleared {items} dropped item(s) within {radius:0.#} m of {label}");
     }
 
     /// <summary>

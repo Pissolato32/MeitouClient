@@ -65,6 +65,11 @@ public sealed class HudDockPlacement
     public const float MinOpacity = 0.20f, MaxOpacity = 1.00f;
 
     /// <summary>
+    /// Logical room (at base HUD scale) a resized dock's height leaves free of the viewport's height.
+    /// </summary>
+    public const float ViewportMargin = 64f;
+
+    /// <summary>
     /// Viewport anchor edge/corner.
     /// </summary>
     [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -106,7 +111,8 @@ public sealed class HudDockPlacement
     public float? Width { get; set; }
 
     /// <summary>
-    /// Optional custom logical height (pixels at 1x scale) for resizable docks such as <c>squad</c>; null uses automatic sizing.
+    /// Optional custom logical height (pixels at 1x scale) for resizable docks such as <c>squad</c> and <c>left-inspector</c>; null uses
+    /// automatic sizing.
     /// </summary>
     public float? Height { get; set; }
 
@@ -125,7 +131,7 @@ public sealed class HudDockPlacement
         OffsetX = Math.Clamp(float.IsFinite(OffsetX) ? OffsetX : 0f, -2400f, 2400f);
         OffsetY = Math.Clamp(float.IsFinite(OffsetY) ? OffsetY : 0f, -1600f, 1600f);
         if (Width is { } w) Width = float.IsFinite(w) ? Math.Clamp(w, 120f, 1600f) : null;
-        if (Height is { } h) Height = float.IsFinite(h) ? Math.Clamp(h, 72f, 600f) : null;
+        if (Height is { } h) Height = float.IsFinite(h) ? Math.Clamp(h, 72f, 1200f) : null;
     }
 
     /// <summary>
@@ -212,6 +218,11 @@ public sealed class HudLayoutConfig
     /// Multiplayer chat panel dock ID.
     /// </summary>
     public const string ChatId = "chat";
+
+    /// <summary>
+    /// In-play Feedback button dock ID.
+    /// </summary>
+    public const string FeedbackButtonId = "feedback-button";
 
     /// <summary>
     /// Share code prefix (<c>MH1:</c> + deflated JSON base64).
@@ -334,6 +345,7 @@ public sealed class HudLayoutConfig
             Docks[BuildDetailsId] = new() { Anchor = HudAnchor.BottomLeft, OffsetX = 498f, OffsetY = -12f, Scale = 0.90f };
             Docks[BuildActionsId] = new() { Anchor = HudAnchor.BottomRight, OffsetX = -12f, OffsetY = -12f, Scale = 0.90f };
             Docks[ChatId] = new() { Anchor = HudAnchor.TopLeft, OffsetX = 12f, OffsetY = 12f, Scale = 0.88f };
+            Docks[FeedbackButtonId] = new() { Anchor = HudAnchor.TopRight, OffsetX = -8f, OffsetY = 8f, Scale = 0.90f };
             return;
         }
 
@@ -349,6 +361,7 @@ public sealed class HudLayoutConfig
             Docks[BuildDetailsId] = new() { Anchor = HudAnchor.BottomLeft, OffsetX = 780f, OffsetY = -14f, Scale = 1f };
             Docks[BuildActionsId] = new() { Anchor = HudAnchor.BottomRight, OffsetX = -240f, OffsetY = -14f, Scale = 1f };
             Docks[ChatId] = new() { Anchor = HudAnchor.TopLeft, OffsetX = 240f, OffsetY = 16f, Scale = 1f };
+            Docks[FeedbackButtonId] = new() { Anchor = HudAnchor.TopRight, OffsetX = -240f, OffsetY = 8f, Scale = 1f };
             return;
         }
 
@@ -363,6 +376,7 @@ public sealed class HudLayoutConfig
         Docks[BuildDetailsId] = DefaultPlacementFor(BuildDetailsId);
         Docks[BuildActionsId] = DefaultPlacementFor(BuildActionsId);
         Docks[ChatId] = DefaultPlacementFor(ChatId);
+        Docks[FeedbackButtonId] = DefaultPlacementFor(FeedbackButtonId);
     }
 
     /// <summary>
@@ -380,6 +394,7 @@ public sealed class HudLayoutConfig
         BuildDetailsId => new() { Anchor = HudAnchor.BottomLeft, OffsetX = 554f, OffsetY = -14f, Scale = 1f },
         BuildActionsId => new() { Anchor = HudAnchor.BottomRight, OffsetX = -14f, OffsetY = -14f, Scale = 1f },
         ChatId => new() { Anchor = HudAnchor.TopLeft, OffsetX = 16f, OffsetY = 16f, Scale = 1f },
+        FeedbackButtonId => new() { Anchor = HudAnchor.TopRight, OffsetX = -8f, OffsetY = 8f, Scale = 1f },
         _ => new() { Anchor = HudAnchor.TopRight, OffsetX = -16f, OffsetY = 64f, Scale = 1f },
     };
 

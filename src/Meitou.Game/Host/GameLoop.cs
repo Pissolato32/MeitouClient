@@ -68,7 +68,7 @@ sealed class GameLoop(GameHost host)
 
     /// <summary>
     /// The frame generation the setting last asked for, and the one the display is set up for (that one, or off where it cannot be had):
-    /// <see cref="FollowFrameGeneration"/>.
+    /// <see cref="FollowDisplayMode"/>.
     /// </summary>
     FrameGenerationMethod _frameGenerationAsked, _frameGenerationLoaded;
     /// <summary>
@@ -77,9 +77,10 @@ sealed class GameLoop(GameHost host)
     /// </summary>
     bool _frameGenerationOverBudget;
     /// <summary>
-    /// Whether the run draws in HDR (read at start-up only).
+    /// Live HDR output tracking: what the run wants (CLI override until the user toggles <see cref="UserConfig.Hdr"/>), the last config value seen,
+    /// the last request applied to the display, and whether HDR was active when <see cref="_frameGen"/> was created.
     /// </summary>
-    bool _hdrAtStart;
+    bool _hdrWanted, _hdrConfigSeen, _hdrAsked, _hdrActiveForGen;
 
     // The debug overlay the interface draws through, the Faithful / Meitou switches and the settings panel (null without an overlay).
     /// <summary>
@@ -111,10 +112,10 @@ sealed class GameLoop(GameHost host)
     HashSet<string> _runOnly = [];
 
     /// <summary>
-    /// The command line sets Faithful / Meitou switches for this run (<see cref="RunOnlySettings.SetsSwitches"/>): the saved quality preset is left as
-    /// saved.
+    /// The command line overrides a switch or quality-preset key for this run (<see cref="RunOnlySettings.LeavesPresetAlone"/>): the saved quality
+    /// preset is left as saved.
     /// </summary>
-    bool _switchesRunOnly;
+    bool _presetRunOnly;
 
     /// <summary>
     /// The saved look (<see cref="UserConfig.FaithfulLook"/>), Given when <c>--meitou</c> / <c>--faithful</c> chose this run's
@@ -300,6 +301,17 @@ sealed class GameLoop(GameHost host)
     /// The frames in the fps counter's window.
     /// </summary>
     int _fpsWindowFrames;
+
+    /// <summary>
+    /// Actual images presented during the two statistics intervals.
+    /// </summary>
+    uint _fpsWindowPresented, _statsPresented, _lastPresented;
+
+    /// <summary>
+    /// Samples the presentation layer counter once per rendered frame.
+    /// </summary>
+    readonly FrameGenerationSetup.PresentCounter _presentCounter = new();
+
     /// <summary>
     /// The statistics second's summed draw time (ms) and GPU time (ms), and its length so far (seconds).
     /// </summary>
@@ -405,9 +417,10 @@ sealed class GameLoop(GameHost host)
         // The title's character comes from the save Continue loads: read on a worker from the start too, it was 1 to 3 s of the title's boot.
         if (host.GameOptions.BootsToTitle && host.StartSave is null) Title.TitleScreen.PrefetchTitleSave(host.Install);
         host.Sound.BeginAudio();
-        _hdrAtStart = host.GameOptions.Hdr ?? host.Config.Hdr;   // read at start-up only
-        // HDR output keeps the plain swapchain.
-        _frameGenerationAsked = _hdrAtStart || _headless ? FrameGenerationMethod.Off : host.Config.FrameGenerationMethod;
+        _hdrConfigSeen = host.Config.Hdr;
+        _hdrWanted = !_headless && (host.GameOptions.Hdr ?? host.Config.Hdr);
+        _hdrAsked = _hdrWanted;
+        _frameGenerationAsked = _headless ? FrameGenerationMethod.Off : host.Config.FrameGenerationMethod;
 
         // Load before the device so the settings panel can switch to DLSS without restarting.
         _display = new VulkanDisplay(_headless ? null : WindowOptions.Default with
@@ -418,12 +431,12 @@ sealed class GameLoop(GameHost host)
             IsVisible = false,
             FramesPerSecond = 0,
             UpdatesPerSecond = 0,
-        }, _vsync, dlss: true, frameGeneration: _frameGenerationAsked, hdr: _hdrAtStart, monitor: host.WorldOptions.Monitor);
-        _frameGenerationLoaded = FrameGenerationSetup.Available(_display, _frameGenerationAsked) ? _frameGenerationAsked : FrameGenerationMethod.Off;
+        }, _vsync, dlss: true, frameGeneration: _frameGenerationAsked, hdr: _hdrAsked, monitor: host.WorldOptions.Monitor);
+        _frameGenerationLoaded = _display.ActiveFrameGeneration;
         host.Streamline = _display.Streamline;
         host.Ngx = _display.Ngx;
         _window = _headless ? null : _display.Window!;
-        _screen = _window is null ? null : new GameScreen(_window, _display, host.Config, ChosenMonitor);
+        _screen = _window is null || Mac is not null ? null : new GameScreen(_window, _display, host.Config, ChosenMonitor);
         return _display;
     }
 
@@ -437,8 +450,9 @@ sealed class GameLoop(GameHost host)
         // began. Elsewhere only onto a chosen monitor: Wayland places windows itself.
         var monitor = ChosenMonitor();
         bool placed = _window?.Native?.X11 is not null || (monitor is not null && _window?.Native?.Wayland is null);
-        if (_window is not null && placed) GlfwMonitors.MoveWindowTo(_window, monitor);
-        bool exclusiveLater = SizeAtStart(monitor);
+        if (_window is not null && placed && Mac is null) GlfwMonitors.MoveWindowTo(_window, monitor);
+        bool exclusiveLater = Mac is null && SizeAtStart(monitor);
+        if (Mac is { } mac) ShowOnMac(mac);
         host.Loader.BeginLoadingScreen(_display);   // its textures and fonts are made before the window shows
         // The Faithful start shows the original's splash, as the game does before its title, instead of the loading screen (unless the Interface
         // setting turns it off).
@@ -455,6 +469,30 @@ sealed class GameLoop(GameHost host)
     }
 
     /// <summary>
+    /// macOS: the window on screen in the run's state, in its Space or a window, before anything is loaded (docs/metal-backend.md "The window on
+    /// macOS").
+    /// </summary>
+    void ShowOnMac(IMacWindow mac)
+    {
+        _savedVSync = _vsync;
+        WindowKeepAlive.Use(mac.KeepAlive);
+        mac.HandleEvents("the device's set-up");
+        if (host.WorldOptions.HiddenWindow) return;
+
+        _savedFullScreen = host.Config.FullScreen && !host.WorldOptions.Windowed;
+        _windowFocused = !host.WorldOptions.Background;
+        mac.Show(host.WorldOptions.Background, _savedFullScreen);
+        if (!Unpaced) mac.LoadProgress = LoadFraction;
+    }
+
+    /// <summary>
+    /// The loading bar's fraction while the start or a scene loads, for the Dock icon (<see cref="IMacWindow.LoadProgress"/>); null otherwise.
+    /// </summary>
+    double? LoadFraction() =>
+        (_frame is null || host.Transitions.Warming || host.Transitions.ActiveSceneLoad is not null) && host.Loader.Screen is { } screen
+            ? screen.Progress : null;
+
+    /// <summary>
     /// Normally the first loading frame is ready when the window shows. Wayland must configure the surface first, and Windows Radeon full
     /// screen starts with the window visible so the swapchain never presents across the hidden-to-visible transition.
     /// </summary>
@@ -462,7 +500,8 @@ sealed class GameLoop(GameHost host)
     {
         if (_window is null) return;
 
-        if (host.WorldOptions.HiddenWindow)
+        // On macOS the window is on screen already (ShowOnMac).
+        if (host.WorldOptions.HiddenWindow || Mac is not null)
         {
             host.Loader.LoadingFrame();
             return;
@@ -643,7 +682,7 @@ sealed class GameLoop(GameHost host)
             var (atlas, sampled) = portraits.PortraitAtlas;
             host.Player.SetUiTexture(PortraitBar.PortraitTexture, atlas, sampled);
         }
-        host.DebugMenu.DebugToolsOn = true;
+        host.DebugMenu.DrawsCharacterOverlays = true;
         host.DebugMenu.Profiler = _overlay is null ? null : new FrameProfiler(_display.Context, () => _display.Context.GpuFrameMs);
     }
 
@@ -658,7 +697,7 @@ sealed class GameLoop(GameHost host)
         _lowEnd = Environment.GetCommandLineArgs().Contains("--low-end") || host.GameOptions.BenchmarkBaseline
             || host.GameOptions.Benchmark is not null;
         _runOnly = RunOnlySettings.Keys(_switches);
-        _switchesRunOnly = RunOnlySettings.SetsSwitches(_switches);
+        _presetRunOnly = RunOnlySettings.LeavesPresetAlone(_switches, _runOnly);
         if (_overlay is null) return;
         var values = WorldFrame.CreateSettingsPanel(_overlay, host.Gpu, host.Render,
             getHour: () => (float)host.Session.Clock.HourOfDay,
@@ -667,7 +706,8 @@ sealed class GameLoop(GameHost host)
                 host.Session.Clock.SetHourOfDay(v);
                 if (host.Duel.IsDuel) host.Duel.HeldHour = v;
             },
-            getVSync: () => _display.VSync, setVSync: v => _display.VSync = v, switches: _switches,
+            getVSync: () => _display.VSync, setVSync: v => _display.VSync = v,
+            getFullScreen: Mac is null ? null : FullScreenOn, setFullScreen: Mac is { } mac ? mac.SetFullScreen : null, switches: _switches,
             extraChoices: [new PanelChoice(() => $"UI mode: {host.Player.UiMode}", () => ["Faithful", "Meitou"], () => (int)host.Player.UiMode,
                 index =>
                 {
@@ -680,37 +720,24 @@ sealed class GameLoop(GameHost host)
         _panel = new SettingsMenu(host.Player, values, host.Session.Bindings, SaveSettings, frameLimit, host.Config)
         {
             UpscalerStatus = () => host.Gpu.Post?.ActiveUpscaler ?? "Off",
-            MonitorNames = _window is null ? null : GlfwMonitors.Names,
+            MonitorNames = _screen is null ? null : GlfwMonitors.Names,
             MonitorChanged = MonitorChanged,
             ScreenModeRows = _screen?.Hooks,
             GpuCards = _headless ? null : GpuCards,
             // The loaded frame generation's state; a change it cannot follow shows as pending until the restart.
-            FrameGenerationStatus = () => FrameGenerationSetup.FrameGenerationState(_display, _frameGenerationLoaded,
-                host.Config.FrameGenerationMethod, _hdrAtStart),
+            FrameGenerationStatus = () => FrameGenerationSetup.FrameGenerationState(_display, _frameGen,
+                host.Config.FrameGenerationMethod),
         };
         SettingsLink.Connect(_panel, host);
     }
 
     /// <summary>
-    /// Whether the command line overrode the texture quality slider <paramref name="label"/> for this run.
-    /// </summary>
-    internal static bool TextureQualityOverridden(string label, string[] args) => label switch
-    {
-        WorldFrame.CharacterTextureQualitySlider => args.Contains("--character-texture-quality") || args.Contains("--texture-quality"),
-        WorldFrame.TerrainTextureQualitySlider => args.Contains("--terrain-texture-quality") || args.Contains("--texture-quality"),
-        WorldFrame.ObjectTextureQualitySlider => args.Contains("--object-texture-quality") || args.Contains("--texture-quality"),
-        WorldFrame.TextureQualitySlider => args.Contains("--texture-quality"),
-        _ => false,
-    };
-
-    /// <summary>
     /// Whether the command line overrides <paramref name="label"/> for this run, so neither saved graphics values nor the saved quality preset
     /// should move it.
     /// </summary>
-    bool SliderOverridden(string label, string[] args) =>
+    bool SliderOverridden(string label) =>
         _runOnly.Contains(label)
-        || (host.WorldOptions.Post.Upscale.Explicit && WorldFrame.UpscalerSliders.Contains(label))
-        || TextureQualityOverridden(label, args);
+        || (host.WorldOptions.Post.Upscale.Explicit && WorldFrame.UpscalerSliders.Contains(label));
 
     /// <summary>
     /// The saved sliders, the look the command line chose, then the saved switches and preset.
@@ -722,7 +749,7 @@ sealed class GameLoop(GameHost host)
             foreach (var slider in _panel.Sliders)
                 // the saved one was applied before the boot (Program); the technique choices set switches, so they come after the switches below,
                 // and not at all when the command line chose the look (a saved GTAO choice would turn --faithful's occlusion back on)
-                if (!WorldFrame.ChoiceSliders.Contains(slider.Label) && !SliderOverridden(slider.Label, args)
+                if (!WorldFrame.ChoiceSliders.Contains(slider.Label) && !SliderOverridden(slider.Label)
                         && host.Config.Graphics.TryGetValue(slider.Label, out float v))
                     slider.Set(Math.Clamp(v, slider.Min, slider.Max));
         ApplyCommandLineLook();
@@ -763,7 +790,7 @@ sealed class GameLoop(GameHost host)
                 choice.Set(Math.Clamp(c, choice.Min, choice.Max));
         }
 
-        if (!RunOnlySettings.SwitchesOnCommandLine(args)) _panel.Tiers.ApplySavedPreset(label => SliderOverridden(label, args));
+        if (!RunOnlySettings.SwitchesOnCommandLine(args)) _panel.Tiers.ApplySavedPreset(SliderOverridden);
     }
 
     /// <summary>
@@ -908,6 +935,7 @@ sealed class GameLoop(GameHost host)
             if (!focused)
             {
                 _highlightHeld = false;
+                host.Input.CancelSharedPress();
                 host.Session.Input.ReleaseAll();
                 ReleaseOrbitLock(_mice.FirstOrDefault());
                 _itemLabelGrab?.Update(false);
@@ -945,12 +973,7 @@ sealed class GameLoop(GameHost host)
             || actions.Held(InputAction.MoveRight) || actions.Pressed(InputAction.ToggleFreeCamera)) host.Player.Follow = null;
         if (actions.Pressed(InputAction.ToggleSettings) && _panel is not null) _panel.Toggle();
         if (actions.Pressed(InputAction.Screenshot)) host.ScreenshotRequested = true;
-        // the foliage triangles are read from its GPU cull while shown
-        if (actions.Pressed(InputAction.ToggleStats))
-        {
-            host.DebugMenu.StatsVisible = !host.DebugMenu.StatsVisible;
-            FoliageGpuCull.CountTriangles = host.DebugMenu.StatsVisible;
-        }
+        if (actions.Pressed(InputAction.ToggleStats)) host.DebugMenu.ToggleStats();
         if (actions.Pressed(InputAction.ToggleFps)) host.DebugMenu.FpsVisible = !host.DebugMenu.FpsVisible;
         host.Input.TakeGameActions(actions);
         if (actions.Pressed(InputAction.CycleProfiler) && host.DebugMenu.Profiler is not null)
@@ -975,14 +998,23 @@ sealed class GameLoop(GameHost host)
         ? new Vector2D<int>(host.WorldOptions.Width, host.WorldOptions.Height) : _window.FramebufferSize;
 
     /// <summary>
-    /// Whether the window is in full screen, borderless or exclusive.
+    /// The window's behaviour on macOS, which both renderers share; null elsewhere and when headless.
     /// </summary>
-    bool FullScreenOn() => _window is not null && BorderlessFullScreen.IsOn(_window);
+    IMacWindow? Mac => _display.MacWindow;
+
+    /// <summary>
+    /// Whether the window is in full screen: borderless or exclusive, on macOS its own Space.
+    /// </summary>
+    bool FullScreenOn() => Mac?.FullScreen ?? (_window is not null && BorderlessFullScreen.IsOn(_window));
 
     /// <summary>
     /// Switches the window between the chosen full screen and windowed (Alt+Enter).
     /// </summary>
-    void ToggleFullScreen() => _screen?.Toggle();
+    void ToggleFullScreen()
+    {
+        if (Mac is { } mac) mac.SetFullScreen(!mac.FullScreen);
+        else _screen?.Toggle();
+    }
 
     /// <summary>
     /// The monitor asked for (1-based): <c>--monitor</c> for its run, else the Monitor setting; null: automatic (<see cref="UserConfig.Monitor"/>).
@@ -1131,6 +1163,7 @@ sealed class GameLoop(GameHost host)
         if (host.Transitions.Covered)
         {
             if (k is SilkKey.Escape or SilkKey.Space) host.Transitions.SkyArrival?.Skip();
+            if (k is SilkKey.Left or SilkKey.Right) host.Loader.Screen?.StepSlide(k == SilkKey.Right ? 1 : -1);
             host.Loader.Screen?.SkipSplash();
             return;
         }
@@ -1146,16 +1179,14 @@ sealed class GameLoop(GameHost host)
     /// </summary>
     bool ModalKey(Silk.NET.Input.IKeyboard keyboard, SilkKey k)
     {
-        // Insert or Ctrl+` opens the dev console, which then takes every key (the settings panel's, the animation list's and the debug menu's too)
-        // until it closes.
-        if (DevConsoleHost.IsConsoleToggle(k, CtrlDown(keyboard)))
-        {
-            host.DevConsoleHost.ToggleConsole();
-            return true;
-        }
+        var held = InputBindings.Modifiers(CtrlDown(keyboard), _shiftDown, AltDown(keyboard));
+        // While the dev console is open it takes every key (except its own toggle binding, which closes it).
         if (host.DevConsoleHost.ConsoleOpen)
         {
-            host.DevConsoleHost.ConsoleKey(keyboard, k);
+            if (KeyMap.Map(k) is { } consoleKey && host.DevConsoleHost.IsConsoleToggle(consoleKey, held))
+                host.DevConsoleHost.ToggleConsole();
+            else
+                host.DevConsoleHost.ConsoleKey(keyboard, k);
             return true;
         }
         host.Player.UiVisible = PanelLive() && !host.GameOptions.NoPopulation;
@@ -1173,9 +1204,16 @@ sealed class GameLoop(GameHost host)
             if (ModalKeyOf(k) is { } pickerKey) host.Sandbox.SandboxPicker.KeyDown(pickerKey);
             return true;
         }
-        // F10 (rebindable) opens the debug menu, which then takes every key until it closes.
-        if (KeyMap.Map(k) is { } mapped && DebugMenuBinding(mapped, InputBindings.Modifiers(CtrlDown(keyboard), _shiftDown, AltDown(keyboard))))
-            return true;
+        // ToggleConsole (rebindable, default Insert / Ctrl+`) opens the dev console; F10 (when enabled in Advanced settings) opens the debug menu.
+        if (KeyMap.Map(k) is { } mapped)
+        {
+            if (host.DevConsoleHost.IsConsoleToggle(mapped, held))
+            {
+                host.DevConsoleHost.ToggleConsole();
+                return true;
+            }
+            if (DebugMenuBinding(mapped, held)) return true;
+        }
         // The debug menu takes every key while its selection takes typed text, else only the navigation and activation keys; the rest are the game's.
         if (host.DebugMenu.DebugMenuOpen)
         {
@@ -1189,11 +1227,6 @@ sealed class GameLoop(GameHost host)
         if (host.DebugMenu.InspectorMenuOpen)
         {
             if (ModalKeyOf(k) is { } inspectorKey) host.DebugMenu.InspectorMenuKey(inspectorKey);
-            return true;
-        }
-        if (host.InteriorEditorHost.InteriorEditorOpen)
-        {
-            if (ModalKeyOf(k) is { } editorKey) host.InteriorEditorHost.InteriorEditorKey(editorKey);
             return true;
         }
         return false;
@@ -1377,7 +1410,8 @@ sealed class GameLoop(GameHost host)
         { skin.IsMeitou = !skin.IsMeitou; Console.WriteLine($"skin      {skin.State}"); return true; }
         if (key == EngineKey.F11)
         {
-            host.DebugOverlays.ToggleNavOverlay();
+            // Ctrl+Shift+F11 is the original's navmesh rebuild, which players press by habit: not the view.
+            if (!ctrl) host.DebugOverlays.ToggleNavOverlay();
             return true;
         }
         if (ctrl && key == EngineKey.F12)
@@ -1406,6 +1440,7 @@ sealed class GameLoop(GameHost host)
         {
             if (host.Transitions.Covered)
             {
+                if (b == SilkButton.Left && host.Loader.Screen?.Click(Pixels(_orbitAnchor ?? m.Position)) == true) return;
                 host.Loader.Screen?.SkipSplash();
                 return;
             }
@@ -1494,7 +1529,9 @@ sealed class GameLoop(GameHost host)
         {
             // Ctrl and Highlight (Alt) with the right button: pick up / put down and loot (docs/game/ui-input.md, Meitou's carry bindings).
             bool ctrl = Held(SilkKey.ControlLeft, SilkKey.ControlRight);
-            if (host.Player.MouseDown(host.Input.PlayerButton(button), at, _shiftDown, ctrl, host.Input.HighlightHeld())) return;
+            bool alt = host.Input.HighlightHeld();
+            if (host.Input.SharedPointerDown(button, at, _shiftDown, ctrl, alt)) return;
+            if (host.Player.MouseDown(host.Input.PlayerButton(button), at, _shiftDown, ctrl, alt)) return;
             host.Session.Input.SetMouseButton(button, true);
         }
     }
@@ -1507,21 +1544,35 @@ sealed class GameLoop(GameHost host)
     /// </summary>
     bool HostButton(EngineButton button)
     {
-        if (host.Input.ClickButton(button) || host.DevConsoleHost.ConsoleOpen || _panel?.Modal == true) return false;
-        if (host.Sandbox.SandboxPicker is { Open: true }) return false;
+        if (host.Input.ClickButton(button)) return false;
 
         var held = ButtonModifiers();
+        if (host.DevConsoleHost.ConsoleOpen)
+        {
+            if (!host.DevConsoleHost.IsConsoleToggle(button, held)) return false;
+
+            host.DevConsoleHost.ToggleConsole();
+            return true;
+        }
+        if (_panel?.Modal == true || host.Sandbox.SandboxPicker is { Open: true }) return false;
+
+        if (host.DevConsoleHost.IsConsoleToggle(button, held))
+        {
+            host.DevConsoleHost.ToggleConsole();
+            return true;
+        }
         if (DebugMenuBinding(button, held)) return true;
         if (PhotoHears() && PhotoCanTake() && _photo.ButtonDown(button, held)) return true;
         return !_photo.Active && !host.Player.UiEditing && host.Input.ToggleInterface(button, held);
     }
 
     /// <summary>
-    /// <paramref name="binding"/> pressed with <paramref name="held"/> is the debug menu's key (F10, rebindable): opens or closes the menu.
+    /// <paramref name="binding"/> pressed with <paramref name="held"/> is the debug menu's key (F10, rebindable, enabled in Advanced settings):
+    /// opens or closes the menu.
     /// </summary>
     bool DebugMenuBinding(Binding binding, KeyModifiers held)
     {
-        if (!host.Session.Bindings.Matches(InputAction.ToggleDebugMenu, binding, held)) return false;
+        if (!host.Config.DebugMenuEnabled || !host.Session.Bindings.Matches(InputAction.ToggleDebugMenu, binding, held)) return false;
 
         host.DebugMenu.ToggleMenu();
         return true;
@@ -1580,11 +1631,10 @@ sealed class GameLoop(GameHost host)
         bool cinemaDrag = _cinema.MouseUp();
         bool selectUp = physical is { } lifted && host.Input.PlayerButton(lifted) == EngineButton.Left;
         bool pickerRelease = selectUp && host.Sandbox.SandboxPicker?.MouseUp(at) == true;
-        if (!host.Transitions.Covered && !cinemaDrag && !pickerRelease && !_panelDrag && !_profilerClick && !_debugMenuClick && _panel?.Modal != true
-                && physical is { } released)
-        {
+        bool suppressPlayerUp = host.Transitions.Covered || cinemaDrag || pickerRelease || _panelDrag || _profilerClick || _debugMenuClick
+            || _panel?.Modal == true;
+        if (physical is { } released && !host.Input.SharedPointerUp(released, allowClick: !suppressPlayerUp) && !suppressPlayerUp)
             host.Player.MouseUp(host.Input.PlayerButton(released), at, _shiftDown);
-        }
         _profilerClick = false;
         _debugMenuClick = false;
         _panel?.MouseUp(at, physical);
@@ -1610,6 +1660,7 @@ sealed class GameLoop(GameHost host)
         if (host.Transitions.Covered)
         {
             _lastMouse = p;
+            host.Loader.Screen?.PointerMove(Pixels(p));
             return;
         }
         if (PanelLive() && _panel?.MouseMove(Pixels(p)) == true || _panelDrag)
@@ -1628,6 +1679,7 @@ sealed class GameLoop(GameHost host)
             _lastMouse = p;
             return;
         }
+        host.Input.SharedPointerMove(Pixels(p));
         bool hold = _windowFocused && _lastMouse is not null && host.Input.MouseLook();
         host.Player.MouseMove(Pixels(hold ? _lastMouse!.Value : p));
         if (host.Player.UiCapturesPointer || host.Player.ModalOpen)
@@ -1674,7 +1726,8 @@ sealed class GameLoop(GameHost host)
         host.Discord.Frame(host);
         host.PlayBench.BenchLap(PlayBench.BenchTail);
         _display.BeginLatencyFrame();   // DLSS frame generation's Reflex: before the input is read
-        _window?.DoEvents();
+        if (Mac is { } mac) mac.HandleEvents("a frame");
+        else _window?.DoEvents();
         _orbitLocking = false;
         if (_window?.IsClosing == true) return false;
         ApplyModeOnFocus();
@@ -1705,7 +1758,7 @@ sealed class GameLoop(GameHost host)
         if (host.Gpu.Reflection is { } reflection) reflection.Warm = warmPasses;
         host.Gpu.Sky.Clouds.Warm = warmPasses;
         host.CameraSync.UpdateView(size.X, size.Y);
-        FollowFrameGeneration();
+        FollowDisplayMode();
         var pointer = PreparePointer(takeFile);
         host.PlayBench.BenchLap(5);
         if (_display.BeginFrame(size.X, size.Y)) DrawFrame(size, pointer, takeFile);
@@ -1718,9 +1771,28 @@ sealed class GameLoop(GameHost host)
             PrintRunSummary(now);
             _quit = true;
         }
-        // The limit is on presented frames: with frame generation on every rendered frame brings a generated one, so the render rate is half of it.
-        if (!_display.VSync && _fpsLimit > 0) GameLoop.Limit(_frame, now, (_frameGen is { Enabled: true } ? 2.0 : 1.0) / _fpsLimit);
+        double period = FramePeriod();
+        if (period > 0) GameLoop.Limit(_frame, now, period);
         return true;
+    }
+
+    /// <summary>
+    /// The run is a benchmark or a still: its frames are not paced in the background and the Dock icon shows no progress, as on the Metal path.
+    /// </summary>
+    bool Unpaced => host.GameOptions.Benchmark is not null || host.GameOptions.Sweep is not null || host.GameOptions.PlayBench is not null
+        || host.WorldOptions.Screenshot is not null;
+
+    /// <summary>
+    /// The seconds a frame should take, 0 for no wait: the frame limit without vsync, on presented frames: with frame generation on every rendered
+    /// frame brings a generated one, so the render rate is half of it. A window on macOS that is not in front is paced by the loop
+    /// (<see cref="BackgroundPacing"/>), but not in a benchmark.
+    /// </summary>
+    double FramePeriod()
+    {
+        if (Mac is { InBackground: true } mac && !Unpaced && !host.WorldOptions.HiddenWindow)
+            return BackgroundPacing.Period(_display.VSync, _fpsLimit, mac.RefreshRate);
+
+        return !_display.VSync && _fpsLimit > 0 ? (_frameGen is { Enabled: true } ? 2.0 : 1.0) / _fpsLimit : 0;
     }
 
     /// <summary>
@@ -1745,10 +1817,11 @@ sealed class GameLoop(GameHost host)
         _fpsWindowFrames++;
         if (_fpsWindow >= 0.1)
         {
-            _fpsText = FrameGenerationSetup.FpsCounterText(_fpsWindowFrames, _fpsWindow, _frameGen);
+            _fpsText = FrameGenerationSetup.FpsCounterText(_fpsWindowFrames, _fpsWindowPresented, _fpsWindow, _frameGen);
             _pingText = FpsCounter.PingLine(host.Session.RoundTripSeconds);
             _fpsWindow = 0;
             _fpsWindowFrames = 0;
+            _fpsWindowPresented = 0;
         }
         // While the cinema records, every frame is exactly one frame of its rate, for the simulation too (the take plays at game speed
         // however slowly the frames are drawn and saved); otherwise the real time.
@@ -1771,6 +1844,7 @@ sealed class GameLoop(GameHost host)
         long a0 = Stopwatch.GetTimestamp();
         if (_panel?.Modal == true)
         {
+            host.Input.CancelSharedPress();
             foreach (var key in Enum.GetValues<EngineKey>()) host.Session.Input.SetKey(key, false);
             foreach (var button in Enum.GetValues<EngineButton>()) host.Session.Input.SetMouseButton(button, false);
             host.Session.Input.Consume();
@@ -2098,29 +2172,58 @@ sealed class GameLoop(GameHost host)
         StageClock.UiPart(StageClock.UiPointer);
         host.Saves.ScreenshotCaptureAvailable = true;
         var finalPicture = Present(backbuffer, uiTarget, shot || take || feedbackShot);
-        host.PlayBench.PlayBenchRendered(Stopwatch.GetElapsedTime(t0).TotalMilliseconds, _display.Context.Pipelines.LatePipelines);
+        host.PlayBench.PlayBenchRendered(Stopwatch.GetElapsedTime(t0).TotalMilliseconds, _display.Context.Pipelines.LatePipelines, _lastPresented);
         TallyFrame();
         SavePictures(size, takeFile, shot, feedbackShot, finalPicture ?? backbuffer, backbuffer, topDown: finalPicture is not null);
     }
 
     /// <summary>
-    /// Follows the Frame generation setting between two frames, without a restart: when it changes, the generator goes (before the swapchain
-    /// it configures), the display sets its swapchain up for the method asked (<see cref="VulkanDisplay.ApplyFrameGeneration"/>: AMD's layer,
-    /// DLSS's feature, or neither), and the next frame makes the generator for it. Where the method cannot be had the plain swapchain stays.
+    /// Follows the Frame generation and HDR output settings between two frames, without a restart: when either changes, the generator goes (before
+    /// the swapchain it configures), the display sets its swapchain up for the method and HDR mode asked (<see cref="VulkanDisplay.ApplyDisplayMode"/>:
+    /// AMD's layer, DLSS's feature, or neither, in HDR10 or SDR), and the next frame makes the generator for it. Where the frame-generation method
+    /// cannot be had the plain swapchain stays.
     /// </summary>
-    void FollowFrameGeneration()
+    void FollowDisplayMode()
     {
         HoldFrameGenerationOverBudget();
-        var wanted = _hdrAtStart || _headless || _frameGenerationOverBudget ? FrameGenerationMethod.Off : host.Config.FrameGenerationMethod;
-        if (wanted == _frameGenerationAsked) return;
+        if (host.Config.Hdr != _hdrConfigSeen)
+        {
+            _hdrConfigSeen = host.Config.Hdr;
+            _hdrWanted = !_headless && host.Config.Hdr;
+        }
 
-        _frameGenerationAsked = wanted;
+        var wantedFg = _headless || _frameGenerationOverBudget ? FrameGenerationMethod.Off : host.Config.FrameGenerationMethod;
+        bool wantedHdr = _hdrWanted;
+        bool fgChanged = wantedFg != _frameGenerationAsked, hdrChanged = wantedHdr != _hdrAsked;
+        bool failed = _frameGenerationLoaded != FrameGenerationMethod.Off
+            && (_display.ActiveFrameGeneration != _frameGenerationLoaded || _frameGen is FrameGeneration { Failed: true }
+                || (_frameGenTried && _frameGen is null));
+        bool mlFailed = failed && _frameGenerationLoaded == FrameGenerationMethod.Fsr4;
+        if (!fgChanged && !hdrChanged && !failed) return;
+
+        if (failed)
+        {
+            string failure = (_frameGen as FrameGeneration)?.FailureReason ?? "the context or the swapchain could not be made";
+            Console.WriteLine($"frame generation  {FrameGenerationSetup.FrameGenerationName(_frameGenerationLoaded)} stopped: {failure}");
+        }
+
+        _frameGenerationAsked = wantedFg;
+        _hdrAsked = wantedHdr;
         _frameGen?.Dispose();
         (_frameGen, _frameGenTried) = (null, false);
         if (host.Gpu.Post is { } post) post.FrameGen = null;
-        _frameGenerationLoaded = _display.ApplyFrameGeneration(wanted) ? wanted : FrameGenerationMethod.Off;
-        Console.WriteLine($"frame generation  setting {FrameGenerationSetup.FrameGenerationName(wanted)}: "
-            + (_frameGenerationLoaded == wanted ? "set up" : "not available, off"));
+        if (!wantedHdr) _uiLayer?.ReleaseHdr();
+
+        var fallback = mlFailed ? FrameGenerationMethod.Fsr : FrameGenerationMethod.Off;
+        var attempt = fgChanged || hdrChanged ? wantedFg : fallback;
+        _display.ApplyDisplayMode(attempt, wantedHdr);
+        _frameGenerationLoaded = _display.ActiveFrameGeneration;
+        if (hdrChanged) Console.WriteLine($"display   HDR output {(wantedHdr ? "on" : "off")}");
+        if (fgChanged || failed)
+        {
+            Console.WriteLine($"frame generation  setting {FrameGenerationSetup.FrameGenerationName(wantedFg)}: "
+                + (_frameGenerationLoaded == wantedFg ? "set up" : $"using {FrameGenerationSetup.FrameGenerationName(_frameGenerationLoaded)}"));
+        }
     }
 
     /// <summary>
@@ -2149,17 +2252,23 @@ sealed class GameLoop(GameHost host)
             Use: TextureUse.ColourTarget | TextureUse.TransferSrc | TextureUse.Sampled, Name: "headless backbuffer")));
         host.Gpu.Post!.Target = backbuffer;
         host.Gpu.Post.Options.HdrPeak = _display.HdrActive ? PostOptions.HdrPeakFor(host.Config.HdrPeakNits, host.Config.HdrPaperNitsNow) : 0;
-        // Frame generation (the one the display is set up for, FollowFrameGeneration): made on its first frame; wanted except under the loading
-        // screen and for saved pictures.
+        // Frame generation (the one the display is set up for, FollowDisplayMode): made on its first frame; wanted except under the loading
+        // screen and for saved pictures. Recreate if the layer fell back or the swapchain's HDR state changed out-of-band (monitor / OS HDR change).
         if (_frameGen is FrameGeneration && _display.FrameGenerationLayer is null)
-                {
-                    // the layer fell back to the plain swapchain
-                    _frameGen.Dispose();
-                    _frameGen = null;
-                }
+        {
+            _frameGen.Dispose();
+            _frameGen = null;
+        }
+        else if (_frameGen is not null && _hdrActiveForGen != _display.HdrActive)
+        {
+            _frameGen.Dispose();
+            (_frameGen, _frameGenTried) = (null, false);
+            if (!_display.HdrActive) _uiLayer?.ReleaseHdr();
+        }
         if (!_frameGenTried)
         {
             _frameGenTried = true;
+            _hdrActiveForGen = _display.HdrActive;
             _frameGen = FrameGenerationSetup.CreateFrameGenerator(_display);
         }
         bool frameGenWanted = _frameGenerationLoaded != FrameGenerationMethod.Off
@@ -2171,9 +2280,19 @@ sealed class GameLoop(GameHost host)
         _frameGenPacingRestart = false;
         _frameGen?.BeginFrame(frameGenWanted && !pacingRestart, size.X, size.Y);
         host.Gpu.Post!.FrameGen = _frameGen;
-        // The interface draws into a transparent layer of its own, laid over the backbuffer just before the present.
-        _uiLayer ??= new UiLayer(_display.Context);
-        uiTarget = _uiLayer.Clear(size.X, size.Y);
+        // The interface draws into a transparent layer of its own when frame generation, HDR output or a clean save screenshot needs the world
+        // without UI; otherwise overlays blend straight onto the backbuffer and the present blit flips it once.
+        bool useUiLayer = _frameGen is { Wanted: true } || _display.HdrActive || host.Saves.SaveScreenshotRequested;
+        if (useUiLayer)
+        {
+            _uiLayer ??= new UiLayer(_display.Context);
+            uiTarget = _uiLayer.Clear(size.X, size.Y);
+        }
+        else
+        {
+            _display.Context.EnsureFrame();
+            uiTarget = backbuffer;
+        }
         if (_overlay is not null) _overlay.Target = uiTarget;
         return backbuffer;
     }
@@ -2283,7 +2402,11 @@ sealed class GameLoop(GameHost host)
     /// </summary>
     void DrawHud(Vector2D<int> size, bool ui, bool covered, bool take)
     {
-        if (!host.GameOptions.NoPopulation && !covered && _panel?.Modal != true) host.Player.Steer();
+        if (!host.GameOptions.NoPopulation && !covered && _panel?.Modal != true)
+        {
+            host.Input.UpdateSharedPress();
+            host.Player.Steer();
+        }
         StageClock.UiPart(StageClock.UiSteer);
 
         // The world draws the marker, so it fades with the interface hidden (F7) too.
@@ -2322,7 +2445,6 @@ sealed class GameLoop(GameHost host)
         if (host.Player.WorldMap.MapPick is not null && host.Player.WorldMap.MapTabShown) host.DebugMenu.DrawMapPickHint(overlay, size.X, size.Y);
         if (host.DebugMenu.ExplodeClickOn) host.DebugMenu.DrawExplodeClickHint(overlay, size.X, size.Y);
         if (host.DebugMenu.InspectorMenuOpen) host.DebugMenu.DrawInspectorMenu(overlay, size.X, size.Y, panelsBottom);
-        if (host.InteriorEditorHost.InteriorEditorOpen) host.InteriorEditorHost.DrawInteriorEditor(overlay, size.X, size.Y, panelsBottom);
         if (host.DevConsoleHost.ConsoleOpen) host.DevConsoleHost.DrawConsole(overlay, size.X, size.Y);
         host.DebugMenu.Profiler?.Draw(overlay, size.X, size.Y);
         host.DebugMenu.Profiler?.DrawVram(overlay, size.X, size.Y);
@@ -2424,19 +2546,46 @@ sealed class GameLoop(GameHost host)
     /// </summary>
     GpuTexture? Present(GpuTexture backbuffer, GpuTexture uiTarget, bool capturing)
     {
-        bool generating = _frameGen is not null && _frameGen.Finish(backbuffer, uiTarget);
-        bool worldAlone = generating && _frameGen!.PresentsWorldAlone, hdrShown = _display.HdrActive && !worldAlone;
+        if (ReferenceEquals(uiTarget, backbuffer))
+        {
+            _frameGen?.Finish(backbuffer, null, topDown: false);
+            StageClock.UiPart(StageClock.UiComposite);
+            if (GpuContext.DiagSubmit) _display.Context.SubmitAndWait();
+            _display.Present(null);
+            _lastPresented = _headless ? 0 : _presentCounter.Sample(_display.FrameGenerationLayer, _frameGen);
+            _fpsWindowPresented += _lastPresented;
+            _statsPresented += _lastPresented;
+            host.DebugMenu.Profiler?.EndFrame();
+            host.PlayBench.BenchLap(7);
+            return null;
+        }
 
-        // Pictures saved from an HDR frame are the SDR composite, the shown one the PQ composite.
+        bool hdr = _display.HdrActive;
+        float paperNits = host.Config.HdrPaperNitsNow;
+        if (hdr) _display.FrameGenerationLayer?.SetHdrMetadata(host.Config.HdrPeakNits, paperNits);
+
+        bool hdrSplit = hdr && _frameGen is { Wanted: true };
+        GpuTexture? hdrWorld = hdrSplit ? _uiLayer!.EncodeHdrWorld(backbuffer, paperNits) : null;
+        GpuTexture? hdrUi = hdrSplit ? _uiLayer!.EncodeHdrUi(paperNits) : null;
+        bool generating = _frameGen is not null
+            && (hdrSplit ? _frameGen.Finish(hdrWorld!, hdrUi, topDown: true) : _frameGen.Finish(backbuffer, uiTarget, topDown: false));
+        bool worldAlone = generating && _frameGen!.PresentsWorldAlone;
+
+        // Pictures saved from an HDR frame are the SDR composite; the shown one is PQ (split world for AMD FG, pre-encoded composite for DLSS-G).
         var finalPicture = worldAlone
             ? null
-            : !hdrShown || capturing
+            : !hdr || capturing
                 ? _uiLayer!.Composite(backbuffer)
                 : null;
-        var shownPicture = hdrShown ? _uiLayer!.CompositeHdr(backbuffer, host.Config.HdrPaperNitsNow) : finalPicture;
+        var shownPicture = !hdr ? finalPicture
+            : hdrSplit ? (worldAlone || hdrUi is null ? hdrWorld : _uiLayer!.CompositeHdrPreencoded(hdrWorld!, hdrUi))
+            : _uiLayer!.CompositeHdr(backbuffer, paperNits);
         StageClock.UiPart(StageClock.UiComposite);
         if (GpuContext.DiagSubmit) _display.Context.SubmitAndWait();
         _display.Present(shownPicture);
+        _lastPresented = _headless ? 0 : _presentCounter.Sample(_display.FrameGenerationLayer, _frameGen);
+        _fpsWindowPresented += _lastPresented;
+        _statsPresented += _lastPresented;
         host.DebugMenu.Profiler?.EndFrame();
         host.PlayBench.BenchLap(7);
         return finalPicture;
@@ -2517,7 +2666,7 @@ sealed class GameLoop(GameHost host)
 
         string limit = _display.VSync ? "vsync" : _fpsLimit > 0 ? $"limit {_fpsLimit}" : "uncapped";
         string gpuMs = _gpuSamples > 0 ? $"{_gpuSum / _gpuSamples:0.0}" : "-";
-        _stats.Add($"  frame rate    {_statsFrames / _statsTimer:0} fps{FrameGenerationSetup.FrameGenerationShown(_frameGen)}, {limit}; "
+        _stats.Add($"  frame rate    {_statsFrames / _statsTimer:0} fps rendered, {_statsPresented / _statsTimer:0} fps presented, {limit}; "
             + $"graphics card {gpuMs} ms a frame");
         long ticks = host.Session.Simulation.TotalTicks - _statsTicks;
         _statsTicks = host.Session.Simulation.TotalTicks;
@@ -2533,6 +2682,7 @@ sealed class GameLoop(GameHost host)
         _terrainTris = _characterTris = _grassBlades = 0;
         _statsTimer = _gpuSum = 0;
         _statsFrames = _gpuSamples = 0;
+        _statsPresented = 0;
     }
 
     /// <summary>
@@ -2822,9 +2972,10 @@ sealed class GameLoop(GameHost host)
         host.Modding.FlushLuaSettings();
         if (_display.VSync != _savedVSync) host.Config.VSync = _display.VSync;
         if (_fpsLimit != _initialFpsLimit) host.Config.FpsLimit = _fpsLimit;
-        if (FullScreenOn() != _savedFullScreen) host.Config.FullScreen = FullScreenOn();
+        bool fullScreen = Mac?.FullScreenChosen ?? FullScreenOn();
+        if (fullScreen != _savedFullScreen) host.Config.FullScreen = fullScreen;
         _savedVSync = _display.VSync;
-        _savedFullScreen = FullScreenOn();
+        _savedFullScreen = fullScreen;
         _initialFpsLimit = _fpsLimit;
         if (_panel is not null && !_lowEnd)
         {
@@ -2840,7 +2991,7 @@ sealed class GameLoop(GameHost host)
                     host.Config.Graphics[SwitchKey(toggle.Label)] = toggle.Get() ? 1 : 0;
             }
 
-            if (!_switchesRunOnly) _panel.Tiers.SavePreset();
+            if (!_presetRunOnly) _panel.Tiers.SavePreset();
         }
         host.Config.Bindings = host.Session.Bindings.ToDictionary();
         host.Config.ModBindings = host.Session.Bindings.ModChanges(host.Config.ModBindings);

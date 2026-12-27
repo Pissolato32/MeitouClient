@@ -6,10 +6,9 @@ using Meitou.Game.Ui;
 namespace Meitou.Game.Multiplayer;
 
 /// <summary>
-/// The Server rules page of the Multiplayer window (docs/replication.md "Host and join"): the list of <see cref="ServerRules"/> with each rule's
-/// value, and under it the selected rule's hint and its switch or box. A clans rule is greyed while the window hosts a co-op game: its value
-/// is kept and reads "Clans only". Both UIs show this state: the Faithful one binds the widgets of <see cref="MultiplayerLayouts.Dialog"/>,
-/// the Meitou one draws it (<see cref="MeitouMultiplayerWindow"/>).
+/// The Server rules page of the Multiplayer window (docs/replication.md "Host and join"): the list of <see cref="ServerRules"/> applicable to the
+/// chosen mode with each rule's value, and under it the selected rule's hint and its switch or box. Both UIs show this state: the Faithful one binds
+/// the widgets of <see cref="MultiplayerLayouts.Dialog"/>, the Meitou one draws it (<see cref="MeitouMultiplayerWindow"/>).
 /// </summary>
 sealed class ServerRulesPage(MultiplayerDialog dialog, PlayerInterface player)
 {
@@ -42,7 +41,7 @@ sealed class ServerRulesPage(MultiplayerDialog dialog, PlayerInterface player)
     internal ServerRule Selected => ServerRules.All.First(rule => rule.Key == _selected);
 
     /// <summary>
-    /// Whether <paramref name="rule"/> does something in the mode the Host page has chosen; a rule that does not is greyed.
+    /// Whether <paramref name="rule"/> applies to the mode the Host page has chosen.
     /// </summary>
     internal bool Live(ServerRule rule) => ServerRules.Applies(rule, dialog.HostedMode);
 
@@ -59,7 +58,7 @@ sealed class ServerRulesPage(MultiplayerDialog dialog, PlayerInterface player)
         if (rule.Choices is not { Count: > 0 } choices) return 0;
 
         string current = ServerRules.Value(dialog.Settings, rule);
-        if (current.Length == 0) current = rule.Default;
+        if (current.Length == 0) current = rule.DefaultFor(dialog.HostedMode);
 
         for (int i = 0; i < choices.Count; i++)
             if (choices[i].Value == current) return i;
@@ -68,8 +67,8 @@ sealed class ServerRulesPage(MultiplayerDialog dialog, PlayerInterface player)
     }
 
     /// <summary>
-    /// What the list shows as <paramref name="rule"/>'s value: "Clans only" for a rule the chosen mode has no use for, On or Off, or the number
-    /// or text kept (the server's own number, or a dash, without one).
+    /// What the list shows as <paramref name="rule"/>'s value: On or Off, the chosen option, or the number or text kept (the server's own default,
+    /// or a dash, without one).
     /// </summary>
     internal string Shown(ServerRule rule)
     {
@@ -80,19 +79,26 @@ sealed class ServerRulesPage(MultiplayerDialog dialog, PlayerInterface player)
         string value = ServerRules.Value(dialog.Settings, rule);
         if (value.Length > 0) return value;
 
-        return rule.Default.Length > 0 ? rule.Default : "-";
+        string fallback = rule.DefaultFor(dialog.HostedMode);
+        return fallback.Length > 0 ? fallback : "-";
     }
 
     /// <summary>
-    /// Whether <paramref name="rule"/> has a value of its own (the list marks it).
+    /// Whether <paramref name="rule"/> has a custom value differing from the active mode's default (the list marks it).
     /// </summary>
-    internal bool IsSet(ServerRule rule) => Live(rule) && ServerRules.Value(dialog.Settings, rule).Length > 0;
+    internal bool IsSet(ServerRule rule) => ServerRules.IsCustom(dialog.Settings, rule, dialog.HostedMode);
 
     /// <summary>
-    /// The selected rule's hint, behind "Clans only" for a rule the chosen mode has no use for.
+    /// The selected rule's hint, with its base-game Kenshi status when applicable.
     /// </summary>
-    internal string Hint(ServerRule rule) =>
-        Live(rule) ? Loc.Tr(rule.Hint) : Loc.Tr("{1}: {2}", Loc.Tr(ServerRules.ClansOnlyText), Loc.Tr(rule.Hint));
+    internal string Hint(ServerRule rule)
+    {
+        string text = Live(rule) ? Loc.Tr(rule.Hint) : Loc.Tr("{1}: {2}", Loc.Tr(ServerRules.ClansOnlyText), Loc.Tr(rule.Hint));
+        if (Live(rule) && ServerRules.BaseGameStatus(dialog.Settings, rule, dialog.HostedMode) is { } status)
+            text = Loc.Tr("{1} ({2})", text, status.Label);
+
+        return text;
+    }
 
     #endregion
 
@@ -115,37 +121,49 @@ sealed class ServerRulesPage(MultiplayerDialog dialog, PlayerInterface player)
     }
 
     /// <summary>
+    /// Turns <paramref name="rule"/> on or off when it is a live switch.
+    /// </summary>
+    internal void SetOn(ServerRule rule, bool on)
+    {
+        if (rule.Kind == ServerRuleKind.Switch && Live(rule)) ServerRules.Set(dialog.Settings, rule, on ? ServerRules.On : "", dialog.HostedMode);
+    }
+
+    /// <summary>
     /// Turns the selected switch on or off.
     /// </summary>
-    internal void SetOn(bool on)
+    internal void SetOn(bool on) => SetOn(Selected, on);
+
+    /// <summary>
+    /// Selects option <paramref name="index"/> for choice <paramref name="rule"/>.
+    /// </summary>
+    internal void SetChoice(ServerRule rule, int index)
     {
-        var rule = Selected;
-        if (rule.Kind == ServerRuleKind.Switch && Live(rule)) ServerRules.Set(dialog.Settings, rule, on ? ServerRules.On : "");
+        if (rule.Kind != ServerRuleKind.Choice || !Live(rule) || rule.Choices is not { Count: > 0 } choices) return;
+
+        string value = choices[Math.Clamp(index, 0, choices.Count - 1)].Value;
+        ServerRules.Set(dialog.Settings, rule, value, dialog.HostedMode);
     }
 
     /// <summary>
     /// Selects option <paramref name="index"/> for the selected choice rule.
     /// </summary>
-    internal void SetChoice(int index)
-    {
-        var rule = Selected;
-        if (rule.Kind != ServerRuleKind.Choice || !Live(rule) || rule.Choices is not { Count: > 0 } choices) return;
+    internal void SetChoice(int index) => SetChoice(Selected, index);
 
-        string value = choices[Math.Clamp(index, 0, choices.Count - 1)].Value;
-        ServerRules.Set(dialog.Settings, rule, value);
+    /// <summary>
+    /// Sets the typed value for number or text <paramref name="rule"/>.
+    /// </summary>
+    internal void SetTyped(ServerRule rule, string text)
+    {
+        if (rule.Kind is ServerRuleKind.Switch or ServerRuleKind.Choice || !Live(rule)) return;
+
+        if (rule == Selected) dialog.SetText(ValueBox, text);
+        ServerRules.Set(dialog.Settings, rule, text, dialog.HostedMode);
     }
 
     /// <summary>
     /// The box was typed in: its text is the selected rule's value (checked when the game is hosted, <see cref="ServerRules.Invalid"/>).
     /// </summary>
-    internal void Typed(string text)
-    {
-        var rule = Selected;
-        if (rule.Kind is ServerRuleKind.Switch or ServerRuleKind.Choice || !Live(rule)) return;
-
-        dialog.SetText(ValueBox, text);
-        ServerRules.Set(dialog.Settings, rule, text);
-    }
+    internal void Typed(string text) => SetTyped(Selected, text);
 
     /// <summary>
     /// An event of the page's widgets in the Faithful UI: a rule picked, the switch pressed, or the box typed in. False for another widget's.
@@ -183,14 +201,17 @@ sealed class ServerRulesPage(MultiplayerDialog dialog, PlayerInterface player)
     }
 
     /// <summary>
-    /// The list: a rule and its value a row, in the rules' own order.
+    /// The list: only the rules applicable to the chosen mode, in the rules' own order.
     /// </summary>
     void BindList(UiBindings b)
     {
         float scale = player.UiScale;
         b.Columns[ListName] = [new(Loc.Tr("Rule"), 170 * scale, MyGuiResizingPolicy.Fill), new(Loc.Tr("Value"), 150 * scale)];
         b.Sorts[ListName] = (0, true);
-        var rows = ServerRules.All.Select(Row).ToList();
+        var visible = ServerRules.All.Where(Live).ToList();
+        if (visible.Count > 0 && visible.All(rule => rule.Key != _selected)) Select(visible[0].Key);
+
+        var rows = visible.Select(Row).ToList();
         b.Lists[ListName] = rows;
         b.SelectedItems[ListName] = rows.FindIndex(row => row.Id == _selected);
     }
@@ -236,7 +257,8 @@ sealed class ServerRulesPage(MultiplayerDialog dialog, PlayerInterface player)
             return;
         }
 
-        b.Text[ValueLabel] = rule.Default.Length > 0 ? Loc.Tr("Value (default {1})", rule.Default) : Loc.Tr("Value");
+        string fallback = rule.DefaultFor(dialog.HostedMode);
+        b.Text[ValueLabel] = fallback.Length > 0 ? Loc.Tr("Value (default {1})", fallback) : Loc.Tr("Value");
     }
 
     #endregion

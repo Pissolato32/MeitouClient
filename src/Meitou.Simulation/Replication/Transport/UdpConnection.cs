@@ -39,6 +39,11 @@ public sealed class UdpConnection : IConnection
     readonly ByteBudget _outbound;
 
     /// <summary>
+    /// The datagrams waiting in the library's queue at the last read of <see cref="StalledFor"/>.
+    /// </summary>
+    int _datagramsWaiting;
+
+    /// <summary>
     /// The messages received.
     /// </summary>
     readonly MessageQueue _inbound = new(int.MaxValue);
@@ -67,6 +72,11 @@ public sealed class UdpConnection : IConnection
     /// Message bytes taken by <see cref="TryReceive"/>.
     /// </summary>
     long _bytesReceived;
+
+    /// <summary>
+    /// Who is offered an unreliable message before it is queued (<see cref="UnreliableReceived"/>).
+    /// </summary>
+    UnreliableHandler? _unreliableReceived;
 
     /// <summary>
     /// The last round trip the library measured, in milliseconds.
@@ -136,14 +146,45 @@ public sealed class UdpConnection : IConnection
     public int QueuedBytes => _outbound.Bytes;
 
     /// <summary>
-    /// How long the unacknowledged bytes have waited without any being acknowledged.
+    /// How long the unacknowledged bytes have waited without any being acknowledged. A message's bytes are released only once all of it is
+    /// acknowledged, which takes a large one on a slow link longer than a stall may last, so datagrams leaving the library's queue (its window moves on
+    /// as they are acknowledged) between two reads count too.
     /// </summary>
-    public TimeSpan StalledFor => _outbound.StalledFor;
+    public TimeSpan StalledFor
+    {
+        get
+        {
+            int waiting = _peer.GetPacketsCountInReliableQueue(0, true);
+            if (waiting < Interlocked.Exchange(ref _datagramsWaiting, waiting)) _outbound.MarkProgress();
+
+            return _outbound.StalledFor;
+        }
+    }
 
     /// <summary>
     /// Message bytes the peer acknowledged.
     /// </summary>
     public long BytesSent => Interlocked.Read(ref _bytesSent);
+
+    /// <summary>
+    /// Age of the last received UDP packet including transport control traffic.
+    /// </summary>
+    internal double PacketAgeMs => _peer.TimeSinceLastPacket;
+
+    /// <summary>
+    /// Finds peer statistics even when the link is wrapped for latency simulation.
+    /// </summary>
+    internal static UdpConnection? Of(IConnection connection) => connection switch
+    {
+        UdpConnection udp => udp,
+        DelayedConnection delayed => Of(delayed.Inner),
+        _ => null,
+    };
+
+    /// <summary>
+    /// Cumulative outbound packet loss reported by LiteNetLib for this peer.
+    /// </summary>
+    internal long PacketLoss => _peer.Statistics.PacketLoss;
 
     /// <summary>
     /// Message bytes taken by <see cref="TryReceive"/>.
@@ -180,6 +221,13 @@ public sealed class UdpConnection : IConnection
 
         _peer.Send(message, 0, DeliveryMethod.Unreliable);
         return true;
+    }
+
+    /// <inheritdoc />
+    public UnreliableHandler? UnreliableReceived
+    {
+        get => Volatile.Read(ref _unreliableReceived);
+        set => Volatile.Write(ref _unreliableReceived, value);
     }
 
     /// <summary>
@@ -229,7 +277,7 @@ public sealed class UdpConnection : IConnection
         var bytes = reader.GetRemainingBytesSpan();
         if (method == DeliveryMethod.Unreliable)
         {
-            if (bytes.Length <= IConnection.MaxUnreliableBytes && _inbound.Bytes <= _options.MaxInboundBytes / 2) _inbound.TryWrite(bytes);
+            OnUnreliable(bytes);
             return;
         }
 
@@ -238,6 +286,22 @@ public sealed class UdpConnection : IConnection
         if (bytes.Length > IConnection.MaxMessageBytes) Close($"message of {bytes.Length} bytes");
         else if (_inbound.Bytes > _options.MaxInboundBytes) Close("receive queue full");
         else _inbound.TryWrite(bytes);
+    }
+
+    /// <summary>
+    /// An unreliable message: taken by <see cref="UnreliableReceived"/> at once, else queued while there is room.
+    /// </summary>
+    void OnUnreliable(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length > IConnection.MaxUnreliableBytes) return;
+
+        if (UnreliableReceived?.Invoke(bytes) == true)
+        {
+            Interlocked.Add(ref _bytesReceived, bytes.Length);
+            return;
+        }
+
+        if (_inbound.Bytes <= _options.MaxInboundBytes / 2) _inbound.TryWrite(bytes);
     }
 
     /// <summary>

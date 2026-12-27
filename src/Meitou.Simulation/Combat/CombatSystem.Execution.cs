@@ -34,7 +34,7 @@ public sealed partial class CombatSystem
         float str = Eff(ac, StatsEnumerated.Strength);
         var packet = fighter.Unarmed
             ? DamageFormulas.UnarmedPacket(UnarmedRating(world, a, ac, fighter), ac.Stats.ScaledToughness, str, fighter.FistsItem, kind,
-                race.StringId, fighter.DamageOutput, _combat)
+                race.StringId, fighter.DamageOutput, _combat, LimbUnarmedBonus(world, ac.Medical))
             : DamageFormulas.Packet(skill, Eff(ac, StatsEnumerated.Dexterity), str, fighter.Weapon!, kind, race.StringId,
                 fighter.DamageOutput, _combat);
         if (!world.CombatHitFilters.Pass(world, CombatHitSource.Execution, table.IdOf(a), table.IdOf(d), 0, blow, true, ref packet)) return false;
@@ -50,7 +50,7 @@ public sealed partial class CombatSystem
             ? HitResolver.LandLethal(medical, ctx, DebugCheats.OnePunchDamage, false, false, events)
             : HitResolver.LandDetailed(medical, ctx, packet, armour, cover, toughness, false, false, _combat, events);
         Bodies.HealthObservers.After(world, d, Bodies.HealthChangeKind.Hit);
-        FloatHit(world, d, dc, ac.IsPlayer, part, damage, absorbed);
+        FloatHit(world, d, dc, ac.IsPlayer, ac.Faction, part, damage, absorbed);
 
         ref var dSlot = ref _write[d];
         dSlot.Taken++;

@@ -75,10 +75,10 @@ public sealed partial class ProductionSystem
     readonly List<(TownBuilding Building, TownLayoutBuilding? Piece, int Owner)> _townWaiting = [];
 
     /// <summary>
-    /// The ruins, the towns' building lists and the bought houses the layout objects' machines were last checked against
+    /// The ruins, the towns' building lists, the bought houses and the standing camps the layout and camp machines were last checked against
     /// (<see cref="DropGonePieces"/>).
     /// </summary>
-    (long Ruins, int Buildings, long Bought) _piecesChecked = (-1, -1, -1);
+    (long Ruins, int Buildings, long Bought, long Camps) _piecesChecked = (-1, -1, -1, -1);
 
     /// <summary>
     /// The layout objects whose machine went with a ruin or a new layout: one made again is new, not the save's (<see cref="RestorePiece"/>).
@@ -140,7 +140,8 @@ public sealed partial class ProductionSystem
         if (TownWorkSite(id) is { } known) return known;
 
         string key = id[TownWorkPrefix.Length..];
-        if (TownBuildingOf(key) is { } found ? world.Fixtures.IsDestroyed(found.Building) : !IsUsedPiece(world, key)) return null;
+        if (TownBuildingOf(key) is { } found ? world.Fixtures.IsDestroyed(found.Building) : !IsUsedPiece(world, key) && !IsUsedCamp(world, key))
+            return null;
 
         TownWork(world, key);
         return TownWorkSite(id);
@@ -153,6 +154,13 @@ public sealed partial class ProductionSystem
     bool IsUsedPiece(World world, string key) =>
         TownPieceOf(key) is { } found && Data(found.Piece.RecordId) is { OperableInTown: true }
         && !world.Fixtures.IsDestroyed(found.House) && !world.Fixtures.IsEmptied(found.House.Key);
+
+    /// <summary>
+    /// Whether <paramref name="key"/> names a standing camp building (a nest's campfire or other operable machine, <see cref="NestBuildings"/>)
+    /// that a player's order works at.
+    /// </summary>
+    bool IsUsedCamp(World world, string key) =>
+        world.NestBuildings.Find(key) is { } camp && Data(camp.Piece.Record) is { OperableInTown: true };
 
     /// <summary>
     /// The complete site of the machine the loot order (26) names (<see cref="MachineSite"/>), a town's made on the first order
@@ -285,16 +293,16 @@ public sealed partial class ProductionSystem
     }
 
     /// <summary>
-    /// The machine of a town building or of a layout object of one by its key (<see cref="TownLayoutBuilding.Id"/>), made on the first call
-    /// (<see cref="TownWork"/>, <see cref="PieceWork"/>); null for a key naming neither, one that is no machine, or an object of a ruin (which holds
-    /// none, <see cref="DropGonePieces"/>). Serial phases only.
+    /// The machine of a town building, of a layout object of one (<see cref="TownLayoutBuilding.Id"/>), or of a standing camp building
+    /// (<see cref="NestPiece.Id"/>), made on the first call (<see cref="TownWork"/>, <see cref="PieceWork"/>, <see cref="CampWork"/>); null for a
+    /// key naming none, one that is no machine, or an object of a ruin (which holds none, <see cref="DropGonePieces"/>). Serial phases only.
     /// </summary>
     public Machine? TownWork(World world, string key)
     {
         if (TownBuildingOf(key) is { } found) return TownWork(world, found.Building, found.Owner);
-        if (TownPieceOf(key) is not { } piece || world.Fixtures.IsDestroyed(piece.House)) return null;
+        if (TownPieceOf(key) is { } piece) return world.Fixtures.IsDestroyed(piece.House) ? null : PieceWork(world, piece.House, piece.Piece, piece.Owner);
 
-        return PieceWork(world, piece.House, piece.Piece, piece.Owner);
+        return world.NestBuildings.Find(key) is { } camp ? CampWork(world, camp.Piece, camp.Owner) : null;
     }
 
     /// <summary>
@@ -356,6 +364,35 @@ public sealed partial class ProductionSystem
     }
 
     /// <summary>
+    /// The machine of a standing camp building (a nest's campfire or other machine, <see cref="NestBuildings"/>), as <see cref="PieceWork"/> makes a
+    /// layout object's: complete, owned by the camp's faction, id <c>townwork:&lt;piece id&gt;</c>. Serial phases only.
+    /// </summary>
+    Machine? CampWork(World world, NestPiece piece, int owner)
+    {
+        string id = TownWorkPrefix + piece.Id;
+        if (world.Machines.Find(id) is { } known) return known;
+        if (!_townWorkSites.TryGetValue(id, out var site))
+        {
+            _townWorkSites[id] = site = new BuildSite
+            {
+                Id = id,
+                Record = piece.Record,
+                Name = _db.Find(piece.Record)?.Name ?? "",
+                Position = piece.Position,
+                Owner = owner,
+                Materials = [],
+                Complete = true,
+                Rotation = piece.Rotation,
+                Parent = piece.OnHome ? piece.Home : null,
+                Outside = piece.Outside,
+            };
+            SiteSourcesChanged();
+        }
+
+        return Made(world, site, static _ => { });
+    }
+
+    /// <summary>
     /// A layout object's new machine takes its saved entry (<see cref="RestorePieceMachine"/>), unless the object was destroyed since the load: the
     /// one a house stood up again or laid out anew makes is new.
     /// </summary>
@@ -395,6 +432,12 @@ public sealed partial class ProductionSystem
     }
 
     /// <summary>
+    /// Most town machines created per tick outside the loading screen (<see cref="TownMachines"/>), so registering a large town spreads its
+    /// machine initialization across a few ticks instead of spiking one frame.
+    /// </summary>
+    const int TownMachinesBudget = 8;
+
+    /// <summary>
     /// Every registered town's buildings that are machines get them (serial): the original makes every building of a loaded zone as its class,
     /// ProductionBuilding and FarmBuilding among them, with its production state from the saved GAMESTATE_BUILDING, so a mine's output and a farm's
     /// crop are there from the start for its workers, the player's loot and the AI's input finder; a farm grows and an unattended producer (an
@@ -418,7 +461,21 @@ public sealed partial class ProductionSystem
         }
 
         if (registered) JobMachines(world);
-        if (_townWaiting.Count > 0) _townWaiting.RemoveAll(w => MadeTownMachine(world, w.Building, w.Piece, w.Owner));
+        if (_townWaiting.Count == 0) return;
+
+        int budget = world.LoadingScreen ? int.MaxValue : TownMachinesBudget;
+        int made = 0, write = 0;
+        for (int i = 0; i < _townWaiting.Count; i++)
+        {
+            var w = _townWaiting[i];
+            if (made < budget && MadeTownMachine(world, w.Building, w.Piece, w.Owner))
+            {
+                made++;
+                continue;
+            }
+            _townWaiting[write++] = w;
+        }
+        if (write < _townWaiting.Count) _townWaiting.RemoveRange(write, _townWaiting.Count - write);
     }
 
     /// <summary>
@@ -430,7 +487,7 @@ public sealed partial class ProductionSystem
     /// </summary>
     void DropGonePieces(World world, PopulationData data)
     {
-        var seen = (world.Fixtures.RuinsRevision, data.BuildingsRevision, world.Fixtures.EmptiedRevision);
+        var seen = (world.Fixtures.RuinsRevision, data.BuildingsRevision, world.Fixtures.EmptiedRevision, world.NestBuildings.Revision);
         if (seen == _piecesChecked) return;
         _piecesChecked = seen;
 
@@ -473,17 +530,21 @@ public sealed partial class ProductionSystem
     }
 
     /// <summary>
-    /// Whether a town machine site is a layout object's that is gone: no longer in its house's layouts (another record or place under its id) or
-    /// its house is a ruin.
+    /// Whether a town machine site is a layout object's or camp building's that is gone: no longer in its house's layouts or standing camps
+    /// (another record or place under its id), or its house is a ruin or bought; or a building's that a replaced town's swap made another one
+    /// (<see cref="Data.World.TownSwaps"/>).
     /// </summary>
     bool IsPieceGone(World world, string id, BuildSite site)
     {
         string key = id[TownWorkPrefix.Length..];
-        if (!key.Contains('/')) return false;
-        if (TownPieceOf(key) is not { } found) return true;
+        if (TownBuildingOf(key) is { } stands) return stands.Building.BuildingId != site.Record;
+        if (TownPieceOf(key) is { } found)
+            return found.Piece.RecordId != site.Record || found.Piece.Position != site.Position || world.Fixtures.IsDestroyed(found.House)
+                || world.Fixtures.IsEmptied(found.House.Key);
+        if (world.NestBuildings.Find(key) is { } camp)
+            return camp.Piece.Record != site.Record || camp.Piece.Position != site.Position;
 
-        return found.Piece.RecordId != site.Record || found.Piece.Position != site.Position || world.Fixtures.IsDestroyed(found.House)
-            || world.Fixtures.IsEmptied(found.House.Key);
+        return true;
     }
 
     /// <summary>
@@ -724,13 +785,13 @@ public sealed partial class ProductionSystem
 
         if (m.Data.IsTraining)
         {
-            m.Operators++;
+            CountOperators(m, m.Operators + 1);
             cold.Operating = true;
             TrainingXp(world, cold, m.Data, dt);
             return true;
         }
 
-        m.Operators++;
+        CountOperators(m, m.Operators + 1);
         cold.Operating = WorkStep(world, slot, cold, m, dt, _researchWork);
         if (m.Farm is null || cold.Operating) OperatingXp(world, cold, m.Data.Stat, dt);
         return true;

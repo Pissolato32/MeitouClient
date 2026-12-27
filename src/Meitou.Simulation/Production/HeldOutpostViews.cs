@@ -11,7 +11,8 @@ namespace Meitou.Simulation.Production;
 sealed class HeldOutpostViews
 {
     /// <summary>
-    /// The ticks between two looks for the held outposts (one game second).
+    /// The ticks between two looks for the held outposts (one game second), counted from tick 0 so every faction looks on the same tick and the walk
+    /// over the buildings (<see cref="TownLookup.CollectPlotOutposts"/>) serves them all.
     /// </summary>
     const long LookTicks = 30;
 
@@ -26,9 +27,9 @@ sealed class HeldOutpostViews
     readonly HashSet<int> _next = [];
 
     /// <summary>
-    /// The tick of the last look; long.MinValue / 2 before the first (far back, and the time since it does not overflow).
+    /// The tick of the last look; -1 before the first.
     /// </summary>
-    long _lookedAt = long.MinValue / 2;
+    long _lookedAt = -1;
 
     /// <summary>
     /// Whether the last look found other outposts than the one before.
@@ -48,7 +49,7 @@ sealed class HeldOutpostViews
     /// <summary>
     /// Whether this faction's look is due on <paramref name="world"/>'s current tick.
     /// </summary>
-    internal bool NeedsLook(World world) => world.Tick - _lookedAt >= LookTicks || world.Tick < _lookedAt;
+    internal bool NeedsLook(World world) => _lookedAt < 0 || world.Tick / LookTicks != _lookedAt / LookTicks;
 
     /// <summary>
     /// Whether <paramref name="faction"/> holds a house in another faction's outpost, looked for again once <see cref="LookTicks"/> have passed;
@@ -69,9 +70,45 @@ sealed class HeldOutpostViews
         if (_published is { } last && !_changed && ReferenceEquals(last.Levels, levels) && ReferenceEquals(last.Outposts, outposts)) return last.List;
 
         _changed = false;
-        IReadOnlyList<OutpostSnapshot> list = _held.Count == 0 ? levels : [.. levels, .. outposts.Where(o => _held.Contains(o.Number))];
+        IReadOnlyList<OutpostSnapshot> list = _held.Count == 0 ? levels : Combine(levels, outposts);
+        if (_published is { } prev && SameOutposts(prev.List, list))
+        {
+            _published = (levels, outposts, prev.List);
+            return prev.List;
+        }
+
         _published = (levels, outposts, list);
         return list;
+    }
+
+    /// <summary>
+    /// Builds the combined list of <paramref name="levels"/> followed by each outpost in <paramref name="outposts"/> whose number is held.
+    /// </summary>
+    List<OutpostSnapshot> Combine(IReadOnlyList<OutpostSnapshot> levels, IReadOnlyList<OutpostSnapshot> outposts)
+    {
+        var list = new List<OutpostSnapshot>(levels.Count + _held.Count);
+        for (int i = 0; i < levels.Count; i++) list.Add(levels[i]);
+        for (int i = 0; i < outposts.Count; i++)
+        {
+            if (_held.Contains(outposts[i].Number)) list.Add(outposts[i]);
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// Whether two outpost lists contain identical snapshots in order, allowing the previous list reference to survive unrelated outpost updates.
+    /// </summary>
+    static bool SameOutposts(IReadOnlyList<OutpostSnapshot> a, IReadOnlyList<OutpostSnapshot> b)
+    {
+        if (a.Count != b.Count) return false;
+
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (!Equals(a[i], b[i])) return false;
+        }
+
+        return true;
     }
 
     /// <summary>

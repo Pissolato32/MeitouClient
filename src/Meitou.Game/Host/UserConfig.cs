@@ -65,7 +65,7 @@ enum RunSpeedLabelMode
 }
 
 /// <summary>
-/// Whose frame generation the Frame generation setting turns on (<see cref="UserConfig.FrameGenerationVendor"/>): AMD's FSR 3 or NVIDIA's DLSS.
+/// Whose frame generation the Frame generation setting turns on (<see cref="UserConfig.FrameGenerationVendor"/>): AMD's FSR 3 or FSR 4, or NVIDIA's DLSS.
 /// </summary>
 enum FrameGenerationVendor
 {
@@ -76,7 +76,11 @@ enum FrameGenerationVendor
     /// <summary>
     /// NVIDIA's DLSS frame generation through Streamline.
     /// </summary>
-    Dlss
+    Dlss,
+    /// <summary>
+    /// AMD's FSR 4 machine-learning frame generation.
+    /// </summary>
+    Fsr4
 }
 
 /// <summary>
@@ -142,16 +146,16 @@ sealed class UserConfig
     /// retyped or read with a new meaning, and convert older files in <see cref="Migrate"/>. A Tab panel slider whose numbering changes
     /// takes a new label instead (<c>WorldFrame.UpscalerSliders</c>), so its old value is not misread.
     /// </summary>
-    public const int CurrentVersion = 12;
+    public const int CurrentVersion = 14;
     /// <summary>
     /// The default of <see cref="CharacterFlightSeconds"/>, and the distance from the view a squad member must be past for a double click to
     /// fly there.
     /// </summary>
     public const float DefaultFlightSeconds = 2, FlightDistance = 10000;
     /// <summary>
-    /// <see cref="AttackSlots"/>'s Faithful value (the game's 1) and its Meitou value.
+    /// <see cref="AttackSlots"/>'s Faithful value, the loaded game data's own number (1 in the base game, more under some mods), and its Meitou value.
     /// </summary>
-    public const int FaithfulAttackSlots = 1, MeitouAttackSlots = 3;
+    public const int FaithfulAttackSlots = 0, MeitouAttackSlots = 3;
     /// <summary>
     /// The Controls slider's range of <see cref="CameraRotateSpeed"/> (the original's 2 … 50).
     /// </summary>
@@ -188,11 +192,21 @@ sealed class UserConfig
     /// Default voice activation threshold (<see cref="VoiceThreshold"/>).
     /// </summary>
     public const float DefaultVoiceThreshold = 0.12f;
+
+    /// <summary>
+    /// Default indoor/outdoor voice muffling strength (<see cref="VoiceInteriorMuffle"/>): 30% (slight muffling across building walls).
+    /// </summary>
+    public const float DefaultVoiceInteriorMuffle = 0.30f;
     /// <summary>
     /// The range and default of <see cref="PlayerTagRange"/>: horizontal units from the viewer's living characters within which another clan's
     /// overhead name tags show in multiplayer (0 hides them).
     /// </summary>
     public const float MinPlayerTagRange = 0, MaxPlayerTagRange = 3000, DefaultPlayerTagRange = 3000;
+    /// <summary>
+    /// The range and default of <see cref="PlayerTagDots"/>: on-screen player character threshold above which overlapping multiplayer name tags
+    /// collapse to small faction dots (0 = always, <see cref="MaxPlayerTagDots"/> = off, default 20).
+    /// </summary>
+    public const int MinPlayerTagDots = 0, MaxPlayerTagDots = 105, DefaultPlayerTagDots = 20;
     /// <summary>
     /// The Advanced settings' player squad and faction cap sliders: the server caps' range (<see cref="Simulation.ServerScaling.MaxCharacterCap"/>), with
     /// the base game's CONSTANTS values (30, 20, 10) as defaults.
@@ -229,15 +243,14 @@ sealed class UserConfig
     [BenchmarkNeutral]
     public bool VSync { get; set; }
     /// <summary>
-    /// Frame generation: a generated frame between each two rendered ones, by <see cref="FrameGenerationVendor"/>: FSR 3's frame-interpolation
-    /// swapchain (Windows, Proton and Linux, needs <c>amd_fidelityfx_vk.dll</c> / <c>libamd_fidelityfx_vk.so</c>) or DLSS's through Streamline
-    /// (<c>FrameGeneration</c>). Off by default; followed while the game runs, on, off and from one vendor to the other, without a restart
+    /// Frame generation: a generated frame between each two rendered ones, by <see cref="FrameGenerationVendor"/>. FSR 3 and FSR 4 use
+    /// AMD's Vulkan replacement swapchain, and DLSS uses Streamline. Off by default; followed while the game runs without a restart
     /// (<c>GameLoop.FollowFrameGeneration</c>).
     /// </summary>
     public bool FrameGeneration { get; set; }
 
     /// <summary>
-    /// HDR10 output where the display offers it (read at start-up; not with frame generation; docs/render-post.md "HDR output"). Off by default.
+    /// HDR10 output where the display offers it (followed while the game runs; docs/render-post.md "HDR output"). Off by default.
     /// </summary>
     [BenchmarkNeutral]
     public bool Hdr { get; set; }
@@ -267,7 +280,7 @@ sealed class UserConfig
     public float HdrPeakNits { get; set; } = 1000;
 
     /// <summary>
-    /// Whose frame generation <see cref="FrameGeneration"/> turns on: FSR 3 (the default) or DLSS (Windows, RTX 40 or later, through Streamline).
+    /// Whose frame generation <see cref="FrameGeneration"/> turns on: FSR 3 (the default), DLSS (Windows, RTX 40 or later, through Streamline), or FSR 4.
     /// </summary>
     public FrameGenerationVendor FrameGenerationVendor { get; set; }
 
@@ -277,14 +290,22 @@ sealed class UserConfig
     [JsonIgnore]
     public Rendering.Post.FrameGenerationMethod FrameGenerationMethod
     {
-        get => !FrameGeneration ? Rendering.Post.FrameGenerationMethod.Off
-            : FrameGenerationVendor == FrameGenerationVendor.Dlss ? Rendering.Post.FrameGenerationMethod.Dlss
-                : Rendering.Post.FrameGenerationMethod.Fsr;
+        get => !FrameGeneration ? Rendering.Post.FrameGenerationMethod.Off : FrameGenerationVendor switch
+        {
+            FrameGenerationVendor.Dlss => Rendering.Post.FrameGenerationMethod.Dlss,
+            FrameGenerationVendor.Fsr4 => Rendering.Post.FrameGenerationMethod.Fsr4,
+            _ => Rendering.Post.FrameGenerationMethod.Fsr,
+        };
         set
         {
             FrameGeneration = value != Rendering.Post.FrameGenerationMethod.Off;
             if (FrameGeneration)
-                FrameGenerationVendor = value == Rendering.Post.FrameGenerationMethod.Dlss ? FrameGenerationVendor.Dlss : FrameGenerationVendor.Fsr;
+                FrameGenerationVendor = value switch
+                {
+                    Rendering.Post.FrameGenerationMethod.Dlss => FrameGenerationVendor.Dlss,
+                    Rendering.Post.FrameGenerationMethod.Fsr4 => FrameGenerationVendor.Fsr4,
+                    _ => FrameGenerationVendor.Fsr,
+                };
         }
     }
     /// <summary>
@@ -480,6 +501,11 @@ sealed class UserConfig
     [BenchmarkNeutral]
     public bool LevelEditorShortcutHintSeen { get; set; }
     /// <summary>
+    /// The mod the level editor saves into, by name; empty for the one Meitou makes (docs/game/level-editor.md "Save Mod").
+    /// </summary>
+    [BenchmarkNeutral]
+    public string LevelEditorMod { get; set; } = "";
+    /// <summary>
     /// The unit of the run speed in the information panel (Interface settings): mph as the game, or km/h; weapon ranges and bolt velocities follow it
     /// (yards and ft/s with mph, metres and m/s with km/h, <see cref="Ui.WeaponUnits"/>).
     /// </summary>
@@ -552,6 +578,12 @@ sealed class UserConfig
     [BenchmarkNeutral]
     public float PlayerTagRange { get; set; } = DefaultPlayerTagRange;
     /// <summary>
+    /// On-screen player character threshold above which overlapping multiplayer overhead name tags collapse to small faction dots (Interface
+    /// settings, <see cref="MinPlayerTagDots"/> = always … <see cref="MaxPlayerTagDots"/> = off; default <see cref="DefaultPlayerTagDots"/>).
+    /// </summary>
+    [BenchmarkNeutral]
+    public int PlayerTagDots { get; set; } = DefaultPlayerTagDots;
+    /// <summary>
     /// Highlights a squad member's portrait while the character is idle (Interface settings, off by default).
     /// </summary>
     [BenchmarkNeutral]
@@ -562,6 +594,13 @@ sealed class UserConfig
     /// </summary>
     [BenchmarkNeutral]
     public bool ShowWorldRoads { get; set; }
+
+    /// <summary>
+    /// Draws player town limits as a white ground circle with a fading vertical wall in build mode and when hovering the town panel (Interface
+    /// settings and Meitou UI build mode, on by default).
+    /// </summary>
+    [BenchmarkNeutral]
+    public bool ShowTownLimits { get; set; } = true;
     /// <summary>
     /// The Meitou UI's windows, HUD and settings window open, close, slide, fade, glow and scroll at once and pulses hold steady (Interface
     /// settings, No animations; off by default; <see cref="Ui.Kit.KitMotion.Instant"/>).
@@ -573,6 +612,12 @@ sealed class UserConfig
     /// open.
     /// </summary>
     public bool FeedbackButton { get; set; } = true;
+    /// <summary>
+    /// Check the player's submitted GitHub feedback issues for new comments or state changes on the main menu (Interface settings, default on;
+    /// <see cref="FeedbackActivity"/>).
+    /// </summary>
+    [BenchmarkNeutral]
+    public bool FeedbackCheckActivity { get; set; } = true;
 
     /// <summary>
     /// Share the current activity with the local Discord desktop client.
@@ -588,6 +633,28 @@ sealed class UserConfig
     /// only an admin's still does.
     /// </summary>
     public bool ChatPings { get; set; } = true;
+    /// <summary>
+    /// Whether this player's chat lines may be sent to a server's translation service for players of other languages (Interface settings, default
+    /// on; docs/replication.md "Chat translation").
+    /// </summary>
+    public bool ChatTranslateMine { get; set; } = true;
+    /// <summary>
+    /// Whether a server that translates chat sends this player translations of others' lines into the game's language (Interface settings,
+    /// default on).
+    /// </summary>
+    public bool ChatShowTranslations { get; set; } = true;
+    /// <summary>
+    /// Whether the multiplayer chat panel is collapsed to its compact toggle button (both UIs; default expanded).
+    /// </summary>
+    public bool ChatCollapsed { get; set; }
+    /// <summary>
+    /// Saved width of the Faithful UI chat panel as a fraction of the screen width (null: default).
+    /// </summary>
+    public float? FaithfulChatWidth { get; set; }
+    /// <summary>
+    /// Saved height of the Faithful UI chat panel as a fraction of the screen height (null: default).
+    /// </summary>
+    public float? FaithfulChatHeight { get; set; }
     /// <summary>
     /// The Meitou load window's Hide Kenshi saves tick: the base game's saves are left out of the list (off by default).
     /// </summary>
@@ -716,9 +783,16 @@ sealed class UserConfig
     /// </summary>
     public TickAheadMode TickAhead { get; set; } = TickAheadMode.Always;
     /// <summary>
-    /// How many enemies may swing at one target at once (Advanced settings, 1-5; plus the race's extra slots): Faithful 1 (the game's CONSTANTS, the
-    /// default), Meitou 3.
+    /// Drops the local simulation rate to 15 ticks per game second under sustained load (Display settings, next to <see cref="TickAhead"/>): on by
+    /// default on Medium quality and below, off on High and above.
     /// </summary>
+    public bool Downshift { get; set; }
+    /// <summary>
+    /// How many enemies may swing at one target at once (Advanced settings, 1-5; plus the race's extra slots): Faithful
+    /// <see cref="FaithfulAttackSlots"/> (the default, whatever the loaded CONSTANTS say), Meitou 3. A number chosen other than the
+    /// loaded data's holds over a mod's (<see cref="ChooseAttackSlots"/>).
+    /// </summary>
+    [WorldSetting]
     public int AttackSlots { get; set; } = FaithfulAttackSlots;
 
     /// <summary>
@@ -727,68 +801,98 @@ sealed class UserConfig
     /// </summary>
     public int? AttackSlotsOption =>
         AttackSlots == FaithfulAttackSlots ? null : Math.Clamp(AttackSlots, 1, Simulation.Combat.CombatSystem.MaxAttackSlots);
+
+    /// <summary>
+    /// The number the slider shows for <see cref="AttackSlots"/>: the chosen one, else <paramref name="loaded"/>, the loaded game data's.
+    /// </summary>
+    public int ShownAttackSlots(int loaded) => AttackSlotsOption ?? loaded;
+
+    /// <summary>
+    /// Chooses <paramref name="slots"/> attackers per target; the loaded game data's own number (<paramref name="loaded"/>) is the Faithful value, so
+    /// the setting keeps following the data.
+    /// </summary>
+    public void ChooseAttackSlots(int slots, int loaded) =>
+        AttackSlots = slots == loaded ? FaithfulAttackSlots : Math.Clamp(slots, 1, Simulation.Combat.CombatSystem.MaxAttackSlots);
     /// <summary>
     /// The off-screen switches (Advanced settings; Faithful off, Meitou on; docs/simulation.md "Off-screen tier"): roaming squads keep their
     /// characters off screen, hostile squads that meet off screen fight it out, a squad coming back has healed for the time away.
     /// </summary>
+    [WorldSetting]
     public bool KeepRoamers { get; set; } = true;
     /// <summary>
     /// Hostile squads that meet off screen fight it out (see <see cref="KeepRoamers"/>).
     /// </summary>
+    [WorldSetting]
     public bool OffscreenFights { get; set; } = true;
     /// <summary>
     /// A squad coming back has healed for the time away (see <see cref="KeepRoamers"/>).
     /// </summary>
+    [WorldSetting]
     public bool OffscreenHealing { get; set; } = true;
     /// <summary>
     /// Campaign data counts each <c>inherits from</c> ancestor once (Fixes settings; Faithful off: twice, as the game does, doubling inherited squad
     /// weights and follow-up chances).
     /// </summary>
+    [WorldSetting]
     public bool CampaignAncestorsOnce { get; set; } = true;
     /// <summary>
     /// A loaded raid goes on where it was: its phase, fight, arrival, announcement and carry clocks are read from the save (Fixes settings; off: they
-    /// start again at load, as the game does; read at load; <c>PopulationSettings.KeepCampaignClocks</c>, docs/formats/save.md "WAR_SAVESTATE").
+    /// start again at load, as the game does; <c>PopulationSystem.KeepCampaignClocks</c>, docs/formats/save.md "WAR_SAVESTATE").
     /// </summary>
+    [WorldSetting]
     public bool FixRaidClocks { get; set; } = true;
     /// <summary>
     /// An arrest's guard lifts a downed target only with a cage free for it and never from another carrier of his faction (Fixes settings; off: he
-    /// lifts either way, as the game does, and guards at a full station pass the same body round; read at load; <c>ArrestSettings.LiftFix</c>).
+    /// lifts either way, as the game does, and guards at a full station pass the same body round; <c>ArrestSystem.LiftFix</c>).
     /// </summary>
+    [WorldSetting]
     public bool FixArrestLifts { get; set; } = true;
     /// <summary>
     /// An arrest's guard who lost his target (his senses hold none of it once his fight stopped) gives the arrest up (Fixes settings; off: he takes
-    /// the fight up again however far the target is, as the game does; read at load; <c>ArrestSettings.LostFix</c>).
+    /// the fight up again however far the target is, as the game does; <c>ArrestSystem.LostFix</c>).
     /// </summary>
+    [WorldSetting]
     public bool FixArrestChases { get; set; } = true;
+    /// <summary>
+    /// A player released from a locked jail steps outside its door (<c>ArrestSystem.ReleaseOutsideFix</c>).
+    /// </summary>
+    [WorldSetting]
+    public bool FixJailExit { get; set; } = true;
     /// <summary>
     /// Wild animals and homeless squads keep their characters while their area is unloaded (Advanced settings; Faithful off: removed and made anew,
     /// as the game does).
     /// </summary>
+    [WorldSetting]
     public bool KeepWild { get; set; } = true;
     /// <summary>
     /// Town residents back after an hour or more unloaded are where their daily schedule puts them (Advanced settings; Faithful off: where they
     /// stood, as the game does).
     /// </summary>
+    [WorldSetting]
     public bool ResidentSchedule { get; set; } = true;
     /// <summary>
     /// A knocked-out character left lying near the player's squads stays when his squad or town unloads, split off as a carried one is (Advanced
     /// settings; Faithful off: he goes with them once out of view, as the game does; #1085).
     /// </summary>
+    [WorldSetting]
     public bool KeepDowned { get; set; } = true;
     /// <summary>
     /// A town away from the player's squads takes its override version (taken over, destroyed) as soon as the story allows (Advanced settings;
     /// Faithful off: only when the player comes near, as the game does).
     /// </summary>
+    [WorldSetting]
     public bool OffscreenOverrides { get; set; } = true;
     /// <summary>
     /// Farms, automatic machines and generators work in unloaded zones (Advanced settings; Faithful off: they stop there and farms catch up on load,
     /// as the game does).
     /// </summary>
+    [WorldSetting]
     public bool UnloadedProduction { get; set; } = true;
     /// <summary>
     /// A blow that destroys the head cuts it off, under the limbs' rule (Advanced settings; Faithful off: the game never does;
     /// docs/game/character-stats.md "Decapitation").
     /// </summary>
+    [WorldSetting]
     public bool Decapitation { get; set; } = true;
     /// <summary>
     /// A new ragdoll keeps the character's motion and the downing blow's push, its joints have soft limits and a relaxed pull, and a cut-off head is
@@ -813,15 +917,18 @@ sealed class UserConfig
     /// What the XP gains of the player's characters and faction are multiplied by (Advanced settings "Squad XP"; 1, as in the game;
     /// docs/game/character-stats.md "Levelling (XP)").
     /// </summary>
+    [WorldSetting]
     public float SquadXp { get; set; } = 1;
     /// <summary>
     /// A skill's own multiplier in place of <see cref="SquadXp"/> (Advanced settings, under "Squad XP"), by its STATS field name
     /// (<c>strength</c>, <c>attack</c>...; <see cref="SkillXp"/>); a skill not listed follows Squad XP.
     /// </summary>
+    [WorldSetting]
     public Dictionary<string, float> SquadSkillXp { get; set; } = [];
     /// <summary>
     /// What every other character's XP gains are multiplied by (Advanced settings "Others' XP"; 1, as in the game).
     /// </summary>
+    [WorldSetting]
     public float OthersXp { get; set; } = 1;
     /// <summary>
     /// The XP sliders' range (<see cref="SquadXp"/>, <see cref="OthersXp"/>): none to a thousand times the game's, as the XP mods allow.
@@ -831,11 +938,24 @@ sealed class UserConfig
     /// What every character's healing, stun recovery and blood recovery is multiplied by (Advanced settings "Healing rate"; 1, as in the game;
     /// docs/game/character-stats.md "Part tick").
     /// </summary>
+    [WorldSetting]
     public float HealingRate { get; set; } = 1;
     /// <summary>
     /// The Healing rate slider's range (<see cref="HealingRate"/>): a quarter to ten times the game's.
     /// </summary>
     public const float MinHealingRate = 0.25f, MaxHealingRate = 10;
+    /// <summary>
+    /// What a raised bed's (BF_BED, <c>sleepinbed</c>) healing bonus is multiplied by (Advanced settings "Bed healing"; 1, as in the game;
+    /// docs/game/character-stats.md "Beds").
+    /// </summary>
+    [WorldSetting]
+    public float BedHealRate { get; set; } = 1;
+    /// <summary>
+    /// What a bedroll's (BF_BED, <c>sleeponfloor</c>) healing bonus is multiplied by (Advanced settings "Bedroll healing"; 1, as in the game;
+    /// docs/game/character-stats.md "Beds").
+    /// </summary>
+    [WorldSetting]
+    public float BedrollHealRate { get; set; } = 1;
     /// <summary>
     /// How many characters and animals the player faction may recruit (Advanced settings "Max faction size", <see cref="MinSquadLimit"/> …
     /// <see cref="MaxSquadLimit"/>; null: the loaded CONSTANTS <c>max faction size</c>, 30 in the base game).
@@ -882,11 +1002,13 @@ sealed class UserConfig
     /// Faithful side is on, as the game lets animals pick up; off by default, Meitou;
     /// <c>PlayerSystem.AnimalsPickUp</c>).
     /// </summary>
+    [WorldSetting]
     public bool AnimalsPickUp { get; set; }
     /// <summary>
     /// Cage guards do not turn a caged member of their own faction into a slave (Advanced settings, a Meitou option; off by default, as the game
     /// enslaves them; <c>CaptiveSettings.SpareOwnFaction</c>).
     /// </summary>
+    [WorldSetting]
     public bool CagesSpareOwn { get; set; }
     /// <summary>
     /// Fixes of the game's own bugs (Fixes settings; on: fixed, off: as the game does; docs/audio.md): doors and gates sound when they break, a biome
@@ -908,221 +1030,291 @@ sealed class UserConfig
     /// <summary>
     /// A turret's gunner faces along the barrel as the gun turns (Fixes settings; off: toward the turret, as the game does).
     /// </summary>
+    [WorldSetting]
     public bool FixGunnerFacing { get; set; } = true;
     /// <summary>
     /// "ma badpunch"'s attack distance -4 reads as 4 (Fixes settings; off: as written, as the game does).
     /// </summary>
+    [WorldSetting]
     public bool FixPunchReach { get; set; } = true;
     /// <summary>
     /// Turrets and crossbowmen do not shoot a target inside another building they cannot see (Fixes settings; off: the line of fire alone decides,
     /// as the game does, and walls without collision above the knee let shots through).
     /// </summary>
+    [WorldSetting]
     public bool FixIndoorShots { get; set; } = true;
     /// <summary>
     /// A closed gate stops the lines of fire and bolts (Fixes settings; off by default: shots pass it, as the game's do; docs/game/combat.md "Line
     /// of fire and the hit shape").
     /// </summary>
+    [WorldSetting]
     public bool FixGateShots { get; set; }
     /// <summary>
     /// An animal fighting with a weapon drawn from its manufacturer (the Swamp Turtle) attacks with the elephant creature moves (Fixes settings;
     /// off: its weapon's moves, which its body cannot play, as the game does).
     /// </summary>
+    [WorldSetting]
     public bool FixAnimalMoves { get; set; } = true;
     /// <summary>
     /// An unarmed fighter whose only attacks need an arm that is out kicks instead (Fixes settings; off: it never strikes, as in the game).
     /// </summary>
+    [WorldSetting]
     public bool FixArmOutKick { get; set; } = true;
     /// <summary>
     /// A player gunner's turret harpoon that hits its target is an Assault, as an unprovoked attack is (Fixes settings; off: no crime, as the game
     /// does; docs/game/economy.md "Turret fire").
     /// </summary>
+    [WorldSetting]
     public bool FixTurretAssault { get; set; } = true;
     /// <summary>
     /// A bench with its table behind is sat facing away from it (Fixes settings; off: towards the world origin, as the game does;
     /// docs/game/ai-tasks.md "Town goals").
     /// </summary>
+    [WorldSetting]
     public bool FixBenchFacing { get; set; } = true;
     /// <summary>
     /// A seat playing a bed's clip is lain on at its nearest use node (Fixes settings; off: on its origin, across the bed, as the game does;
     /// docs/game/ai-tasks.md "Town goals").
     /// </summary>
+    [WorldSetting]
     public bool FixSeatBeds { get; set; } = true;
     /// <summary>
     /// A bed with no use nodes that shares its mattress part and clip with one that has some (a mod's copy of the base Bed) lies its sleeper at that
     /// bed's nodes (Fixes settings; off: on the bed's position marker, across the foot of the bed, as the game does; <c>World.BedNodeFix</c>).
     /// </summary>
+    [WorldSetting]
     public bool FixBedNodes { get; set; } = true;
     /// <summary>
     /// An NPC puts down a member of its own squad that came round on its shoulder and can walk, whatever its AI package (Fixes settings; off:
     /// only where the package lists the put-down goal, as the game does; docs/game/carry-loot.md "Goal 169").
     /// </summary>
+    [WorldSetting]
     public bool FixWokenCarry { get; set; } = true;
     /// <summary>
     /// The player's awake characters fight a kidnapper carrying one of them off (Fixes settings; off: nobody reacts, as in the game;
     /// docs/game/carry-loot.md "The kidnap victim flag").
     /// </summary>
+    [WorldSetting]
     public bool FixKidnapRescue { get; set; } = true;
     /// <summary>
     /// A follower under attack ends its follow order and fights back (Fixes settings; off: it keeps following until the followed character is
     /// attacked, as in the game; docs/game/ai-tasks.md "Precedence").
     /// </summary>
+    [WorldSetting]
     public bool FixFollowerDefence { get; set; } = true;
     /// <summary>
     /// A prisoner in a cage or on a pole plays only the fixture's pose (Fixes settings; off: it holds its wounds there, as the game does;
     /// docs/animation.md "Injury holds").
     /// </summary>
+    [WorldSetting]
     public bool FixPrisonPose { get; set; } = true;
     /// <summary>
     /// An animal in a cage or on a pole plays its idles (Fixes settings; off: a still frame, as the game does; docs/game/locks.md "Cages and beds").
     /// </summary>
+    [WorldSetting]
     public bool FixCagedAnimals { get; set; } = true;
     /// <summary>
     /// Guards' smuggling search and starving looters' food take reach into bags carried in the inventory grid (Fixes settings; off: only the grid
     /// and the worn backpack, as the game does; docs/game/dialogue.md "Conditions").
     /// </summary>
+    [WorldSetting]
     public bool FixBagSearch { get; set; } = true;
     /// <summary>
     /// A stolen ground pick-up is a Theft from the item's owner (Fixes settings; off: from the building the thief stands in, as the game does;
     /// docs/game/economy.md "Fencing, stealing and smuggling").
     /// </summary>
+    [WorldSetting]
     public bool FixPickUpTheft { get; set; } = true;
     /// <summary>
     /// A builder told to build a site it has no material for names the materials the site still owes (Fixes settings; off: "I don't have any
     /// building materials." whatever the site lacks, as the game says; docs/game/buildings-production.md "Missing-material speech").
     /// </summary>
+    [WorldSetting]
     public bool FixMissingMaterials { get; set; } = true;
     /// <summary>
     /// A builder fetching a material from a storage or a machine takes all the site still owes of it that fits and delivers it in one go (Fixes
     /// settings; off: 2 units a trip and one unit per delivery, as the game does; docs/game/buildings-production.md "Material delivery").
     /// </summary>
+    [WorldSetting]
     public bool FixFetchAll { get; set; } = true;
     /// <summary>
     /// A builder keeps what it fetched while its site needs work, and one with no room for a material ditches resources first (Fixes settings,
     /// <see cref="Simulation.World.KeepMaterialsFix"/>; off: the haul takes it back, and a full builder skips its builder job until it has room;
     /// docs/game/buildings-production.md "Hauling").
     /// </summary>
+    [WorldSetting]
     public bool FixKeepMaterials { get; set; } = true;
     /// <summary>
     /// Builders finish an upgrade whose materials are all delivered already (Fixes settings, <see cref="Simulation.World.CoveredUpgradeFix"/>; off:
     /// it stays unfinished, as in the game; docs/optional-fixes.md "Upgrades that owe nothing").
     /// </summary>
+    [WorldSetting]
     public bool FixCoveredUpgrade { get; set; } = true;
     /// <summary>
     /// A slave the player sets free stops obeying its owner, so it stays out of its cage (Fixes settings; off: it walks back in, as the game does;
     /// docs/optional-fixes.md "Freed slaves walk back into a cage").
     /// </summary>
+    [WorldSetting]
     public bool FixFreedSlaves { get; set; } = true;
     /// <summary>
     /// An NPC lying in its bed stays there for its bed hours, also after a load (Fixes settings, <see cref="Simulation.World.SleepersStayFix"/>;
     /// off: a goal that outscores the bed, as a leader's throne, gets it up, as the game does; docs/optional-fixes.md "Leaders get up from bed to
     /// reign").
     /// </summary>
+    [WorldSetting]
     public bool FixSleepersStay { get; set; } = true;
 
     /// <summary>
     /// Prefer free repair beds for rescued robots on the Fixes page.
     /// </summary>
+    [WorldSetting]
     public bool FixRepairBeds { get; set; } = true;
     /// <summary>
     /// A research queue entry can be dragged while a queued research waits on one that is neither finished nor queued, or stands ahead of the one it
     /// needs (Fixes settings, <see cref="Simulation.World.ResearchOrderFix"/>; off: such a queue refuses every drop, as the game does;
     /// docs/optional-fixes.md "Research queue stuck by a missing prerequisite").
     /// </summary>
+    [WorldSetting]
     public bool FixResearchOrder { get; set; } = true;
     /// <summary>
     /// An animal bodyguard keeps following its charge with its jobs switch off, as a person does (Fixes settings,
     /// <see cref="Simulation.World.AnimalStayCloseFix"/>; off: its Staying close stops with the switch, as the game does; docs/optional-fixes.md
     /// "Animal bodyguards stop with jobs off").
     /// </summary>
+    [WorldSetting]
     public bool FixAnimalStayClose { get; set; } = true;
     /// <summary>
     /// An animal lying in a bed gets out to fight when it is attacked or an enemy is near, as a person does (Fixes settings,
     /// <see cref="Simulation.World.AnimalBedFix"/>; off: it never gets out on its own and is hit freely, as in the game; docs/optional-fixes.md
     /// "Animals never leave a bed").
     /// </summary>
+    [WorldSetting]
     public bool FixAnimalBed { get; set; } = true;
     /// <summary>
     /// The members of a squad whose leader alone relaxes in a bar sit down in the bar with it (Fixes settings,
     /// <see cref="Simulation.World.RelaxWithLeaderFix"/>; off: they stand round the seated leader, as in the game; docs/optional-fixes.md
     /// "Squads stand by their relaxing leader").
     /// </summary>
+    [WorldSetting]
     public bool FixRelaxWithLeader { get; set; } = true;
     /// <summary>
     /// You can talk to someone even while a bystander is speaking a line at them (Fixes settings,
     /// <see cref="Simulation.World.TalkOverStarterFix"/>; off: clicking Talk does nothing until the bystander finishes talking, as the game does;
     /// docs/optional-fixes.md "Ambient lines block talking to their target").
     /// </summary>
+    [WorldSetting]
     public bool FixTalkOverStarter { get; set; } = true;
+    /// <summary>
+    /// Player replies to robot-only lines are hidden when the talker is neither a robot nor fitted with a robot limb (Fixes settings,
+    /// <see cref="Simulation.World.RobotReplyFix"/>; off: an organic talker whose squad includes a skeleton is offered those replies, as the game
+    /// does; docs/optional-fixes.md "Robot replies for organic talkers").
+    /// </summary>
+    [WorldSetting]
+    public bool FixRobotReply { get; set; } = true;
     /// <summary>
     /// A prisoner you free thanks you even while its last line to you is still showing (Fixes settings, <see cref="Simulation.World.FreedThanksFix"/>;
     /// off: it says nothing and stays put, as the game does; docs/optional-fixes.md "Freed prisoners talked to just before stay silent").
     /// </summary>
+    [WorldSetting]
     public bool FixFreedThanks { get; set; } = true;
     /// <summary>
     /// Characters kept fed by the game stop draining at their hunger floor instead of dipping below it and bouncing back every tick (Fixes settings,
     /// <see cref="Simulation.World.HungerFloorFix"/>; off: a slave at 100 hunger flickers between Starving and Hungry or Wounded, as in the game;
     /// docs/optional-fixes.md "Slave hunger flickers at the floor").
     /// </summary>
+    [WorldSetting]
     public bool FixHungerFloor { get; set; } = true;
     /// <summary>
     /// A building shop's restock clears non-unique items from every stock container in the shop, not only the ones that can hold its vendor lists
     /// (Fixes settings, <see cref="Simulation.World.ShopRestockClearFix"/>; off: containers the lists never fill keep items sold into them, as in
     /// the game; docs/optional-fixes.md "Sold items survive a shop restock").
     /// </summary>
+    [WorldSetting]
     public bool FixShopRestockClear { get; set; } = true;
     /// <summary>
     /// A slaver can pay for every character offered in the Selling Slaves window (Fixes settings, <see cref="Simulation.World.SlaveSaleFix"/>; off:
     /// its squad purse gates the sale, and base slavers carry none, as in the game; docs/optional-fixes.md "Slavers cannot pay for slaves").
     /// </summary>
+    [WorldSetting]
     public bool FixSlaveSale { get; set; } = true;
     /// <summary>
     /// An awake, non-friendly NPC victim of a failed stealth knock-out treats the attacker as an active threat (Fixes settings,
     /// <see cref="Simulation.World.StealthKoRetaliationFix"/>; off: neutral NPCs that book no crimes ignore missed attempts unless their speech
     /// triggers hostility, as in the game; docs/optional-fixes.md "Failed stealth KO ignored by neutral NPCs").
     /// </summary>
+    [WorldSetting]
     public bool FixStealthKoRetaliation { get; set; } = true;
     /// <summary>
     /// Robot races with a hunger rate, such as the Hive Queen, eat food and fetch it from storage (Fixes settings,
     /// <see cref="Simulation.World.HungryRobotsEatFix"/>; off: robot races never eat, so a captured or recruited Hive Queen starves;
     /// docs/optional-fixes.md "Hungry robots never eat").
     /// </summary>
+    [WorldSetting]
     public bool FixHungryRobotsEat { get; set; } = true;
     /// <summary>
     /// A hungry character whose bag has no room for the food a store would hand over eats a bite from the store (Fixes settings,
     /// <see cref="Simulation.World.FullBagStoreEatFix"/>; off: the take needs room, as in the game, so a bag filled with anything leaves the
     /// character idle and hungry; docs/optional-fixes.md "Full bags cannot eat from a food store").
     /// </summary>
+    [WorldSetting]
     public bool FixFullBagStoreEat { get; set; } = true;
+    /// <summary>
+    /// Fitted prosthetics add their <c>unarmed damage bonus</c> to martial arts attacks (Fixes settings,
+    /// <see cref="Simulation.World.LimbUnarmedDamageFix"/>; off: shown on the item tooltip but never applied, as in the game;
+    /// docs/optional-fixes.md "Prosthetic unarmed damage bonus does nothing").
+    /// </summary>
+    [WorldSetting]
+    public bool FixLimbUnarmedDamage { get; set; } = true;
+    /// <summary>
+    /// The player's dogs play with severed limbs near their squad and leave them alone on Hold (Fixes settings,
+    /// <see cref="Simulation.World.DogPlayLeashFix"/>; off: they run off far with a limb whatever their orders, as in the game;
+    /// docs/optional-fixes.md "Dogs run off with limbs").
+    /// </summary>
+    [WorldSetting]
+    public bool FixDogPlayLeash { get; set; } = true;
+    /// <summary>
+    /// A worker emptying a full bench passes over a leftover ingredient its pack has no room for (Fixes settings,
+    /// <see cref="Simulation.World.LeftoverSkipFix"/>; off: it keeps going for the leftover and the bench stands still, as in the game;
+    /// docs/optional-fixes.md "A leftover that does not fit stops a bench").
+    /// </summary>
+    [WorldSetting]
+    public bool FixLeftoverSkip { get; set; } = true;
     /// <summary>
     /// A shopkeeper at its counter is talked to from the counter's front (Gameplay settings, Meitou; off: the game's talk reach, so the customer
     /// walks round behind the counter; <c>World.CounterTalk</c>).
     /// </summary>
+    [WorldSetting]
     public bool CounterTalk { get; set; } = true;
     /// <summary>
     /// The player's hungry animals eat severed limbs lying near them (Gameplay settings, Meitou; off: only bonedogs and boneyard wolves take limbs, as
     /// the game does; <c>World.AnimalsEatLimbs</c>).
     /// </summary>
+    [WorldSetting]
     public bool AnimalsEatLimbs { get; set; } = true;
     /// <summary>
     /// Workers carry a full load of output to a storage (Advanced settings, a Faithful / Meitou switch; Faithful: 5 per trip, as the game does;
     /// <c>World.FullHaulLoads</c>).
     /// </summary>
+    [WorldSetting]
     public bool FullHaulLoads { get; set; } = true;
     /// <summary>
     /// An operator at a full machine whose output no storage takes carries it and works on (Advanced settings, a Faithful / Meitou switch;
     /// Faithful: it stands idle, as the game does; <c>World.CarryUnstoredOutput</c>).
     /// </summary>
+    [WorldSetting]
     public bool CarryUnstoredOutput { get; set; } = true;
     /// <summary>
     /// The copper drills Meitou adds are offered once the Ore Drill research is done (Advanced settings, a Faithful / Meitou switch; Faithful: not
     /// offered, as in the game; <c>World.CopperDrills</c>).
     /// </summary>
+    [WorldSetting]
     public bool CopperDrills { get; set; } = true;
     /// <summary>
     /// The stock town buildings Meitou adds (the swamp towns' buildings, the Lagoon houses, the Metal Wallhouse and Warehouse, storage, lights, cages
     /// and tier V walls) are offered once their research is done (Advanced settings, off by default and left alone by the Faithful and Meitou looks:
     /// not offered, as in the game; <c>World.StockBuildings</c>).
     /// </summary>
+    [WorldSetting]
     public bool StockBuildings { get; set; }
     /// <summary>
     /// Other buildings' parts (the Hub's wall in the Shinobi Thieves tower) are cut inside a building in the interior view (Fixes settings; off:
@@ -1210,17 +1402,20 @@ sealed class UserConfig
     /// <summary>
     /// Keep player characters at their group's pace during combat, including retaliation and Attack Move (Advanced settings).
     /// </summary>
+    [WorldSetting]
     public bool KeepGroupSpeedInCombat { get; set; } = true;
 
     /// <summary>
     /// Picked-up and looted items go into the backpack first (Advanced settings, an on / off switch; off by default, as in the game;
     /// <c>World.TakeIntoBackpack</c>).
     /// </summary>
+    [WorldSetting]
     public bool TakeIntoBackpack { get; set; }
     /// <summary>
     /// Items dragged out of a non-player character's loot window onto the ground drop there (Advanced settings, Meitou, on by default; off: they go
     /// back, as in the game; <c>World.DropFromLoot</c>).
     /// </summary>
+    [WorldSetting]
     public bool DropFromLoot { get; set; } = true;
     /// <summary>
     /// The pan speed factor while Shift is held (Controls settings, <see cref="MinShiftPanMultiplier"/> … <see cref="MaxShiftPanMultiplier"/>,
@@ -1232,6 +1427,54 @@ sealed class UserConfig
     /// settings.cfg.
     /// </summary>
     public bool? Tutorials { get; set; }
+    /// <summary>
+    /// Blood decals and blood on weapons/gear (the original's <c>Blood</c>, default on; Gameplay settings); null until first used, then taken from
+    /// the install's settings.cfg.
+    /// </summary>
+    [BenchmarkNeutral]
+    public bool? Blood { get; set; }
+    /// <summary>
+    /// Whether the F10 (Ctrl+F10 on Metal) debug menu shortcut is enabled (Advanced settings, on by default).
+    /// </summary>
+    [BenchmarkNeutral]
+    public bool DebugMenuEnabled { get; set; } = true;
+    /// <summary>
+    /// The player's own translation service (Interface settings): for the chat they read, replacing the server's, and with
+    /// <see cref="MachineTranslationGameText"/> the game's text (docs/formats/localisation.md "Machine translation"): <c>off</c>,
+    /// <c>libretranslate</c>, <c>google</c> or <c>azure</c>.
+    /// </summary>
+    [BenchmarkNeutral]
+    public string MachineTranslation { get; set; } = "off";
+    /// <summary>
+    /// The language machine translation translates into (a locale code such as <c>de_DE</c>); "" the game's language.
+    /// </summary>
+    [BenchmarkNeutral]
+    public string MachineTranslationLanguage { get; set; } = "";
+    /// <summary>
+    /// The machine translation service's address ("" its own: LibreTranslate's on this computer, Google's, Azure's global one).
+    /// </summary>
+    [BenchmarkNeutral]
+    public string MachineTranslationUrl { get; set; } = "";
+    /// <summary>
+    /// The machine translation service's key ("" none; Google and Azure need one). Kept only in this file.
+    /// </summary>
+    [BenchmarkNeutral]
+    public string MachineTranslationKey { get; set; } = "";
+    /// <summary>
+    /// The Azure resource's region ("" global).
+    /// </summary>
+    [BenchmarkNeutral]
+    public string MachineTranslationRegion { get; set; } = "";
+    /// <summary>
+    /// The most characters machine translation sends to Google or Azure in a day (UTC); 0 for no limit. Those services bill by the character.
+    /// </summary>
+    [BenchmarkNeutral]
+    public int MachineTranslationDailyChars { get; set; } = MachineTranslationSetup.DefaultDailyChars;
+    /// <summary>
+    /// Whether the player's translation service also translates the game's own text (interface, items, dialogue), not only the chat.
+    /// </summary>
+    [BenchmarkNeutral]
+    public bool MachineTranslationGameText { get; set; }
     /// <summary>
     /// The original's `invert X` (default off) and `invert Y` (default on); Controls settings. Null until first used, then taken from the install's
     /// settings.cfg.
@@ -1330,6 +1573,7 @@ sealed class UserConfig
     /// A character that takes a fatal hit explodes, covers everything around in blood and sends bones flying (Advanced settings; an easter egg, off
     /// by default, not part of the all Faithful / all Meitou switches; docs/game/luckyren.md).
     /// </summary>
+    [WorldSetting]
     public bool LuckyrenMode { get; set; }
 
     /// <summary>
@@ -1338,10 +1582,31 @@ sealed class UserConfig
     public bool DisableChristmas { get; set; }
 
     /// <summary>
+    /// Individually disabled decorations and effects. Map-wide weather is opt-in.
+    /// </summary>
+    public int DisabledChristmasEffects { get; set; } = DefaultDisabledChristmasEffects;
+
+    /// <summary>
+    /// Whether this installation has answered the Christmas notice in a world.
+    /// </summary>
+    [BenchmarkNeutral]
+    public bool ChristmasNoticeDismissed { get; set; }
+
+    /// <summary>
+    /// Snowfall and overcast skies start off.
+    /// </summary>
+    internal const int DefaultDisabledChristmasEffects = ChristmasWeather;
+
+    /// <summary>
+    /// Weather switches grouped by the Christmas notice.
+    /// </summary>
+    internal const int ChristmasWeather = Simulation.ChristmasState.Snow | Simulation.ChristmasState.Cloudy;
+
+    /// <summary>
     /// Local time from midnight on 23 December up to, but excluding, New Year's Day.
     /// </summary>
     internal int ChristmasMask => !DisableChristmas && DateTime.Now is { Month: 12, Day: >= 23 }
-        ? Simulation.ChristmasState.Part("all")
+        ? Simulation.ChristmasState.Part("all") & ~DisabledChristmasEffects
         : 0;
 
     /// <summary>
@@ -1380,6 +1645,7 @@ sealed class UserConfig
     /// Inventory items turn a quarter with the Rotate item control (Advanced settings; optional, off by default; docs/game/ui-screens.md "Rotating an
     /// item", after ErasmianFolly's GetRotatedIdiot mod).
     /// </summary>
+    [WorldSetting]
     public bool RotateItems { get; set; }
     /// <summary>
     /// Where the hats of the player's characters are left out of the drawing (Advanced settings; optional, off by default;
@@ -1422,6 +1688,7 @@ sealed class UserConfig
     /// How many items dropped in play stay on the ground before the oldest goes (Advanced settings; <see
     /// cref="Meitou.Simulation.Items.GroundItems.Limit"/>).
     /// </summary>
+    [WorldSetting]
     public int GroundItemLimit { get; set; } = Simulation.Items.GroundItems.DefaultLimit;
     /// <summary>
     /// The <c>--sandbox</c> debug panel at the top right is folded to its button (a down arrow); a click on the button toggles it.
@@ -1453,6 +1720,12 @@ sealed class UserConfig
     [BenchmarkNeutral]
     public string? VoiceInputDevice { get; set; }
     /// <summary>
+    /// Optional separate sound output for proximity voice chat, by OpenAL's name for it (Audio settings, docs/audio.md "Output device");
+    /// null (default) routes voice chat through the main game output (<see cref="AudioDevice"/>).
+    /// </summary>
+    [BenchmarkNeutral]
+    public string? VoiceOutputDevice { get; set; }
+    /// <summary>
     /// Proximity voice playback volume (0..2 = 0%..200%, default 100%; Audio settings).
     /// </summary>
     [BenchmarkNeutral]
@@ -1468,8 +1741,14 @@ sealed class UserConfig
     [BenchmarkNeutral]
     public float VoiceThreshold { get; set; } = DefaultVoiceThreshold;
     /// <summary>
+    /// Indoor/outdoor voice muffling strength (0..1 = 0%..100%, default 30%; 0% disables muffling; Audio settings).
+    /// </summary>
+    [BenchmarkNeutral]
+    public float VoiceInteriorMuffle { get; set; } = DefaultVoiceInteriorMuffle;
+    /// <summary>
     /// The original's Gameplay options (Gameplay settings); null until first used, then taken from the install's settings.cfg.
     /// </summary>
+    [WorldSetting]
     public GameplaySettings? Gameplay { get; set; }
     /// <summary>
     /// Worker threads of the simulation; null = half the cores.
@@ -1509,6 +1788,11 @@ sealed class UserConfig
     [BenchmarkNeutral]
     public FeedbackSettings? Feedback { get; set; }
     /// <summary>
+    /// The world map's filter checkboxes, as last set; null until the player changes one.
+    /// </summary>
+    [BenchmarkNeutral]
+    public MapFilterSettings? MapFilters { get; set; }
+    /// <summary>
     /// What the Multiplayer window remembers: the name, port, mode and save of the Host page and the servers joined; null until it first opens.
     /// </summary>
     [BenchmarkNeutral]
@@ -1518,8 +1802,8 @@ sealed class UserConfig
     /// </summary>
     public Dictionary<string, float> Graphics { get; set; } = [];
     /// <summary>
-    /// The Graphics quality preset (Low, Medium, High, Ultra, Custom): the game saves the one its settings sit at; one the launcher chose is applied
-    /// at start unless the settings already sit at it (<c>SettingsMenu.ApplySavedPreset</c>). Null: nothing saved yet.
+    /// The Graphics quality preset (Potato, Low, Medium, High, Ultra, Extreme, Custom): the game saves the one its settings
+    /// sit at; one the launcher chose is applied at start unless the settings already sit at it (<c>SettingsMenu.ApplySavedPreset</c>). Null: nothing saved yet.
     /// </summary>
     public string? GraphicsPreset { get; set; }
     /// <summary>
@@ -1533,7 +1817,7 @@ sealed class UserConfig
     /// </summary>
     public bool? FaithfulLook { get; set; }
     /// <summary>
-    /// The costly look switches kept on at Low quality (their labels); at Low the others are held off.
+    /// The costly look switches kept on at Potato and Low quality (their labels); there the others are held off.
     /// </summary>
     public List<string> KeepAtLow { get; set; } = [];
     /// <summary>
@@ -1613,6 +1897,11 @@ sealed class UserConfig
     public static float ClampPlayerTagRange(float range) =>
         float.IsFinite(range) ? Math.Clamp(range, MinPlayerTagRange, MaxPlayerTagRange) : DefaultPlayerTagRange;
 
+    /// <summary>
+    /// A multiplayer player tag dots threshold inside <see cref="MinPlayerTagDots"/> … <see cref="MaxPlayerTagDots"/>.
+    /// </summary>
+    public static int ClampPlayerTagDots(int count) => Math.Clamp(count, MinPlayerTagDots, MaxPlayerTagDots);
+
     #endregion
 
     #region File
@@ -1632,6 +1921,14 @@ sealed class UserConfig
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         TypeInfoResolver = new DefaultJsonTypeInfoResolver { Modifiers = { DropBenchmarkNeutral } },
+    };
+    /// <summary>
+    /// <see cref="WorldSettings"/>' JSON form: compact, camelCase keys, only the settings marked <see cref="WorldSettingAttribute"/>.
+    /// </summary>
+    static readonly JsonSerializerOptions WorldJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver { Modifiers = { KeepWorldSettings } },
     };
 
     /// <summary>
@@ -1715,16 +2012,29 @@ sealed class UserConfig
     /// <summary>
     /// Removes the config's properties marked <see cref="BenchmarkNeutralAttribute"/> from <paramref name="info"/>.
     /// </summary>
-    static void DropBenchmarkNeutral(JsonTypeInfo info)
+    static void DropBenchmarkNeutral(JsonTypeInfo info) => DropProperties(info, IsMarked<BenchmarkNeutralAttribute>);
+
+    /// <summary>
+    /// Leaves in <paramref name="info"/> only the config's properties marked <see cref="WorldSettingAttribute"/>.
+    /// </summary>
+    static void KeepWorldSettings(JsonTypeInfo info) => DropProperties(info, property => !IsMarked<WorldSettingAttribute>(property));
+
+    /// <summary>
+    /// Removes the config's properties <paramref name="drop"/> names from <paramref name="info"/>; another type is left whole.
+    /// </summary>
+    static void DropProperties(JsonTypeInfo info, Func<JsonPropertyInfo, bool> drop)
     {
         if (info.Type != typeof(UserConfig)) return;
 
         for (int i = info.Properties.Count - 1; i >= 0; i--)
-        {
-            if (info.Properties[i].AttributeProvider?.IsDefined(typeof(BenchmarkNeutralAttribute), inherit: false) == true)
-                info.Properties.RemoveAt(i);
-        }
+            if (drop(info.Properties[i])) info.Properties.RemoveAt(i);
     }
+
+    /// <summary>
+    /// Whether <paramref name="property"/> carries the attribute <typeparamref name="T"/>.
+    /// </summary>
+    static bool IsMarked<T>(JsonPropertyInfo property) where T : Attribute =>
+        property.AttributeProvider?.IsDefined(typeof(T), inherit: false) == true;
 
     /// <summary>
     /// Reads the config from <see cref="DefaultPath"/>; without one there, migrates a legacy file from the working directory or next to the
@@ -1833,6 +2143,29 @@ sealed class UserConfig
     }
 
     /// <summary>
+    /// Writes only which save was written last into the file as it is now: a hosted server's (<c>--stop-with-host</c>), whose other settings are its
+    /// host's game's to keep. The Host page selects that save the next time.
+    /// </summary>
+    internal void SaveHostedMarks()
+    {
+        if (ReadOnly || !File.Exists(Path) || Read(Path, out _) is not { } file) return;
+
+        file.Path = Path;
+        file.AutosaveIndex = AutosaveIndex;
+        if (ContinueSave is { Length: > 0 } folder) file.NoteHostedSave(folder);
+        file.Save();
+    }
+
+    /// <summary>
+    /// The save in <paramref name="folder"/> is what the hosted game goes on from: Continue's and the Host page's.
+    /// </summary>
+    internal void NoteHostedSave(string folder)
+    {
+        ContinueSave = folder;
+        if (Multiplayer is { } hosting) hosting.Save = folder;
+    }
+
+    /// <summary>
     /// Reads the file key by key: a value this release cannot read (a newer release changed its type, a hand edit) is dropped and takes its
     /// default, the rest are kept. Before anything is dropped the file is copied aside, as the next save writes over it.
     /// </summary>
@@ -1923,6 +2256,25 @@ sealed class UserConfig
 
         // Every old file wrote the scene choice, even when untouched. Take the new default once.
         if (from < 12) json.Remove("mainMenuSceneFromSave");
+        if (from < 13) MigrateAttackSlots(json);
+        if (from < 14) MigrateLowPreset(json);
+    }
+
+    /// <summary>
+    /// Layout 14 makes Potato the lightest quality preset and Low a heavier one above it: a saved Low, the lightest until then, becomes Potato.
+    /// </summary>
+    static void MigrateLowPreset(JsonObject json)
+    {
+        if (json["graphicsPreset"] is JsonValue value && value.TryGetValue(out string? preset) && preset == "Low") json["graphicsPreset"] = "Potato";
+    }
+
+    /// <summary>
+    /// Layout 13 saves the Faithful attackers per target as 0, the loaded game data's number, so a chosen 1 can hold over a mod's (#3418). Until
+    /// then 1 was both the Faithful value and the default every file wrote: it goes.
+    /// </summary>
+    static void MigrateAttackSlots(JsonObject json)
+    {
+        if (json["attackSlots"] is JsonValue value && value.TryGetValue(out int slots) && slots == 1) json.Remove("attackSlots");
     }
 
     /// <summary>
@@ -2108,8 +2460,8 @@ sealed class UserConfig
     {
         string mod = setting.Group.ModId;
         if (!ModSettings.TryGetValue(mod, out var saved)) ModSettings[mod] = saved = [];
-        if (setting.IsDefault) saved.Remove(setting.Key);
-        else saved[setting.Key] = setting.Text;
+        if (setting.KeptDefault) saved.Remove(setting.Key);
+        else saved[setting.Key] = setting.KeptText;
         if (saved.Count == 0) ModSettings.Remove(mod);
     }
 
@@ -2148,12 +2500,17 @@ sealed class UserConfig
         ModSettings ??= [];
         ModSettingPresets ??= [];
         AdoptedMods ??= [];
-        AttackSlots = Math.Clamp(AttackSlots, 1, Simulation.Combat.CombatSystem.MaxAttackSlots);
+        AttackSlots = Math.Clamp(AttackSlots, FaithfulAttackSlots, Simulation.Combat.CombatSystem.MaxAttackSlots);
         SquadXp = float.IsFinite(SquadXp) ? Math.Clamp(SquadXp, MinXpRate, MaxXpRate) : 1;
         OthersXp = float.IsFinite(OthersXp) ? Math.Clamp(OthersXp, MinXpRate, MaxXpRate) : 1;
         HealingRate = float.IsFinite(HealingRate) ? Math.Clamp(HealingRate, MinHealingRate, MaxHealingRate) : 1;
+        BedHealRate = float.IsFinite(BedHealRate)
+            ? Math.Clamp(BedHealRate, Simulation.ServerScaling.MinBedHealRate, Simulation.ServerScaling.MaxBedHealRate) : 1;
+        BedrollHealRate = float.IsFinite(BedrollHealRate)
+            ? Math.Clamp(BedrollHealRate, Simulation.ServerScaling.MinBedHealRate, Simulation.ServerScaling.MaxBedHealRate) : 1;
         HighlightReach = Simulation.Player.PlayerSeat.ClampHighlightReach(HighlightReach);
         PlayerTagRange = ClampPlayerTagRange(PlayerTagRange);
+        PlayerTagDots = ClampPlayerTagDots(PlayerTagDots);
         SquadSkillXp = SkillXp.Kept(SquadSkillXp);
         MaxFactionSize = MaxFactionSize is { } faction ? Math.Clamp(faction, MinSquadLimit, MaxSquadLimit) : null;
         MaxSquadSize = MaxSquadSize is { } squad ? Math.Clamp(squad, MinSquadLimit, MaxSquadLimit) : null;
@@ -2161,6 +2518,79 @@ sealed class UserConfig
         foreach (var (mod, saved) in ModSettings.ToList())
             if (saved is null) ModSettings.Remove(mod);
     }
+
+    #endregion
+
+    #region World settings
+
+    /// <summary>
+    /// The settings that set the world (<see cref="WorldSettingAttribute"/>), keyed as in the file: what a server sends its players and its host
+    /// changes (docs/replication.md "World settings").
+    /// </summary>
+    internal JsonObject WorldSettings() => JsonSerializer.SerializeToNode(this, WorldJson)!.AsObject();
+
+    /// <summary>
+    /// A config holding the world settings of <paramref name="json"/>, never written to a file; null when it cannot be read.
+    /// </summary>
+    internal static UserConfig? FromWorldSettings(string json)
+    {
+        var config = new UserConfig { ReadOnly = true };
+        return ParseWorldSettings(json) is { } settings && config.TakeWorldSettings(settings) ? config : null;
+    }
+
+    /// <summary>
+    /// <paramref name="json"/> as a JSON object; null when it is none.
+    /// </summary>
+    internal static JsonObject? ParseWorldSettings(string json)
+    {
+        try
+        {
+            return JsonNode.Parse(json, documentOptions: new() { AllowDuplicateProperties = false }) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Takes the world settings in <paramref name="settings"/>, the others kept; false, with nothing taken, when a value cannot be read.
+    /// </summary>
+    internal bool TakeWorldSettings(JsonObject settings)
+    {
+        UserConfig? read;
+        try
+        {
+            read = settings.Deserialize<UserConfig>(WorldJson);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+        if (read is null) return false;
+
+        foreach (var property in WorldJson.GetTypeInfo(typeof(UserConfig)).Properties)
+            if (settings.ContainsKey(property.Name)) property.Set!(this, property.Get!(read));
+
+        Normalize();
+        return true;
+    }
+
+    /// <summary>
+    /// The world settings of <paramref name="now"/> that differ from <paramref name="before"/>'s, as <see cref="TakeWorldSettings"/> takes them.
+    /// </summary>
+    internal static JsonObject WorldSettingChanges(UserConfig before, UserConfig now)
+    {
+        var (old, changes) = (before.WorldSettings(), now.WorldSettings());
+        foreach (var (key, value) in old)
+            if (JsonNode.DeepEquals(value, changes[key])) changes.Remove(key);
+
+        return changes;
+    }
+
+    #endregion
+
+    #region Writing
 
     /// <summary>
     /// Writes the config back to <see cref="Path"/>; a write that fails (I/O, access) is logged.

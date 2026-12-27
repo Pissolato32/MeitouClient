@@ -152,6 +152,17 @@ World-state replacement towns and faction ownership affect both population and b
   `0-buildinglist` entries (only those with a field at +0x88 of -1), the first GAMESTATE_BUILDING state decides: not the player's and naming
   this town (`townC` / `townCS`) drops the entry; an ITEM_PLACEMENT_GROUP state drops it whatever the town. Every `1-itemlist` item goes, and the zone counts as
   fresh, so the residents are made again ([their ruins](buildings-production.md#ruined-by-residents)). Only the town's own zone is trimmed. Existing platoons are untouched.
+- Buildings (**Verified** by decompile): the zone load merges the level layers' zone files and the save's into one container, an entry of both keeping the
+  save's target (`FUN_1406cae60`), and the trim drops only entries the save alone made, so a level building keeps the target the zone was saved with. The
+  zone counts as fresh, so the building factory puts that target through the swaps of the town's new faction ([building swaps](#building-swaps)): a town
+  taken over changes its buildings, from what its last faction had made. A zone of the town never loaded so far has the level files' target and is
+  swapped by the faction of its first load; one loaded before, other than the town's own, keeps its buildings. Meitou (`TownSwaps`, applied by
+  `FixtureRegistry.TownReplaced` before the residents are housed, once per version): the changed buildings take their old ones' places in the town's list and
+  are published with the residents' ruins (`WorldSnapshot.Ruins`: `Swapped`, `Gone`), so the host draws, paths, lights and picks them so. A building no
+  faction had made so far is swapped from the level files' target, and a zone first loaded no earlier than the town's own was asked for counts as never
+  loaded (`ZoneVisits`), since the block round the player loads at once (engine choices). A save names them ([zone files](../formats/save.md#zone-files)).
+  The furniture of the buildings made afresh and of the replacement's homes takes the swaps of its new owner, the residents' faction in a home, else the
+  town's (`BuildingPlacement.FurnitureOwner`). The long-range route grid and the plants cleared from floors stay the first faction's.
 - Housing (`FUN_1409370d0`, **Verified** by decompile) runs over a list of the town's buildings: it re-owns them (Building slot 0xa0,
   `FUN_140557950`), then houses each template's home through `FUN_14092e4b0`, which destroys the interior's item groups and part of its internal
   buildings (`FUN_14054f4d0` with 1), clears the interior and exterior layout lists and sets the template's names (`FUN_140552140`); then each
@@ -361,15 +372,16 @@ Every event is the **victim's** faction's table about the **doer's** faction, fo
 **x = w x victim `faction importance`** (`FUN_140796020`; `Character+0x41c`, CHARACTER float read by `FUN_14062b210`; **Verified** by probe:
 all 639 merged base CHARACTER records have it, 102 are 0, 371 are 1, uniques up to 100). w = 1 when the town the victim stands in
 (status `+0x88`) is its own one (ownership object `+0x30`), 0.6 when that town's faction is `ally()` of the victim's (same faction
-included), else 0.025 (outside every town too).
+included), else 0.025 (outside every town too). The town may be a nest or a player outpost: `FUN_140796020` tests no type, and
+`FUN_1405a51e0` writes either there ([status town](carry-loot.md#the-status-town)). Meitou: `FactionDeeds.Weight`.
 
 | Deed | Where | Events |
 | --- | --- | --- |
 | melee blow lands | `FUN_1404394f0` (Character slot 62) via `FUN_140999f00` | kind 1 when the striker's status float `+0xac` (its current goal's intended aggression, below) > 0.1 (and the victim's combat byte `+0x130` clear); after the damage, if the victim is unconscious or dead (`+0x5b9`/`+0x5bc`): kind 2 if striker `+0xac` <= 0.15 else 3, plus kind 4 if dead. Every later blow on a downed body repeats it |
 | bolt lands | `FUN_140439c90` via `FUN_140999d50` | as melee, thresholds 0.1; with no shooter nothing; a bolt whose flag (param 4, read as "aimed") is clear gives no kind 1 and kind 2 |
-| death | `FUN_1407a6200` (sets `+0x5bc`, runs inside the damage, so before the blow's own events) | kind 5 against the killer recorded in the character's handle at `+0x2c0` , and squad tag 9 |
+| death | `FUN_1407a6200` (sets `+0x5bc`; called by the medical update `FUN_140652000` for bleeding out, a head or body part gone and hunger, and by the butchering) | kind 5 against the character recorded in the dead one's handle at `+0x2c0`, the last whose melee blow left it down, whatever it died of (**Verified**), and squad tag 9. Meitou: `FactionDeeds.Blow` for a killing blow (its striker), `CombatSystem.Died` for any other death |
 | caging | `Task_PutInSomething` `FUN_140358670`, after the bounty claim | kind = task `+0x7c`: 12 for the cage task, 9 (no row) for the bed (factory `FUN_14032ebd0`) against the putter's faction |
-| first aid | `FUN_140649a00`, `FUN_14064d800` | kind 8 to the medic's faction when the patient's medical `+0x161` (unconscious) or `+0x160` (a leg-collapse part down, `FUN_140649320`; **Verified**) is set; in `FUN_140649a00` only on an update whose loop filled every wound. Meitou: `Unconscious` or `Crawling`, not dead |
+| first aid | `FUN_140649a00`, `FUN_14064d800` | kind 8 to the medic's faction when the patient's medical `+0x161` (unconscious) or `+0x160` (a leg-collapse part down, `FUN_140649320`; **Verified**) is set; by `FUN_14064d800` on every update with no wound record open and the bleeding (`+0x78`) under its limit, by `FUN_140649a00` only on an update that leaves no part of the kit's kind short of full. Meitou: `Unconscious` or `Crawling`, not dead |
 | ally witness | `FUN_140854d10` | a witness that regards the suspect as friendly (vfunc `0x3f0`) and sees it wrong its own faction: slot 4, -20 (skipped when the witness platoon's `+0x210` object has `+0xa8`); for every crime code but 2, 10, 11, 14, 16; repeats on each witness pass |
 | missions | `MissionClass` vfuncs `FUN_14039f580` / `FUN_14039f660` | trust (slot 6) and a direct add (slot 4) of the mission giver's faction about the player. **Dead in 1.0.68** (**Verified**): the only maker `FUN_14039f4b0` is reached only by an uncalled thunk, so the mission list is always empty and these never apply |
 | dialogue | `FUN_140680560` | DA 4 slot 4, DA 5 slot 9, DA 13 slot 8, DA 14 slot 7, always the **speaker's** faction about the target's ([dialogue](dialogue.md#effects)) |
@@ -470,8 +482,10 @@ a weighted choice of `replace with` (weight v0). `RootObjectFactory::createBuild
 flag `+0xa8` wants it: the first set holding the building answers nothing when `replace with` is empty (the building is not made, e.g. "no carpets"), its one entry, or a weighted pick
 (a C `rand()` roll in [0, total weight], the first cumulative key above it; not seeded by anything the game saves); no set: the building itself. The flag is not a placement field:
 `createBuilding` `FUN_14057cc70` reads it from the zone's content object (the zone slot `FUN_140a08ae0`, 0x168 bytes each), where `+0xa8` is `ZoneMapContent::newGameFirstTimeLoaded`
-([save.md](../formats/save.md); **Observed**, the identity rests on that one offset; the decompile's `Vector3 *` here is one byte wide, as the position floats read at `+0` / `+4` / `+8` show, so `[0xa8]` is the byte at `+0xa8`), so swaps happen only while a zone's buildings are made fresh in a new game, never for a zone loaded
-from a save. Meitou (`BuildingSwaps`, `BuildingSwapPass.ApplyBuildingSwaps`, run once on the level data right after it is read, `WorldObjects.Load`): the placement's owner is its state's `owner faction ID`, else the faction of the town whose radius holds it; a replaced placement takes the new building's id and a skipped one is cleared, so the drawn world, the town buildings, the fixtures and the navmesh share the result. Engine choices: every placement is treated as made in a fresh zone (a zone the player has saved keeps what it was made as, which the same rolls reproduce), and the weighted pick's roll is fixed by the placement (a hash of its zone and id) instead of an unseeded `rand()` kept in the saved zone file, so a game and its reloads agree. A per-game roll kept in the save (the seed would ride CAMERA `meitou seed`, already written and restored) is not done: the swaps are applied once when the world scene loads, and the town building lists, `PopulationData` and the navmesh footprints derived from them are built once per process (`GameBoot.BootSimulation`), before any new game or save names its seed, so a per-game result needs those rebuilt per game. **Measured** (base game plus the load-order mods, 30,481 placements): 339 change or go with today's rolls, 214 of them to `2887-gamedata.base`; the placements with a weighted (several-entry) answer for some faction number about 2,500 by owner-agnostic count, so the per-game part is a few hundred placements. The derived state copies the placements at construction: `TownBuildings.Build`, `BuildingEffects`, `WorldLights`, `WorldObjects` (drawn objects per zone), `BuildingFootprints` (route obstacles), `ZoneGeometryGatherer` and `NavSystem`'s id map, `BuildingSight`, the fixtures, and the nav mesh cache's zones; a refresh in place has to patch every one and rebuild the nav zones whose buildings changed while the game runs (**Unverified plan, not done**). The furniture of a building's layouts (made by other `createBuilding` callers, with the owner of the building they furnish) goes through the owner's swaps too: `BuildingLayouts.Items(layout, placement)`, the roll fixed by the placement and the piece. The levels keep the swaps and owners (`WorldLevelData.FurnitureSwaps`) and every `BuildingLayouts` read from them calls `UseSwaps(levels)` (drawn objects, lamps, navmesh gatherer, `GameHost` fallbacks), so a piece the owner skips is neither drawn nor walled off in the navmesh (**Observed**, #345/#346: the rebirth Outpost's 10 Beds go for its robot owner).
+([save.md](../formats/save.md); **Observed**, the identity rests on that one offset; the decompile's `Vector3 *` here is one byte wide, as the position floats read at `+0` / `+4` / `+8` show, so `[0xa8]` is the byte at `+0xa8`), so swaps happen only while a zone's buildings are made fresh: at its first load, and in a replaced town's own zone ([town overrides](#town-overrides)). The faction asked is the town's, not the placement's (**Verified**, `FUN_14057cc70`): in a fresh zone a building that is no layout's furniture takes the faction of the town it stands in
+(the nearest whose radius holds it, `FUN_140928890`) whatever `owner faction ID` its state names, unless that is a player's faction. Furniture keeps the owner of the building it furnishes, which by then is
+the housed template's `faction`, else the town's (**Observed**, the furniture in two saves of the original, where Bed or Camp Bed, Stool or Sitting Box and torch posts follow that faction). Outside every
+town the original asks its default town, or for a building with an `interior` the nearest town of no player; Meitou keeps the state's owner there. Meitou (`BuildingSwaps`, `BuildingSwapPass.ApplyBuildingSwaps`, run once on the level data right after it is read, `WorldObjects.Load`): the placement's owner is the faction of the town whose radius holds it (the player's faction when its state names that; outside every town the state's `owner faction ID`), read from the town's own record (a replaced town's buildings are swapped again, [town overrides](#town-overrides)); a replaced placement takes the new building's id and a skipped one is cleared, so the drawn world, the town buildings, the fixtures and the navmesh share the result. Engine choices: every placement is treated as made in a fresh zone (a zone the player has saved keeps what it was made as, which the same rolls reproduce), and the weighted pick's roll is fixed by the placement (a hash of its zone and id) instead of an unseeded `rand()` kept in the saved zone file, so a game and its reloads agree. A per-game roll kept in the save (the seed would ride CAMERA `meitou seed`, already written and restored) is not done: the swaps are applied once when the world scene loads, and the town building lists, `PopulationData` and the navmesh footprints derived from them are built once per process (`GameBoot.BootSimulation`), before any new game or save names its seed, so a per-game result needs those rebuilt per game. **Measured** (base game plus the load-order mods, 30,481 placements): 339 change or go with today's rolls, 214 of them to `2887-gamedata.base`; the placements with a weighted (several-entry) answer for some faction number about 2,500 by owner-agnostic count, so the per-game part is a few hundred placements. The derived state copies the placements at construction: `TownBuildings.Build`, `BuildingEffects`, `WorldLights`, `WorldObjects` (drawn objects per zone), `BuildingFootprints` (route obstacles), `ZoneGeometryGatherer` and `NavSystem`'s id map, `BuildingSight`, the fixtures, and the nav mesh cache's zones; a refresh in place has to patch every one and rebuild the nav zones whose buildings changed while the game runs (**Unverified plan, not done**). The furniture of a building's layouts (made by other `createBuilding` callers, with the owner of the building they furnish) goes through that owner's swaps too (`ResidentRuins.Apply` gives a home its residents' faction): `BuildingLayouts.Items(layout, placement)`, the roll fixed by the placement and the piece. The levels keep the swaps and owners (`WorldLevelData.FurnitureSwaps`) and every `BuildingLayouts` read from them calls `UseSwaps(levels)` (drawn objects, lamps, navmesh gatherer, `GameHost` fallbacks), so a piece the owner skips is neither drawn nor walled off in the navmesh (**Observed**, #345/#346: the rebirth Outpost's 10 Beds go for its robot owner).
 
 ### Loose items in buildings
 
@@ -594,7 +608,10 @@ Meitou: [ground items](../simulation.md#items-and-eating).
     state, a town override's housing, then the template of each squad made from its template with that home (`StampResidents`: a remade squad
     `PopulationSystem.Regenerate`, a save's never-made one `MakeUnmade`). A save writes it under both keys and names the platoon of that template as
     `residents` (`WriteResidents`, `SaveCapture.NameResidents`). A new game's squads are all made at once, housemates first, so every home starts
-    with its own template.
+    with its own template. What fills a home's containers (the loot and unique respawn, a boss's return, the vendor respawn; all Meitou only)
+    asks for the home's own template instead, `FixtureRegistry.HomeTemplate`: the carried one, or for a housemate's the resident template of the
+    town that lists it in `housemates` (engine rule). Dust King Tower is such a home: `dust bandit HQ` holds its vendor lists, its housemates
+    `Dust Tower Guards` none.
 - **Squads** (`FUN_14057f820`): `housemates` (v0, or Rand(v0, v1) when v1 > 0) first, then the squad. All of them are made in one faction: the
   home template's `faction`, else the building's owner (the town's), so a housemate's own `faction` is never read (**Observed**, decompile: the
   faction is resolved once and every platoon is made by that faction's `FUN_1407f42f0`). UWE's faction-less `Theives Guild Plastic Surgeon` and
@@ -804,6 +821,10 @@ their centre and radius, so the refit leaves the twin as it is (not moved, resiz
 - **Town pools in saves** (**Observed**, three of the owner's saves): every town has `pop` = `popd`, `started` true when populated, `popd2` 0 (none of
   304), while `read_roaming_population_n4` (`0x1408f98d0`) would set pool 2 to the faction's `roaming population`. `pop` is near the living members of the town's resident platoons (`is resident`) of the town's own faction:
   save 2 Squin 36 = 36, the Hub 12 vs 10, Stack 93 vs 95 (Squin without a Tech Hunters resident shop of 4).
+- **Places without residents** are made too: `started` is set once the resident set holds any platoon (**Verified**, `FUN_1408f7a80`), and a home whose template
+  makes nobody still gets its empty one. **Observed** in two original saves: `Empty Ruin`, `Lost Library Outpost`, `Lost Armour Store`, `Farm Ruin`, `Shek Ruins` and
+  eight more have `started` true with `pop` and `popd` 0, and `ded` true (nobody intact, the wipe below). Meitou (`PopulationSystem.MadeTown`): a town
+  that housed any template is made, so its [homes are stocked once](economy.md#building-shops), not again at each load of the place.
 - **Town wipe** (**Verified**, `TownPopulationManager::vfunc_4` `FUN_1408f7a80`): once started, roaming `pop` <= 3, <= 25 roaming living and no intact resident platoon
   (more than 200 unresolvable handles in the set, or any at all, also keep it) sets `ded`, saved, never cleared. `setDead` is empty for towns (only nests remove themselves), so
   nothing is shown; a dead town skips the remake pass at activation and its `regenerates` squads die. The loop over the resident set (**Verified**): a platoon that resolves and is intact
@@ -855,11 +876,15 @@ their centre and radius, so the refit leaves the twin as it is (not moved, resiz
   ([save](../formats/save.md)), so they come back from the seed each load (**Observed**). The fog nests' Prisoner Poles come from here (`Fog Deathyard`
   6, `ruin- fogman resident` 4, `Cannibals` 5; `Nest of Beak Things` has `Beak Thing Egg` debris). Towns with `spawn in town centre` (`Cannibal Village`,
   `Deadhive Overrun` and overrides) queue the same at their own position from `Town::setup` (`FUN_1409353c0` → `FUN_140929340`), run on load (`FUN_14092f260`).
-  - Centres (disassembly): each a random direction (X, Z uniform in [-1, 1], normalised) × uniform [0, `size radius`] from the nest, snapped to the navmesh
-    (`FUN_140927600`); one within 140 of an earlier centre is put 190 from it, along the line between them.
+  - Centres (disassembly): each a random direction (X, Z uniform in [-1, 1], normalised) × uniform [0, `size radius`] from the nest, put
+    on the navmesh (`FUN_140927600`, **Verified**): kept where any navmesh face lies over the point, the water's too (`FUN_1403a2930`), else moved to the
+    closest point in a cube of half size 60, else 600 (extent 5, water and door faces skipped: [refit snap](pathfinding.md#refit-snap)). Height: with a home the first hit
+    of a ray from 1000 over it, else the terrain's (the bed under water). One within 140 of an earlier centre is put 190 from it at that one's
+    height, along the line between them.
   - Per centre, per `debris building` entry: count from v0 (0: one on a coin flip; 1: one; more: v0 + an int in [-v0/2, v0/2]); each piece (`FUN_140930120`)
-    a random direction × uniform [v1, v2] from the centre, put 25 from a piece of the same entry within 17 (the list is cleared per entry), dropped when the
-    navmesh query (`FUN_1403a2300`, box half-size 60 round the point at the centre's height) finds nothing or a piece of the entry is within 12; ground and
+    a random direction × uniform [v1, v2] from the centre, put 25 from a piece of the same entry within 17 (the list is cleared per entry), then moved to
+    the closest navmesh point (**Verified**, `FUN_1403a3ac0`: cube of half size 60 round the point at the centre's height, extent 5, water and door faces skipped, so
+    a piece keeps to the banks, in the water only where a dry face, a terrain triangle with one corner under water, reaches over it), dropped when there is none or a piece of the entry is within 12 of the moved point; ground and
     normal from a ray down from 10000; facing a random yaw, tilted to the normal, a tilt over the BUILDING's `max slope` (degrees) slerped back to it
     (t = max slope / tilt); owned by the nest's faction (the nest's vtable +0x58, **Observed**).
   - `debris` (`spawnDebris` `FUN_140937510`, disassembly for the arguments): per entry v0 to v1 clusters (`Rand_IntInRange`: lo + a uniform step over
@@ -874,17 +899,24 @@ their centre and radius, so the refit leaves the twin as it is (not moved, resiz
     two-storey home's debris lies on its floor-0 parts, not its upper floor (#1090). With a `physics file` (`Beak Thing Egg`): as many real items within `cluster range` of the entry's point, each persisted to
     the nest. Then the item's own `cluster` list from the last one placed (v0 to v1 clusters within v2; the egg's `Bone Fragment=15,0,0` is 15).
   - `loot spawn` (VENDOR_LIST): the list for the nest's faction (`FUN_1409592a0`), v0 to v1 items rolled as an item slot's (`FUN_1409540d0`), each at
-    a point within `size radius` snapped to the navmesh, none below height 1; persisted to the nest.
+    a point within `size radius` placed as a centre is, none below height 1; persisted to the nest.
   - The real items (physics debris, loot) are made only when the zone's `ZoneMapContent::newGameFirstTimeLoaded` (+0xa8, read through
     `getZoneMapLocation`) is set: a zone with no save file. The meshes and buildings come every load.
   - Meitou (`NestFurniture`, `PopulationCamps.cs`): all of it when a nest's zone activates, removed when it unloads (NPCs in its cages let out); a
     `spawn in town centre` town's when it is made, kept (again when its TOWN record changed), with its residents' nests round their homes
-    ([zones](../formats/zones.md#nest-debris-and-loot)). Its own rolls keyed by the camp's place; a centre snaps to the closest walkable point within 60
-    (unsnapped, a centre in a ruin's rubble lost every piece near it); the navmesh query
-    is the walkability at the centre's height within 60. The items are loose ground items, laid once per camp in this world and only in a zone the
+    ([zones](../formats/zones.md#nest-debris-and-loot)). Its own rolls keyed by the camp's place; centres, pieces and loot are put on the navmesh
+    as above (#3510: camp beds stood on a lake), a homeless nest's pieces at the navmesh's
+    height, or on the terrain where a shore's navmesh reaches out over the water, a home's centre and loot at the height of the surface nearest
+    the home's (engine choice). A nest waits until the navmesh of every zone its layout looks at is ready, those beside its own loaded for it
+    without becoming active (engine choice, `NestFurniture.NavZones`: laid with only its own zone loaded, 124 of 649 rolled nests came out different,
+    and the pieces are numbered in order, so a save's cage could name another piece). From the moment its own zone is ready it waits at most 60 game
+    seconds (engine choice, `PopulationSystem.LayoutWaitSeconds`): zones are built one at a time, those with a player's characters in them first, so
+    with squads all over the map and no cached meshes a neighbour can take many minutes. It is then laid on what is loaded, as the original does,
+    which waits for the nest's own zone only. The items are loose ground items, laid once per camp in this world and only in a zone the
     loaded save has no file of. Its pieces are fixtures: cages, locked containers and beds (a bandit camp's Camp Beds, #362). A standing nest is a town for the cage finders (the status town `+0x88` of a character in it, radius 625 x 1.1:
     [economy 11.7](economy.md#117-arrest)) and for the fogman worship finder (nest markers skipped). Not modelled: the dedupe of a town's saved pieces (Meitou makes them again, not saving them).
-- **Homeless squads** (area tick `FUN_1408f9240`, every 2 s, per island): the island's load (sum over its loaded sectors of intact +
+- **Homeless squads** (area tick `FUN_1408f9240`, every 2 s, per island: the loaded zones joined by their four sides,
+  `ZoneManager::_calculateIslands` `FUN_140a0a3f0`, **Verified**): the island's load (sum over its loaded sectors of intact +
   0.5 × not-intact squads, [counts](#off-screen-world) above; clamped to [0, 2] for a sector with its own town or the town flag `FUN_1408f62e0` / +0x30) is compared with `FUN_1408f5ca0`, the sum of P × `homeless spawn
   amount` over the loaded zones of the island; while below, one sector is picked by weight max(0, P × amount + 1 − load), halved when its own town stands in it (`FUN_1408f62e0`; only a
   sector the flag leaves free, e.g. Ruins), (w + 1) × 2 when its load is 0 (**Verified**, `FUN_1408f9240`), and one squad is made there (`FUN_1408f8060`) if its intact count is below P × amount, retrying other sectors when that
@@ -899,7 +931,7 @@ their centre and radius, so the refit leaves the twin as it is (not moved, resiz
   lists a sector's towns but nest markers, points of interest and Null, Ruins included). The sector in view is never drawn either: the draw loop redraws a sector equal to
   `DAT_142135230`, which `FUN_1408f6940` (every frame, from the zone update `FUN_140a12c70`) sets to the sector at the GameWorld +0x580 object's position (`FUN_140785f90` → `FUN_1407f2960`: its scene node;
   **Verified**). +0x580 is `DAT_142134690`, the camera focus object of [corpses](character-stats.md#corpses) (same address, **Verified**; its constructor `FUN_1407f6b30` is `PlayerInterface`).
-  Meitou: weight 0 for the zone of the focus the zone loader uses (`FocusCommand`, else the first player character); a sector's load-time fill is not subject to it (engine choice), but a sector a town stands in makes none at load either (`BuildSector`, as the area tick never draws it; #1311). A squad counts in the zone it stood in last tick, one made this tick where it was made (`StandingZone`). The load-time fill (a sector's ceil(P × amount) at once, engine choice) makes no more than the island's room: the sum of P × amount over the loaded sectors less their squads, those asked for and not spawned yet and the save's homeless squads standing in them (`PopulationSystem.IslandRoom`), so a save whose homeless squads fill the island adds none (**Observed**, a save at Sho-Battai: the original made 1 squad beside its 12 saved desert squads). So a loaded sector is refilled as its squads die or walk out (**Verified** by code). The squad is given a home town: the
+  Meitou: weight 0 for the zone of the focus the zone loader uses (`FocusCommand`, else the first player character); a sector's load-time fill is not subject to it (engine choice), but a sector a town stands in makes none at load either (`BuildSector`, as the area tick never draws it; #1311). A squad counts in the zone it stood in last tick, one made this tick where it was made (`StandingZone`). The load-time fill (a sector's ceil(P × amount) at once, engine choice) makes no more than the island's room: the sum of P × amount over its loaded sectors less their squads, those asked for and not spawned yet and the save's homeless squads standing in them (`PopulationSystem.IslandRoom`), so a save whose homeless squads fill the island adds none (**Observed**, a save at Sho-Battai: the original made 1 squad beside its 12 saved desert squads). So a loaded sector is refilled as its squads die or walk out (**Verified** by code). The squad is given a home town: the
   sector's own town when its faction is the squad's, else the faction's nearest town, or its nearest nest when that is 9216 nearer, none
   beyond 50000 (`createRandomUnloadedSquad` → `Ownerships::setHomeTown`, KenshiLib 1ce4a16 names; **Verified** by code). It tethers the
   patrol (below). Saved homeless platoons have no `basetown`/`hometown` ([save.md](../formats/save.md)), so after a load their patrol has no home and no tether and they wander off the loaded sectors (**Observed**, KH 2026-12-04, #1969's save at Sho-Battai: the save's desert squads left the 3 x 3 block within hours and about 8 new ones were made in 6 hours). Meitou: the squads the population makes take their home at their first patrol, from where they stand (engine choice); a save's homeless platoon gets none (`SavedHomeless`).
@@ -983,13 +1015,18 @@ their centre and radius, so the refit leaves the twin as it is (not moved, resiz
   (`FUN_1409b2ab0`, a ray from 1000 above), else the position. So the Hub, whose gate set holds only its two `Defensive Gate IV`, gets a point beyond one of
   them while it has a door, else its town position, and Skinhouse HQ, which has no gateway building (its first wall with an interior, a `Defensive Wall IV` 3700 from its centre, is none), takes the gateless branch
   (**Verified**, the data).
+  The set is a boost `unordered_set` of building handles walked from the head of its one chain (**Verified**, decompile): a new entry goes to the head unless its hash bucket
+  is in use, then in front of that bucket's entries (`FUN_140293bd0`, hash `FUN_1400d2fa0` over the handle's five numbers), so the gate added last is asked first apart from such a
+  collision, never the nearest. A building enters it from its set-up (slot 138: `FUN_140551b20`, a gate's `FUN_1405531d0`), and a loaded zone makes its buildings in the string order of their
+  instance ids (`FUN_14036d7e0`, an ordered map), so the last built gate comes first until a load and the last id of the list after it (`240-...` comes after `1300-...`).
+  Meitou loads a zone's player sites in that order too (`BuildingSave.ReadSitesAndTowns`).
   A gate's `amInsideTownWalls` is its own code, the gate-code pass's second code, its outer side's (**Verified**: `FUN_1402f03e0` gives the building the second code,
   [gate codes](pathfinding.md#gate-codes) "Applying"; `FUN_140929560` tests that, not the code under the gate's origin). **Observed** (Meitou's pass, a Meitou save of
   #1399 with the Hub's two gates stood up by The Hub Re-Established's residents, `gatecode0` 1 on both): they label [1, 0] with both origins in region 1, so the
   point is beyond the first, not the town position inside the walls (where 273 would lift the intruders 274 drops).
   Meitou: `TownExit` (Town +0x38 and +0x290 alike: the patrols, the intruder errand 274, the travel rows 53 / 130, the war point and the homeward walks; placed towns by
   their level buildings in list order, a player town by its sites built or not, ruins left out (one being rebuilt too: engine choice); a gate's own code and door markers from the last labelling that listed it (`IGateRegions.SidesOf`), unknown counting as outside; engine
-  readings: list order for the set's, the town position for the door point of a town without gates, and an unlisted gate's point 200 beyond its origin away from the town position).
+  readings: list order for a placed town's set, a player town's sites from the last to the first, the town position for the door point of a town without gates, and an unlisted gate's point 200 beyond its origin away from the town position).
   The move: `CharMovement::setPatrolInput` (`FUN_14065eaa0`, vtable +0xa0) in mode 3 (a `PatrolInfo` with a biome group) draws the point
   above and sends the character to it exactly; it redraws (up to 10 times) only a point whose ground is present and below 95 when the
   byte at +0x79 of the object at Character +0x2e0 is set (a race flag, water below 95: **Observed**), else accepts it (**Verified**). The
@@ -1280,6 +1317,9 @@ occupiers while the campaign is not hostile, or it is not active (slot 70); a re
   Meitou, on a server: a campaign whose enemy is a played faction with no player connected does not wait for the announcement (no camera of that
   faction can hear it, and the wait kept its faction's war manager from starting anything against the other clans, #2522); it goes on as one
   whose announcement was delivered (`PopulationSystem.NobodyToHear`).
+  The announcement is for every clan on that faction's side (itself, permanent allies, coalition mates; `PopulationSystem.IsAnnouncedTo`, engine
+  choice): the camera and the character near the leader may be any of theirs. It waited for the owner alone, so a raid stood at the gate of a
+  base whose owner was elsewhere while allies had come to defend it (#3965).
 - **The phase-0 wait** (`FUN_1409c70f0`, **Verified**): with a `dialog announcement` (`FUN_1409c6fc0`) the campaign stays in phase 0 until the lead
   platoon's effective leader (`FUN_14079aea0`) exists and `FUN_140673830(its dialogue, 2)` is true, with no time limit and no "has arrived" line of its
   own; an unloaded leader platoon resolves no leader character (**Observed**), so it waits. So a talk with the leader holds phase 0 until it ends.

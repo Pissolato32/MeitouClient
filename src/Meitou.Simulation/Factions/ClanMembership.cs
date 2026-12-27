@@ -248,7 +248,36 @@ static class ClanMembership
             return;
         }
 
-        var from = seat.Faction;
+        Split(world, data, other);
+    }
+
+    /// <summary>
+    /// The operator's kick of the member <paramref name="member"/>, the owner included, but not the last one: one with a seat (present or away) is
+    /// split off as the owner's kick does it; one not seated since the load only loses their binding, the characters staying with the faction.
+    /// </summary>
+    internal static void Expel(World world, PopulationData data, string member)
+    {
+        var players = world.Players;
+        var seat = players.Seats.FirstOrDefault(s => s.Id > 0 && s.MemberKey == member);
+        if ((seat?.Faction ?? players.FactionOfPlayer(member)) is not { Dissolved: false } from) return;
+        if (players.MembersOf(from, IsPlayed(world, players.Seats[0])).Count < 2) return;
+
+        if (seat is not null)
+        {
+            Split(world, data, seat);
+            return;
+        }
+
+        players.Unbind(member);
+        world.Post(from, Loc.Tr("{1} was kicked from {2}.", Loc.Tr("A player"), FactionLabel(data, from)));
+    }
+
+    /// <summary>
+    /// Moves <paramref name="other"/> into a new clan of their own with the characters that are theirs, telling both.
+    /// </summary>
+    static void Split(World world, PopulationData data, PlayerSeat other)
+    {
+        var from = other.Faction;
         string shown = FreeName(world, data, DefaultName(other.Name));
         if (Clans.Add(world, data, FreeId(data), shown) is not { } clan) return;
 
@@ -410,7 +439,7 @@ static class ClanMembership
 
     /// <summary>
     /// Whether <paramref name="target"/> can take <paramref name="count"/> characters of a player who joins it: within its character cap with that
-    /// player as a member, and within its squad limit once they are split into squads.
+    /// player as a member, and within its squad limit once they are split into squads (<see cref="SquadManagement.SquadsInUse"/>).
     /// </summary>
     static bool HasRoomFor(World world, PopulationData data, PlayerFaction target, int count)
     {
@@ -422,7 +451,7 @@ static class ClanMembership
 
         int size = Math.Max(1, SquadManagement.SquadSizeCap(world, data.Bodies.MaxSquadSize));
         int squads = (count + size - 1) / size;
-        return SquadManagement.LedSquads(world, target).Count + squads <= SquadManagement.MaxSquadsCap(world, data.Bodies.MaxSquads);
+        return SquadManagement.SquadsInUse(world, target) + squads <= SquadManagement.MaxSquadsCap(world, data.Bodies.MaxSquads);
     }
 
     /// <summary>
@@ -475,7 +504,7 @@ static class ClanMembership
         int squadSize = SquadManagement.SquadSizeCap(world, data.Bodies.MaxSquadSize);
         int room = Math.Max(0, SquadManagement.HeadCap(world, target, data.Bodies.MaxFactionSize) - SquadManagement.CappedHeads(world, target));
         int offset = 0;
-        while (offset < movers.Count && room > 0 && SquadManagement.LedSquads(world, target).Count < squadCap)
+        while (offset < movers.Count && room > 0 && SquadManagement.SquadsInUse(world, target) < squadCap)
         {
             int take = Math.Min(movers.Count - offset, Math.Min(room, squadSize));
             if (take <= 0) break;
@@ -502,6 +531,8 @@ static class ClanMembership
         long money = from.Money;
         from.Money = 0;
         target.Money += money;
+        world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Transfer,
+            Trading.EconomySource.ClanMerge, money, from.Index, target.Index));
         world.Post(target, Loc.Tr("{1} brought {2,num} cats.", seat.Name, money));
     }
 
@@ -510,7 +541,7 @@ static class ClanMembership
     /// </summary>
     internal static List<CharacterId> Admitted(World world, PopulationData data, PlayerFaction target, List<CharacterId> movers)
     {
-        if (movers.Count == 0 || SquadManagement.LedSquads(world, target).Count >= SquadManagement.MaxSquadsCap(world, data.Bodies.MaxSquads)) return [];
+        if (movers.Count == 0 || SquadManagement.SquadsInUse(world, target) >= SquadManagement.MaxSquadsCap(world, data.Bodies.MaxSquads)) return [];
 
         int room = SquadManagement.HeadCap(world, target, data.Bodies.MaxFactionSize) - SquadManagement.CappedHeads(world, target);
         return [.. movers.Take(Math.Clamp(room, 0, SquadManagement.SquadSizeCap(world, data.Bodies.MaxSquadSize)))];
@@ -655,15 +686,23 @@ static class ClanMembership
     /// players its squad is delegated to (<see cref="FactionRoles.ControllersOf"/>) while any of them is still a member of the faction; else any seat
     /// of the faction that may control it, which is every seat for an open squad and the owner alone for a squad denied to all. The owner does not
     /// count for a squad delegated to current members: it goes with them (<see cref="OfflineDepartures"/>). True for a character of no human faction,
-    /// which nobody leaves alone.
+    /// which nobody leaves alone. A departure pass supplies <paramref name="playedByFaction"/> to check just the faction's present seats.
     /// </summary>
-    internal static bool Attended(World world, CharacterCold cold, bool readyOnly = false, PlayerSeat? excluding = null)
+    internal static bool Attended(World world, CharacterCold cold, bool readyOnly = false, Dictionary<int, List<PlayerSeat>>? playedByFaction = null)
     {
         if (world.Players.OfCharacter(cold) is not { } faction) return true;
 
-        foreach (var seat in world.Players.Seats)
+        var seats = world.Players.Seats;
+        if (playedByFaction is not null)
         {
-            if (seat == excluding || seat.Faction != faction || !IsPlayed(world, seat)) continue;
+            if (!playedByFaction.TryGetValue(faction.Index, out var present)) return false;
+            seats = present;
+        }
+
+        for (int i = 0; i < seats.Count; i++)
+        {
+            var seat = seats[i];
+            if (playedByFaction is null && (seat.Faction != faction || !IsPlayed(world, seat))) continue;
             if (readyOnly && seat.LoadingView is not null) continue;
             if (Commands(world, seat, cold.SquadId)) return true;
         }

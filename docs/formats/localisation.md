@@ -48,6 +48,27 @@ Addresses are `kenshi_x64.exe` (1.0.68).
   `GameLanguage.StoreChoice` writes the two lines back (only when they change, other lines and bytes kept), then the language is
   detected. The launcher's Settings page
   picks the language for the game and itself: it writes only the `language` line of `settings.cfg` ([launcher](../launcher.md)).
+- **Built-in language folders** (Meitou's rule): `assets/locale/<code>` is copied beside the executable as `locale/<code>`
+  (`GameLanguage.BuiltInLocaleRoot`) and stands in for an install without `locale/<code>`. The install's own folder wins each resource it has
+  (the overlay only when it holds files besides `LC_MESSAGES`, translations and `meitou.po`; `LC_MESSAGES`; the core translation), so a
+  `meitou.po` alone there keeps the built-in folder's fonts, catalogue and translation. It is laid out as an
+  install's (overlay, `LC_MESSAGES/main.po` read as `.po`), with the record translation in its text form (below). `uk_UA` ships one: Kenshi's
+  interface catalogue (`main.po`, English msgids as keys), `tips.txt`, `names*.txt`, `uk_UA.translation.json` and a `gui/fonts/kenshi_fonts.xml`
+  that draws every resource in the game's Exo 2 faces (Sentencia and Mailart Rubberstamp have no Cyrillic) with Codes 32-126, 1025-1169,
+  U+2019 and the symbols Meitou's texts use (° · × • …), so Faithful mode shows є і ї ґ, the apostrophe and those symbols (**Verified**: the
+  install's three Exo 2 faces have all of them in their cmap, fontTools).
+- **Text form of a translation** (Meitou's rule, `RecordTextFile`): a language folder with no `<code>.translation` may have
+  `<code>.translation.json`, a JSON object of record string id to `{"name": …, "strings": {field: text}}`. It applies in the core translation's
+  place as the `.translation` with the same changes would (a rename keeps `BaseName`; string fields set as given); an id no data file defined is
+  skipped. The fields a translation sets, from the installs' `gamedata.po` (`#: <id>:<n>`, the `.translation`'s field n): 0 `Description`,
+  1 `description`, 2 `building category`, 3 `building group`, 4 `category`, 5 `inventory content name`, 6 `building name`, 7 `string`,
+  8 `company description`, 9 `unexplored name`, 10 `display name`; no index is the name (**Observed**, ru_RU's `gamedata.po` against its
+  `.translation`). Dialogue lines and word lists set `text0`, `text1`, ... as a `.translation` does. The member `word swaps` (no record has
+  that id) defines the language's own gendered word swaps, `{"<name>": {"who": "me"|"target", "male": …, "female": …}}`: the token `/<name>/`
+  says the female text when the speaker (`me`) or its target is female, else the male, made as the language's own WORD_SWAPS records (above).
+  `uk_UA`'s covers the texts the installs' `gamedata.pot` lists, except internal names (diplomatic assaults, item cultures, physics
+  attachments) and those the installed translations leave English, and every dialogue line and word list. Its word swaps are endings
+  (`зроби/в_ла/` зробив or зробила, `готов/ий_а1/` by the target); a name ending in `1` follows the target, as ru_RU's do.
 - **Catalog** (`GettextCatalog`): `main.mo` (LE/BE, plural splits, `\x04` context), else `main.po` (fuzzy and obsolete skipped). Plural rule
   (`PluralRule`) is parsed from the header `Plural-Forms`; Germanic when absent. Verified for all eight locales: `.mo` and `.po` give the same messages.
 - **Placeholders**: `{N}`, `{N,num}`, `{N,num=fix,p=K}` (1-based, boost-format). `num` uses the language's culture. Translations may reorder them.
@@ -70,7 +91,7 @@ Addresses are `kenshi_x64.exe` (1.0.68).
   [ui-screens](../game/ui-screens.md#title-screen-and-its-windows)) are bound from the same msgids.
 - **Meitou's own texts** (`MeitouTranslations`): the launcher, the title menu (`UpperTr`) and the settings menu's drawn captions, hints and choices
   are not in Kenshi's catalog, so after it `Loc.Tr` looks them up in a second gettext catalog: `src/Meitou.Core/Localisation/locale/<code>.po`
-  (embedded; one per Kenshi language: `de_DE`, `es_ES`, `fr_FR`, `it_IT`, `ja_JP`, `ko_KR`, `pt_BR`, `ru_RU`, `zh_CN`). Over it go `locale/<code>/meitou.po` of the Kenshi folder, then of each loaded mod in load order, a
+  (embedded; one per Kenshi language: `de_DE`, `es_ES`, `fr_FR`, `it_IT`, `ja_JP`, `ko_KR`, `pt_BR`, `ru_RU`, `zh_CN`, and `uk_UA`, which Kenshi lacks and the built-in folder below fills in). Over it go `locale/<code>/meitou.po` of the Kenshi folder, then of each loaded mod in load order, a
   later file winning a message as a later resource location wins a file (`GameLanguage.MeitouFiles`; `<code>` is the active code, a translation
   mod's too), so a user or mod adds a language or overrides a string without a rebuild. Meitou's rule: the original has no such file. Same format
   and rules as the game's catalog, exact lookups, English msgids; the launcher reads the built-in and Kenshi folder files for its own labels.
@@ -96,6 +117,40 @@ Addresses are `kenshi_x64.exe` (1.0.68).
 - **Fonts, tips, names**: through the overlay folder (`OgreScriptResources.ForInstall`) and `Loc.FindTextFile`.
 - **New-game option help**: `NewGameHelpCatalog` reads the installed English `main.pot` source references and passes the exact msgid through `Loc.Tr`; no paraphrases or translated paragraphs are embedded. Missing translations fall back to the original English; a missing template leaves help empty. Font resources use the active locale overlay.
 - All text files are read and written as UTF-8, except `settings.cfg`: without a byte order mark it is edited as Latin-1, so its bytes are kept.
+
+## Server dashboard
+
+The [web admin page](../dedicated-server.md#web-administration) uses the built-in catalogs with `msgctxt "admin"`.
+Mark static captions with `data-tr`. The page also translates `aria-label`, `placeholder`, `alt` and `title` at startup.
+Use `tr("English text {1}", value)` for dynamic captions and keep command values separate from labels.
+The authenticated `/api/languages` route returns the built-in language tags and only the selected dashboard messages.
+
+## Machine translation
+
+Meitou's own, not in the original; display only, like every shown text.
+
+- **Services** (`src/Meitou.Core/Translation`): one contract, `IMachineTranslator`, with LibreTranslate (`POST /translate`, the server's
+  address, an optional key; a language's code is the first of `pt-BR`, `zh-Hans`/`zh-Hant`, `pt` its `GET /languages` lists), Google Cloud
+  Translation Basic v2 (key in the `X-goog-api-key` header, Chinese `zh-CN`/`zh-TW`) and Azure AI Translator v3 (key and region headers,
+  Chinese `zh-Hans`/`zh-Hant`). Texts go as HTML: `TranslationShield` turns placeholders (`{1}`), dialogue tokens (`/YOURNAME/`), colour
+  codes, the written `\n` and `%s`/`%d` into empty marker tags the services keep, line breaks into `<br>`, and restores them; an answer that lost
+  or doubled a marker, or holds a tag of its own, is dropped. A text the service detects as already in the target language stays as it is.
+  Google's terms ask that its results say they are Google's.
+- **Shown text** (Interface settings, *My translation service* with *Also translate game text*; `UserConfig.MachineTranslation*`, the same
+  service the player's own chat translation uses, [replication](../replication.md) "Chat translation"): `ShownTranslation` is `ShownText.Machine`, the
+  engine's pass after every mod's source ([modding](../modding.md) "Shown text"). It translates a `Message` still its English `msgid` (no
+  catalog or source translated it), a `Record` text and a `DialogueLine` no source changed (`ShownTextContext.Original`), never a `Name`, into
+  the chosen language (the game's by default). A text shows as it is until its translation comes back (batched, off the asking thread), then
+  `ShownText.Refresh` shows it; a dialogue line already said keeps its text. Translations are kept per service and language in
+  `<data folder>/translations/<service>.<code>.jsonl` (one `{"s", "t"}` object a line, "" for a text kept as it is), so each text is sent once.
+  Texts that differ only in their digits are sent `ShownTranslation.MaxVariants` (8) times at most, kept ones counting: a text built with a live
+  number (a counter, a timer, the row's own hint) is a new text at each change, and was sent again each time. Google and Azure bill by the
+  character, so they send no more a day (UTC) than `MachineTranslationDailyChars` (50,000 by default, 0 no limit; `TranslationAllowance`,
+  counted per service in `<data folder>/translations/<service>.usage.json`, a refused request not counted); past it texts show as they are until
+  the next day. The row's hint shows the characters sent, today's count against the limit and the last error. Each failed request (chat's
+  or the game text's) shows an error notice on screen with its count against `MachineTranslators.MaxFailures` (6) and the error; the sixth in a
+  row stops that translation, says so, and a red *Translation stopped* row under the service says it until a translation setting changes or the
+  game restarts (the count is not kept); a service missing its key shows there too. The key is kept only in the user's settings file.
 
 ## Code mods' catalogues
 

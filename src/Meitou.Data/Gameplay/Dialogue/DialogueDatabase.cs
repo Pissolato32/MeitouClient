@@ -421,9 +421,10 @@ public static class DialogueActions
 public static class DialogueConditions
 {
     /// <summary>
-    /// The DC_* numbers: 2 DC_PLAYERMONEY (the <c>/COST/</c> token), 23 DC_HAS_TAG and 26 DC_PERSONALITY_TAG (folded into the node's tag masks).
+    /// The DC_* numbers: 2 DC_PLAYERMONEY (the <c>/COST/</c> token), 23 DC_HAS_TAG and 26 DC_PERSONALITY_TAG (folded into the node's tag masks),
+    /// 45 DC_IS_FEMALE (a translation's gendered word swaps), 77 DC_IS_RECRUITABLE and 78 DC_HAS_AI_CONTRACT (checked again as a hire is paid).
     /// </summary>
-    public const int PlayerMoney = 2, HasTag = 23, PersonalityTag = 26;
+    public const int PlayerMoney = 2, HasTag = 23, PersonalityTag = 26, IsFemale = 45, IsRecruitable = 77, HasAiContract = 78;
 }
 
 /// <summary>
@@ -441,6 +442,11 @@ public sealed class DialogueSet
     /// Whether the set trades, once known: 0 not yet known, 1 no, 2 yes.
     /// </summary>
     int _trades;
+
+    /// <summary>
+    /// Whether the set serves players, once known (<see cref="Serves"/>): 0 not yet known, 1 no, 2 yes.
+    /// </summary>
+    int _serves;
 
     /// <summary>
     /// Whether the set has a line for any sight event (<see cref="DialogueEvents.Sight"/>), once known: 0 unknown, 1 no, 2 yes.
@@ -485,14 +491,40 @@ public sealed class DialogueSet
     {
         get
         {
-            if (_trades == 0)
-            {
-                var seen = new HashSet<DialogueNode>();
-                bool Walk(DialogueNode n) => seen.Add(n) && (n.Effects.Any(e => e.Action == DialogueActions.Trade) || n.Children.Any(Walk));
-                _trades = For(DialogueEvents.PlayerTalkToMe).Any(Walk) ? 2 : 1;
-            }
+            if (_trades == 0) _trades = TalkReaches(static action => action == DialogueActions.Trade) ? 2 : 1;
             return _trades == 2;
         }
+    }
+
+    /// <summary>
+    /// A line under its event-1 dialogue opens a window other than a trade (conditions not checked): the character sells or buys slaves, sells
+    /// animals or opens the character editor (a plastic surgeon) when talked to.
+    /// </summary>
+    public bool Serves
+    {
+        get
+        {
+            if (_serves == 0) _serves = TalkReaches(IsService) ? 2 : 1;
+            return _serves == 2;
+        }
+    }
+
+    /// <summary>
+    /// Whether a line's action opens a window other than a trade that serves the player: selling or buying slaves, buying animals, the character
+    /// editor.
+    /// </summary>
+    public static bool IsService(int action) =>
+        action is DialogueActions.ChooseSlavesSelling or DialogueActions.ChooseSlavesBuying or DialogueActions.ChooseAnimalsBuying
+            or DialogueActions.CharacterEditor;
+
+    /// <summary>
+    /// Whether a line under the event-1 dialogue has an effect whose action passes <paramref name="test"/>.
+    /// </summary>
+    bool TalkReaches(Func<int, bool> test)
+    {
+        var seen = new HashSet<DialogueNode>();
+        bool Walk(DialogueNode n) => seen.Add(n) && (n.Effects.Any(e => test(e.Action)) || n.Children.Any(Walk));
+        return For(DialogueEvents.PlayerTalkToMe).Any(Walk);
     }
 
     /// <summary>

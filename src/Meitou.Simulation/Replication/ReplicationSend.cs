@@ -28,6 +28,11 @@ public sealed class ReplicationSend
     const int TrustedPublishGap = 2;
 
     /// <summary>
+    /// Whether the clock was stopped at capture, for send gap diagnostics.
+    /// </summary>
+    internal bool Paused { get; private init; }
+
+    /// <summary>
     /// The tick of the publish.
     /// </summary>
     public long Tick { get; }
@@ -137,8 +142,7 @@ public sealed class ReplicationSend
     }
 
     /// <summary>
-    /// The keys of the zones with public characters in this send, and of those that had some in the send before and none now (their delta says the
-    /// characters left: ship it once, the zone is not in the next send's list).
+    /// The keys of streams with characters or spatial members, including separate building streams, and those sending their last removals.
     /// </summary>
     public IReadOnlyCollection<int> Zones { get; }
 
@@ -326,6 +330,11 @@ public sealed class ReplicationSend
     #region Encoding
 
     /// <summary>
+    /// Maximum streams encoded per parallel work item so worker scheduling stays coarse without stalling on tail batches.
+    /// </summary>
+    const int StreamBatch = 16;
+
+    /// <summary>
     /// Encodes the world's last publish (<see cref="World.PublishedParts"/>) as a change from <paramref name="previous"/> (null: nothing before, so
     /// every stream is a keyframe), with overlays for every seat but the host's. Serial, after the publish, on the thread that ticks the world.
     /// </summary>
@@ -361,7 +370,7 @@ public sealed class ReplicationSend
 
         int epoch = previous is null ? 1 : previous.Epoch + (continues ? 0 : 1);
         return new ReplicationSend(parts.Tick, epoch, before?.Sequence ?? 0, worldRef, tables, zones, global, counts, factions, seatStates, spatial,
-            parts.PublishSerial, ownZones);
+            parts.PublishSerial, ownZones) { Paused = capture.Paused };
     }
 
     /// <summary>
@@ -401,14 +410,25 @@ public sealed class ReplicationSend
         var factionStates = new StreamState[factionKeys.Length];
         var seatStates = new StreamState[seatKeys.Length];
         var ownZones = new int[factionKeys.Length][];
+        var singledOut = new SharedCharSets(OverlayUnits.Faction, tables);
+        var sharedMachines = new ConcurrentDictionary<object, byte[]>(ReferenceEqualityComparer.Instance);
 
         int zoneCount = zoneKeys.Length;
         int factionEnd = zoneCount + factionKeys.Length;
         int total = factionEnd + seatKeys.Length;
+        int batch = Math.Clamp(total / 128, 1, StreamBatch);
+        int jobs = (total + batch - 1) / batch;
 
-        parallelFor(total, EncodeOne);
+        parallelFor(jobs, EncodeBatch);
 
         return (ByKey(zoneKeys, zoneStreams), ByKey(factionKeys, factionStates), ByKey(seatKeys, seatStates), ByKey(factionKeys, ownZones));
+
+        void EncodeBatch(int job)
+        {
+            int first = job * batch;
+            int end = Math.Min(total, first + batch);
+            for (int i = first; i < end; i++) EncodeOne(i);
+        }
 
         void EncodeOne(int i)
         {
@@ -426,13 +446,13 @@ public sealed class ReplicationSend
                 var held = before?._factions.GetValueOrDefault(faction);
                 var part = capture.Factions[faction];
                 ownZones[index] = capture.ZonesAround(part);
-                factionStates[index] = StreamEncoders.Faction(part, tables, capture.RevealedTo(faction), capture.DetailsOf(faction), held);
+                factionStates[index] = StreamEncoders.Faction(capture, faction, tables, held, singledOut, sharedMachines);
             }
             else
             {
                 int index = i - factionEnd;
                 int seat = seatKeys[index];
-                seatStates[index] = StreamEncoders.Seat(capture.Seats[seat], parts, tables, before?._seats.GetValueOrDefault(seat));
+                seatStates[index] = StreamEncoders.Seat(capture.Seats[seat], capture, tables, before?._seats.GetValueOrDefault(seat));
             }
         }
     }

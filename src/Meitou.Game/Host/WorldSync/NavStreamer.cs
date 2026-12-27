@@ -134,8 +134,8 @@ sealed class NavStreamer(GameHost host)
         }
         if (wait) FinishNavUnload();
 
-        host.Nav.Favour(local.World);
         host.Nav.Walkability.GameSpeed = local.World.PhysicsSpeed;
+        host.Nav.Favour(local.World);
         var pending = LoadWantedZones(host.Nav, host.Population, now);
         ServerNavStep(host.Nav);
         DropStaleZones(host.Nav, now);
@@ -182,12 +182,15 @@ sealed class NavStreamer(GameHost host)
     const int ReplicaNavCharacters = 12;
 
     /// <summary>
-    /// Starts loading the population's zones and those the walkers' long routes lead into (NavmeshWalkability.RouteZones), and marks them wanted now.
+    /// Starts loading the population's zones, those a nest waits for (<see cref="PopulationSystem.LayoutZones"/>), those the walkers' long routes
+    /// lead into (NavmeshWalkability.RouteZones) and those the player's characters reach soon (<see cref="NavSystem.ReachedSoon"/>), and marks them
+    /// wanted now.
     /// </summary>
     List<Task<NavZoneReady>> LoadWantedZones(NavSystem nav, PopulationSystem population, long now)
     {
         var pending = new List<Task<NavZoneReady>>();
-        foreach (var z in population.ActiveZones.Concat(nav.Walkability.RouteZones(TimeSpan.FromSeconds(30))))
+        var routes = nav.Walkability.RouteZones(TimeSpan.FromSeconds(30));
+        foreach (var z in population.ActiveZones.Concat(population.LayoutZones).Concat(routes).Concat(nav.ReachedSoon))
         {
             if (_navUnloading.Contains(z)) continue;
             if (!NavZones.ContainsKey(z)) pending.Add(nav.LoadZone(z));
@@ -415,12 +418,12 @@ sealed class NavStreamer(GameHost host)
     }
 
     /// <summary>
-    /// Whether a gate labelling may start now: always in a single player's game; on a server <see cref="ServerRelabelSeconds"/> after the last
-    /// one started and, when that one took longer than half of them, twice its time after (engine choice), so the labellings take about half a
-    /// pool thread at most, however much of the navmesh changed.
+    /// Whether a gate labelling may start now: at least twice the last labelling's duration after it started (and at least
+    /// <see cref="ServerRelabelSeconds"/> on a server), so fast single-player passes stay immediate while slow passes never thrash back-to-back as
+    /// zones stream in.
     /// </summary>
     bool RelabelDue() =>
-        Server is null || Stopwatch.GetElapsedTime(_lastLabelling).TotalSeconds >= Math.Max(ServerRelabelSeconds, 2 * _labellingSeconds);
+        Stopwatch.GetElapsedTime(_lastLabelling).TotalSeconds >= Math.Max(Server is null ? 0 : ServerRelabelSeconds, 2 * _labellingSeconds);
 
     #endregion
 }

@@ -62,6 +62,11 @@ public sealed record WorldRules
     public float VoiceRadius { get; init; }
 
     /// <summary>
+    /// Local text chat radius in world units, independent of voice settings.
+    /// </summary>
+    public float ChatLocalRadius { get; init; } = Data.World.KenshiCamera.LeashRadius;
+
+    /// <summary>
     /// <see cref="Player.PlayerRoster.MutualWar"/>.
     /// </summary>
     public bool MutualWar { get; init; }
@@ -282,6 +287,32 @@ public sealed record WorldRules
     public bool Landlords { get; init; }
 
     /// <summary>
+    /// Daily upkeep as a percentage of the assessed value of houses in NPC towns.
+    /// </summary>
+    public float TownPropertyUpkeepPercent { get; init; }
+
+    /// <summary>
+    /// Active daily fees by outpost tier, null when disabled.
+    /// </summary>
+    public OutpostPrices? OutpostUpkeep { get; init; }
+
+    /// <summary>
+    /// Share of the current city price paid for a voluntary house return, in percent.
+    /// </summary>
+    public float TownHouseBuybackPercent { get; init; }
+
+    /// <summary>
+    /// Which multiplier Plots shows for the clan's outposts. Null outside a Clans server.
+    /// </summary>
+    public RaidScaling? RaidScaling { get; init; }
+
+    /// <summary>
+    /// How long after a fight a character stays in the world without its player, in game seconds (<see cref="ServerScaling.LogoutSeconds"/>); 0 when
+    /// not on a server.
+    /// </summary>
+    public float LogoutSeconds { get; init; }
+
+    /// <summary>
     /// Server character cap per human player in a faction in Clans mode (<see cref="ServerScaling.CharactersPerPlayer"/>); 0 when not on a server.
     /// </summary>
     public int CharactersPerPlayer { get; init; }
@@ -313,7 +344,7 @@ public sealed record WorldRules
     internal static WorldRules Of(World world, BodyOptions? body) => new()
     {
         Seed = world.Seed,
-        ForceCameraLeash = world.Settings.Server?.ForceCameraLeash == true,
+        ForceCameraLeash = world.Settings.Server?.ForceCameraLeashFor(world.Players.Mode) == true,
         AdminPauseKey = world.Settings.Server?.AdminPauseKey != false,
         LimitBuildingMoves = world.Settings.Server?.LimitBuildingMoves == true,
         NoRoadBuilding = world.Settings.Server?.NoRoadBuilding == true,
@@ -360,11 +391,17 @@ public sealed record WorldRules
         DropFromLoot = world.DropFromLoot,
         RotateItems = world.RotateItems,
         Luckyren = world.Luckyren,
+        ChatLocalRadius = world.Settings.ChatLocalRadius,
         Christmas = world.Christmas,
         StorageLevelsApply = world.StorageLevelsApply,
         LearnInPlace = world.LearnInPlace,
         GroundItemLimit = world.GroundItems.Limit,
         Landlords = world.Landlords,
+        TownPropertyUpkeepPercent = world.Settings.Server?.TownPropertyUpkeepFor(world.Players.Mode) ?? 0,
+        OutpostUpkeep = OutpostPrices.For(world),
+        TownHouseBuybackPercent = world.Settings.Server?.TownHouseBuybackFor(world.Players.Mode) ?? 0,
+        RaidScaling = Population.RaidStrength.Rule(world),
+        LogoutSeconds = world.Settings.Server?.LogoutSeconds ?? 0,
         CharactersPerPlayer = world.Settings.Server?.CharactersPerPlayer ?? 0,
         CoopMaxFactionSize = world.Settings.Server?.CoopMaxFactionSize ?? 0,
         CoopMaxSquadSize = world.Settings.Server?.CoopMaxSquadSize ?? 0,

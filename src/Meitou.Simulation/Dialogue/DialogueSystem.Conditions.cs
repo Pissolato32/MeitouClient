@@ -196,18 +196,18 @@ public sealed partial class DialogueSystem
             case 4 or 5:
                 return Bool(dc,
                     Cold(world, s.Carrying) is { } body && (body.Medical?.Dead ?? false) == (dc.Condition == 5)
-                    && TurnsIn(body, meF));
+                    && TurnsIn(world, s.Carrying, body, meF));
             case 14: return Bool(dc, s.IsImprisoned);
             case 33: return Bool(dc, CopsAround(world, me));
             // Perceived (FUN_140853fd0, never the null key's entry) and actual (FUN_140854080) bounty.
-            case 40: return Num2(dc, s.RecentlyWanted > 0 || s.Recognition >= 1 ? s.Bounties?.PerceivedAmount(_data.Relations, meF) ?? 0 : 0);
+            case 40: return Num2(dc, s.RecentlyWanted > 0 || s.Recognition >= 1 ? PerceivedBounty(world, subjectId, meF) : 0);
             // Carrying nobody it is the value's negation (value 0 true); carrying someone only value 1 can pass (FUN_140676950 case 0x2e).
             case 46:
                 return Cold(world, s.Carrying) is not { } carried ? !b
                 : b && CanOfferBody(world, me, s.Carrying, carried);
-            case 47: return Num2(dc, s.Bounties?.BookedAmount(_data.Relations, meF) ?? 0);
+            case 47: return Num2(dc, Bounty(world, subjectId, meF));
             case 63: return Bool(dc, s.IsImprisoned && s.InWhat is { } cage && world.Fixtures.Find(cage)?.Lock is { EffectivelyLocked: true });
-            case 66: return Bool(dc, s.IsPlayer && world.Players.OfOrFirst(s).Money >= (s.Bounties?.BookedAmount(_data.Relations, meF) ?? 0));
+            case 66: return Bool(dc, s.IsPlayer && world.Players.OfOrFirst(s).Money >= Bounty(world, subjectId, meF));
             default: return Bool(dc, false);
         }
     }
@@ -217,13 +217,26 @@ public sealed partial class DialogueSystem
     /// <paramref name="meF"/>, claimed or not, or it is a diplomat (<c>NPC class</c> 5) of a faction the speaker's own is hostile to
     /// (<see cref="CharacterFacts.FactionEnemy"/>).
     /// </summary>
-    bool TurnsIn(CharacterCold body, int meF)
+    bool TurnsIn(World world, CharacterId carried, CharacterCold body, int meF)
     {
-        var relations = _data.Relations;
-        if ((body.Bounties?.BookedAmount(relations, meF) ?? 0) > 0) return true;
+        if (Bounty(world, carried, meF) > 0) return true;
 
-        return body.NpcClass == FundamentalType.Diplomat && CharacterFacts.FactionEnemy(relations, meF, body.Faction);
+        return body.NpcClass == FundamentalType.Diplomat && CharacterFacts.FactionEnemy(_data.Relations, meF, body.Faction);
     }
+
+    /// <summary>
+    /// The bounty <paramref name="faction"/> has on <paramref name="subject"/> (<see cref="Crime.CrimeSystem.BountyWith"/>); 0 for one that does
+    /// not resolve.
+    /// </summary>
+    static int Bounty(World world, CharacterId subject, int faction) =>
+        world.Characters.TryResolveNext(subject, out int s) ? Crime.CrimeSystem.BountyWith(world, s, faction) : 0;
+
+    /// <summary>
+    /// The amount of the bounty <paramref name="faction"/> perceives on <paramref name="subject"/>
+    /// (<see cref="Crime.CrimeSystem.PerceivedBountyWith"/>); 0 for one that does not resolve.
+    /// </summary>
+    static int PerceivedBounty(World world, CharacterId subject, int faction) =>
+        world.Characters.TryResolveNext(subject, out int s) ? Crime.CrimeSystem.PerceivedBountyWith(world, s, faction) : 0;
 
     /// <summary>
     /// DC 46's carried body: a living eligible class that the buyer does not regard as friendly (slot 126, vfunc <c>0x3f0</c> with 1,
@@ -317,10 +330,16 @@ public sealed partial class DialogueSystem
             case 44: return Bool(dc, s.Medical?.Dead == true);
             case 45: return Bool(dc, s.Appearance?.Female == true);
             case 71: return Bool(dc, s.Medical is { } fed && fed.Hunger < 1.7f);
-            case 79: return Bool(dc, s.Race?.IsRobot == true || (s.Medical?.Parts.Any(p => p.Limb == LimbState.Replaced) ?? false));
+            case 79: return Bool(dc, HasRobotLimbs(s));
             default: return Bool(dc, false);
         }
     }
+
+    /// <summary>
+    /// Whether <paramref name="s"/> is a robot race or has at least one replaced robot limb (DC 79 <c>HAS_ROBOT_LIMBS</c>).
+    /// </summary>
+    internal static bool HasRobotLimbs(CharacterCold? s) =>
+        s?.Race?.IsRobot == true || (s?.Medical?.Parts.Any(p => p.Limb == LimbState.Replaced) ?? false);
 
     /// <summary>
     /// The place conditions: the speaker's house locked, near, in its building, in a foreign town, a town with gates, within walls, a town locked
@@ -334,18 +353,16 @@ public sealed partial class DialogueSystem
         {
             case 11: return Bool(dc, HouseLocked(world, mc));   // the speaker's squad, whatever `who` says
             case 16: return Bool(dc, InTalkingRange(world, subjectId, me));
-            case 17: return Bool(dc,
-                mc.SquadId >= 0 && world.Squads.Find(mc.SquadId)?.HomeBuilding is { } home && Position(world, subjectId) is { } inside
-                && InBuilding(home, inside));
+            case 17: return Bool(dc, InMyBuilding(world, me, mc, subjectId));
             case 31: return Bool(dc, InNonPlayerTown(world, mc, subjectId));
             // TOWN_HAS_FORTIFICATIONS_WALLS: S's current town has a gate building (Town slot 97 FUN_140929910 finds one); S in no town reads false.
-            case 49: return Bool(dc, Position(world, subjectId) is { } gated && HasGates(world, gated));
+            case 49: return Bool(dc, HasGates(world, StatusTownOf(world, subjectId)));
             // WITHIN_TOWN_WALLS: S's gate code above 0 (Character slot 35, docs/game/pathfinding.md "Gate codes"); no gate pass yet reads as the open
             // world.
             case 57: return Bool(dc, Position(world, subjectId) is { } walled && world.SystemOf<Locks.LockSystem>()?.Regions?.CodeAt(walled) > 0);
             // TOWN_WALLS_LOCKED_UP: S's current town has gates and none of their doors is open (FUN_140929820 behind Town vfunc 0x300); S in no town
             // reads false.
-            case 58: return Bool(dc, Position(world, subjectId) is { } inTown && WallsLockedUp(world, inTown));
+            case 58: return Bool(dc, WallsLockedUp(world, StatusTownOf(world, subjectId)));
             case 60: return Bool(dc, Position(world, me) is { } here && NearestTownOf(sF, here) is { } d && d <= 23040);
             case 68: return Bool(dc, world.Characters.TryResolveNext(subjectId, out int indoors) && world.Sight.BuildingOf(indoors) is not null);
             // USING_MY_TRAINING_EQUIPMENT: S's Character +0x158 (the faction of the dummy it trains on, the same state event 59 reads) is Me's faction.
@@ -394,10 +411,11 @@ public sealed partial class DialogueSystem
     /// </summary>
     bool IsRecruitable(World world, PlayerFaction recruiter, CharacterCold s)
     {
-        if (SquadManagement.CappedHeads(world, recruiter) >= SquadManagement.HeadCap(world, recruiter, _data.Bodies.MaxFactionSize)) return false;
+        if (s.NpcClass is FundamentalType.LawEnforcement or FundamentalType.Military or FundamentalType.Trader or FundamentalType.Diplomat) return false;
         if (s.Stats is { } stats && CombatLevel(stats) >= RecruitableLevelLimit) return false;
 
-        return s.NpcClass is not (FundamentalType.LawEnforcement or FundamentalType.Military or FundamentalType.Trader or FundamentalType.Diplomat);
+        // Last: it counts the faction's characters.
+        return !FactionIsFull(world, recruiter);
     }
 
     /// <summary>
@@ -424,29 +442,60 @@ public sealed partial class DialogueSystem
     /// <summary>
     /// The subject a condition about a missing target takes (<c>FUN_140676950</c>): the character the player has selected that is nearest to
     /// <paramref name="me"/> (<c>FUN_1407f4ba0</c>: squared distance, no cap, the first of equals), else the first member of the player's active
-    /// squad (<c>FUN_1407f5710</c>, <see cref="ActiveSquad(World, PlayerSeat)"/>); none when the player has neither. The player is the seat of the
-    /// conversation's player-side character's faction, seat 0 when it has none.
+    /// squad (<c>FUN_1407f5710</c>, <see cref="ActiveSquad(World, PlayerSeat)"/>); none when the player has neither. With several players, the
+    /// player is any that is there (<see cref="ClanMembership.IsPlayed"/>) of the conversation's faction (its player-side character's, else
+    /// <see cref="Conversation.Side"/>, else every faction's), the nearest character of theirs deciding: a dedicated server's seat 0 is nobody's, and
+    /// a raid on a clan's town asked about that seat's squad (#3519).
     /// </summary>
     CharacterId? SubjectFallback(World world, Conversation c, CharacterId me)
     {
+        if (Position(world, me) is not { } at) return null;
+
         var table = world.Characters;
-        var seat = world.Players.SeatOrFirst(PlayerSide(world, c));
-        if (Position(world, me) is { } at)
+        var side = world.Players.OfCharacter(Cold(world, c.Player)) ?? c.Side;
+        CharacterId? best = null;
+        float bestD = float.MaxValue;
+        bool any = false;
+        foreach (var seat in world.Players.Seats)
         {
-            CharacterId? best = null;
-            float bestD = float.MaxValue;
-            foreach (var id in seat.Selection)
-            {
-                if (!table.TryResolveNext(id, out int s) || !table.Next[s].Alive) continue;
-                float d = Vector3.DistanceSquared(table.Next[s].Position, at);
-                if (d < bestD) (best, bestD) = (id, d);
-            }
-            if (best is not null) return best;
+            if (!Asked(seat)) continue;
+
+            any = true;
+            foreach (var id in seat.Selection) Consider(id);
         }
-        if (ActiveSquad(world, seat) is { } squad)
-            foreach (var id in squad.Members)
-                if (table.TryResolveNext(id, out int s) && table.Next[s].Alive) return id;
-        return null;
+
+        if (best is not null) return best;
+        if (!any)
+        {
+            ConsiderSquad(world.Players.SeatOrFirst(PlayerSide(world, c)));
+            return best;
+        }
+
+        foreach (var seat in world.Players.Seats)
+        {
+            if (Asked(seat)) ConsiderSquad(seat);
+        }
+
+        return best;
+
+        bool Asked(PlayerSeat seat) => ClanMembership.IsPlayed(world, seat) && (side is null || seat.Faction == side);
+
+        bool Consider(CharacterId id)
+        {
+            if (!table.TryResolveNext(id, out int s) || !table.Next[s].Alive) return false;
+
+            float d = Vector3.DistanceSquared(table.Next[s].Position, at);
+            if (d < bestD) (best, bestD) = (id, d);
+            return true;
+        }
+
+        void ConsiderSquad(PlayerSeat seat)
+        {
+            foreach (var id in ActiveSquad(world, seat)?.Members ?? [])
+            {
+                if (Consider(id)) return;
+            }
+        }
     }
 
     /// <summary>
@@ -535,27 +584,25 @@ public sealed partial class DialogueSystem
     }
 
     /// <summary>
-    /// DC 49: the town at <paramref name="at"/> (the placed town whose radius holds it, else the player outpost) has a building that is both in its
+    /// DC 49: <paramref name="town"/> (a placed town or a player outpost) has a building that is both in its
     /// gate set and a GatewayBuilding (Town slot 97 <c>FUN_140929910</c> finds one): built or not, damaged or not, no door tested.
     /// </summary>
-    bool HasGates(World world, Vector3 at)
+    bool HasGates(World world, CampaignTown town)
     {
-        if (TownAt(at) is >= 0 and var town) return _data.Sites[town].Buildings.Any(b => IsGateway(b.BuildingId));
-        if (PlayerTownAt(world, at) is not { } outpost) return false;
+        if (town.Site >= 0) return _data.Sites[town.Site].Buildings.Any(b => IsGateway(b.BuildingId));
 
-        return world.Buildings.All.Any(s => s.Town == outpost.Number && IsGateway(s.Record));
+        return town.PlayerTown > 0 && world.Buildings.All.Any(s => s.Town == town.PlayerTown && IsGateway(s.Record));
     }
 
     /// <summary>
-    /// DC 58: the town at <paramref name="at"/> (as <see cref="HasGates"/>) has its walls locked up (Town slot 96,
+    /// DC 58: <paramref name="town"/> (as <see cref="HasGates"/>) has its walls locked up (Town slot 96,
     /// <see cref="Locks.LockSystem.GatesLockedUp"/>): a player outpost is a town like any other, over its buildings.
     /// </summary>
-    bool WallsLockedUp(World world, Vector3 at)
+    bool WallsLockedUp(World world, CampaignTown town)
     {
-        if (TownAt(at) is >= 0 and var town) return Locks.LockSystem.TownLockedUp(world, _data.Sites[town]);
-        if (PlayerTownAt(world, at) is not { } outpost) return false;
+        if (town.Site >= 0) return Locks.LockSystem.TownLockedUp(world, _data.Sites[town.Site]);
 
-        return Locks.LockSystem.PlayerTownLockedUp(world, outpost.Number);
+        return town.PlayerTown > 0 && Locks.LockSystem.PlayerTownLockedUp(world, town.PlayerTown);
     }
 
     /// <summary>
@@ -564,15 +611,15 @@ public sealed partial class DialogueSystem
     bool IsGateway(string record) => _data.Db.Find(record) is { } r && Locks.LockSystem.InGateSet(r);
 
     /// <summary>
-    /// The nearest outpost of <paramref name="owner"/> (any human faction's when null) whose radius holds <paramref name="at"/>, or null.
+    /// The nearest outpost of <paramref name="owner"/> whose radius holds <paramref name="at"/>, or null.
     /// </summary>
-    Construction.PlayerTown? PlayerTownAt(World world, Vector3 at, PlayerFaction? owner = null)
+    Construction.PlayerTown? PlayerTownAt(World world, Vector3 at, PlayerFaction owner)
     {
         Construction.PlayerTown? best = null;
         float bestD = float.MaxValue;
         foreach (var town in world.Buildings.Towns)
         {
-            if (owner is null ? !world.Players.IsPlayed(town.Owner) : town.Owner != owner.Index) continue;
+            if (town.Owner != owner.Index) continue;
             float d = Vector2.DistanceSquared(new(at.X, at.Z), new(town.Position.X, town.Position.Z));
             if (d <= town.Radius * town.Radius && d < bestD) (best, bestD) = (town, d);
         }
@@ -604,9 +651,10 @@ public sealed partial class DialogueSystem
 
     /// <summary>
     /// The human faction "the player" means for the conversation <paramref name="c"/>'s conditions and effects: the one of its player-side
-    /// character, the first's when that is no player's (an NPC's bubble, no one at all).
+    /// character, else the one it is meant for (<see cref="Conversation.Side"/>), else the first (an NPC's bubble, no one at all).
     /// </summary>
-    static PlayerFaction PlayerSide(World world, Conversation c) => world.Players.OfOrFirst(Cold(world, c.Player));
+    static PlayerFaction PlayerSide(World world, Conversation c) =>
+        world.Players.OfCharacter(Cold(world, c.Player)) ?? c.Side ?? world.Players.Factions[0];
 
     /// <summary>
     /// DC_PLAYERS_BEST_TOWN_LEVEL (<c>FUN_140676950</c>): the highest level over the player faction's towns, placed towns and outposts (Town +0x388,
@@ -633,15 +681,20 @@ public sealed partial class DialogueSystem
     }
 
     /// <summary>
-    /// DC_IN_MY_BUILDING, engine reading (as the lock rounds'): within the building's farthest node or bed + 10 (at least 30) of its origin, on the
-    /// ground.
+    /// DC 17 <c>IN_MY_BUILDING</c> (<c>FUN_140676950</c> case <c>0x11</c>, <b>Verified</b> disassembly): the building is the speaker's squad's home
+    /// building (<c>Ownerships::_homeBuilding</c>, falling back to the building the speaker currently stands inside, <c>Character::isIndoors</c>,
+    /// when the squad has no home building — e.g. bar squads); true when that building is set and the subject currently stands inside it.
     /// </summary>
-    static bool InBuilding(Meitou.Data.World.TownBuilding b, Vector3 at)
+    static bool InMyBuilding(World world, CharacterId me, CharacterCold mc, CharacterId subjectId)
     {
-        float r = 0;
-        foreach (var s in b.Spots) r = MathF.Max(r, Vector2.Distance(new(s.Position.X, s.Position.Z), new(b.Position.X, b.Position.Z)));
-        r = MathF.Max(30, r + 10);
-        return Vector2.DistanceSquared(new(at.X, at.Z), new(b.Position.X, b.Position.Z)) <= r * r;
+        string? building = mc.SquadId >= 0 && world.Squads.Find(mc.SquadId) is { } squad
+            ? (squad.Ai?.OwnHome ?? squad.HomeBuilding)?.Key
+            : null;
+        if (building is null && world.Characters.TryResolveNext(me, out int meSlot))
+            building = world.Sight.BuildingOf(meSlot);
+
+        return building is not null && world.Characters.TryResolveNext(subjectId, out int subjectSlot)
+            && world.Sight.BuildingOf(subjectSlot) == building;
     }
 
     /// <summary>

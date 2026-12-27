@@ -1,4 +1,5 @@
 using System.Numerics;
+using Meitou.Data;
 using Meitou.Data.Gameplay;
 using Meitou.Data.Gameplay.Ai;
 using Meitou.Data.Gameplay.Bodies;
@@ -28,7 +29,7 @@ namespace Meitou.Simulation.Combat;
 /// Everything random is a function of (seed, character, kind, counter) so the result does not depend on the thread count. Stats, bodies and gear
 /// change only here in the commit and in the owner's own Act (the medical tick); other characters only read the <see cref="CombatSlot"/> copy.
 /// </summary>
-public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner, ITaskHandler, IOrderOwner
+public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner, ITaskHandler, IOrderOwner, ICharacterDeathObserver
 {
     /// <summary>
     /// The <see cref="Effect.Kind"/> of a blow: <c>Arg</c> is the blow (1 or 2) and <c>Amount</c> the attacker's attack number.
@@ -110,6 +111,10 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
     /// The entries the alerts put on the engaged lists (<see cref="PushAlerted"/>).
     /// </summary>
     readonly AlertedAttackers _alerted = new();
+    /// <summary>
+    /// Who holds each character's attack slots.
+    /// </summary>
+    readonly AttackSlotTable _attackSlots = new();
 
     #region Configuration
 
@@ -166,6 +171,11 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
     /// <c>FUN_1406661d0</c>, <b>Verified</b>), clamped to 1..<see cref="MaxAttackSlots"/> as the original's <c>CombatClass</c> constructor does.
     /// </summary>
     public void UseAttackSlots(int? slots) => AttackSlots = Math.Clamp(slots ?? _combat.MaxNumAttackSlots, 1, MaxAttackSlots);
+
+    /// <summary>
+    /// What <see cref="UseAttackSlots"/> takes for null under the game data <paramref name="db"/>: its CONSTANTS <c>max num attack slots</c>, clamped.
+    /// </summary>
+    public static int LoadedAttackSlots(GameDatabase db) => Math.Clamp(CombatConstants.FromDatabase(db).MaxNumAttackSlots, 1, MaxAttackSlots);
 
     /// <summary>
     /// Stuck bolts kept in the world per bolt mesh (the settings' <c>harpoonLimit</c>, <see cref="CombatOptions.StuckLimit"/>): past it the one that
@@ -442,6 +452,7 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
 
         hasher.Add(_log.Count);
         _alerted.Hash(ref hasher);
+        _attackSlots.Hash(ref hasher);
         _projectiles.Hash(ref hasher);
         _turretManning.Hash(ref hasher);
         _modMoves?.Hash(ref hasher);
@@ -468,6 +479,7 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
 
             _read[i] = CombatSlot.Fresh(generation);
             _zones.Clear(i);
+            _attackSlots.Forget(i);
             changed = true;
         }
 
@@ -881,6 +893,52 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
         if (fightOff && dc.Ai is { } mind && !CharacterFacts.GettingUp(dc, tick)) mind.AskReplan();
     }
 
+    /// <summary>
+    /// The same replan for one attacked on its fight's way through a door or wall (<see cref="Locks.LockSystem.BashesForFight"/>) or waiting for the
+    /// check that gives it one (<see cref="PursuitSystem.BashesFirst"/>): the original's
+    /// melee task does not run while the plan walks there and bashes, so its fight is off for both attack handlers (<c>FUN_140999f00</c>,
+    /// <c>FUN_140999d50</c>, <b>Verified</b>), which skip one getting up. Its fight chooses its target again at once, the attacker among the
+    /// candidates. The bash goes on while its door still leads to the pick (<see cref="BashServes"/>; <c>FUN_140506b10</c> keeps an equal task),
+    /// else it ends. Serial phases.
+    /// </summary>
+    internal void BasherReplans(World world, int i, CharacterCold cold)
+    {
+        ref var s = ref Live(world)[i];
+        bool bashes = Meitou.Simulation.Locks.LockSystem.BashesForFight(in world.Characters.Next[i], cold);
+        if (!bashes && !WaitsToBash(world, i, cold, in s)) return;
+        if (cold is not { Medical: { Incapacitated: false }, Fighter: not null } || CharacterFacts.GettingUp(cold, world.Tick)) return;
+
+        int pick = ChooseTarget(world, i, s, cold);
+        if (pick < 0 || pick == s.TargetSlot) return;
+
+        if (bashes && !BashServes(world, i, cold, in s, pick)) Meitou.Simulation.Locks.LockSystem.StopBash(world.Characters, i, cold);
+        s.PickTick = (int)world.Tick + PickTicks(world, cold);
+        Retarget(ref s, pick, world.Characters.Previous[pick].Generation, (int)world.Tick);
+        world.Characters.Next[i].TaskTime = 0;
+    }
+
+    /// <summary>
+    /// Whether fighter <paramref name="i"/> has no bash yet, or none just now, while a shut door or gate keeps its melee fight from starting
+    /// (<see cref="PursuitSystem.BashesFirst"/>).
+    /// </summary>
+    bool WaitsToBash(World world, int i, CharacterCold cold, in CombatSlot s) =>
+        cold is { InCombat: true, Bashing: null } && world.Characters.Next[i].Task == (byte)CharacterTask.Attack
+        && s.TargetSlot >= 0 && world.Characters.TryResolveNext(new CharacterId(s.TargetSlot, s.TargetGeneration), out int t)
+        && PursuitSystem.BashesFirst(world, this, cold, in s, i, t);
+
+    /// <summary>
+    /// Whether the door or wall fighter <paramref name="i"/> bashes also shuts it from target <paramref name="t"/>: a house's door when the target is in
+    /// that house (on the fighter's way out, <see cref="CharacterCold.DoorWay"/>, when it is not), a gate or wall when the way to the target is locked
+    /// too (<see cref="PursuitSystem.BashesFirst"/>).
+    /// </summary>
+    bool BashServes(World world, int i, CharacterCold cold, in CombatSlot s, int t)
+    {
+        if (world.Fixtures.Find(cold.Bashing!) is not { IsGate: false } door) return PursuitSystem.BashesFirst(world, this, cold, in s, i, t);
+
+        bool inside = door.Building == world.Sight.LocationBuildingOf(t);
+        return cold.DoorWay is not null ? !inside : inside && PursuitSystem.BashesFirst(world, this, cold, in s, i, t);
+    }
+
     #endregion
 
     #region Fight task
@@ -915,7 +973,10 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
         bool picked = request.Row is TaskType.FocusedMeleeAttack or TaskType.UnprovokedFocusedMeleeAttack;
         bool between = _scheduledTick == world.Tick && _swappedTick != world.Tick;
         ref var s = ref (between ? ref _write[a] : ref _read[a]);
+        bool kept = cold.InCombat && (!s.Picked && !picked || s.Picked && picked && s.TaskSlot == t && s.TaskGeneration == target.Generation);
         StartSlot(world, cold, ref s, t, target.Generation, picked, now);
+        if (!kept) _attackSlots.Release(table.IdOf(a), TimedSlots(world, a), CharacterId.None);   // the start empties its slots (FUN_1406659b0 mode 0)
+        if (!kept) (cold.Steer ??= new SteerState()).Begin(cold);
         if (between) _read[a] = s;
         _indexedTick = -1;
 
@@ -945,12 +1006,15 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
             s.NextBlow = 0;
             s.ReactTech = -1;
             s.Engaged = false;
+            s.Approaching = false;
+            s.AskTick = 0;
             s.LastTech = -1;
             s.PauseUntil = Math.Max(s.PauseUntil, now + dead);
             s.ReadyTick = Math.Max(s.ReadyTick, s.PauseUntil);
         }
         else if (!cold.InCombat)
         {
+            s.AskTick = 0;
             if (s.DeadTicks > 0)
             {
                 s.PauseUntil = Math.Max(s.PauseUntil, now + s.DeadTicks);
@@ -966,6 +1030,7 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
         if (s.TargetSlot != t || s.TargetGeneration != generation)
         {
             s.Engaged = false;
+            s.Approaching = false;
             s.LastTech = -1;
         }
 
@@ -1004,8 +1069,12 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
         int count = Math.Min(_read.Length, table.HighWater);
         for (int slot = 0; slot < count; slot++)
         {
-            int target = _read[slot].TargetSlot;
-            if (target < 0 || !table.Next[slot].Alive || SideOf(world, slot) is not { } side || SideOf(world, target) is not { } other) continue;
+            var fought = new CharacterId(_read[slot].TargetSlot, _read[slot].TargetGeneration);
+            if (!table.TryResolveKept(fought, out int target) || !table.Next[slot].Alive || SideOf(world, slot) is not { } side
+                || SideOf(world, target) is not { } other)
+            {
+                continue;
+            }
 
             if (side == a && other == b || side == b && other == a) Disengage(world, slot);
         }
@@ -1050,6 +1119,8 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
             s.NextBlow = 0;
             s.ReactTech = -1;
             s.Engaged = false;
+            s.Approaching = false;
+            s.AskTick = 0;
             s.Picked = false;
             s.DeadTicks = dead;
         }
@@ -1142,7 +1213,7 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
     {
         bool synced = Sync(world.Characters);
         int n = world.Characters.HighWater;
-        Array.Copy(_read, _write, n);
+        CopyStates(world, n);
         _zones.Copy(n);
         _scheduledTick = world.Tick;
         _projectiles.Fly(world, this);
@@ -1155,7 +1226,23 @@ public sealed partial class CombatSystem : ITickSystem, IStateHashed, ITaskOwner
         }
 
         StandFromThreat(world);
+        ExpireSlots(world);
     }
+
+    /// <summary>
+    /// Slots per worker job of <see cref="CopyStates"/>.
+    /// </summary>
+    const int CopyBlock = 512;
+
+    /// <summary>
+    /// Starts this tick's states of the first <paramref name="count"/> slots as the last tick's, on the workers: a state is a few hundred bytes.
+    /// </summary>
+    void CopyStates(World world, int count) =>
+        world.ParallelFor((count + CopyBlock - 1) / CopyBlock, World.ParallelFromJobs, job =>
+        {
+            int from = job * CopyBlock;
+            Array.Copy(_read, from, _write, from, Math.Min(CopyBlock, count - from));
+        });
 
     /// <summary>
     /// Standing up from staying low under an immediate melee threat within 40 (<c>Character::threadedUpdatePeriodic</c> <c>FUN_1405d00b0</c>

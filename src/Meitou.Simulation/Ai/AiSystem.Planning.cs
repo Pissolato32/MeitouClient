@@ -283,14 +283,15 @@ public sealed partial class AiSystem
         /// <summary>
         /// Plans a goal; true (and the plan in <see cref="AiMind.Plan"/>) when it has one whose first step the engine carries out; a failed plan leaves
         /// the mind's plan as it was. A goal without a TaskData row is its own plan; one whose list A already holds is left out when its class's
-        /// finished test agrees (the scorer's done test), but for the <paramref name="current"/> goal, which the scorer does not test.
+        /// finished test agrees (the scorer's done test), but for the <paramref name="current"/> goal, which the scorer does not test. With
+        /// <paramref name="keepBody"/> a plan that begins by putting the carried body down (69) fails (<see cref="TierRungs.KeepsLeader"/>).
         /// </summary>
-        public bool TryPlan(AiGoal goal, float desire, bool current = false)
+        public bool TryPlan(AiGoal goal, float desire, bool current = false, bool keepBody = false)
         {
             // An engine-acted goal's plan asks its system about its rows (Desire, Find, BodyOrTownHolds); the bound goal's is put back after.
             var (duty, dutyGoal) = (_duty, _dutyGoal);
             (_duty, _dutyGoal) = (_system._duties?.EntryOf(goal.Task.Type), goal);
-            bool planned = Plan(goal, desire, current);
+            bool planned = Plan(goal, desire, current, keepBody);
             (_duty, _dutyGoal) = (duty, dutyGoal);
             return planned;
         }
@@ -317,7 +318,7 @@ public sealed partial class AiSystem
         /// <summary>
         /// <see cref="TryPlan"/>'s plan.
         /// </summary>
-        bool Plan(AiGoal goal, float desire, bool current)
+        bool Plan(AiGoal goal, float desire, bool current, bool keepBody)
         {
             var type = goal.Task.Type;
             if (OwnPlan(goal) && !InRepertoire(type)) return false;
@@ -370,6 +371,8 @@ public sealed partial class AiSystem
             if (TaskPlanner.Local.Plan(row, desire, target, this, _mind.Plan, _scratch) <= 0) return false;
             if (_scratch[0].Type != type && !Carried(_scratch[0].Type) && _duty?.Acts(_scratch[0].Type) != true) return false;
             if (_duty is not null && GivesNothing(row)) return false;
+            if (keepBody && _scratch[0].Type == TaskType.PutDownObject) return false;
+
             _mind.Plan.Clear();
             _mind.Plan.AddRange(_scratch);
             return true;
@@ -640,7 +643,8 @@ public sealed partial class AiSystem
 
         /// <summary>
         /// Whether the bound character is at a target: none counts as there, as does a walk there that ended on its own; a work target by its work
-        /// range, a pretended piece by its reach (<see cref="AtPretendedSeat"/>), else within the target kind's slack and on the target's floor.
+        /// range, a pretended piece by its reach (<see cref="AtPretendedSeat"/>), a shopper's counter by its use range
+        /// (<see cref="Kidnap.TownDutySystem.AtStore"/>), else within the target kind's slack and on the target's floor.
         /// </summary>
         bool At(in PlanTarget t)
         {
@@ -650,6 +654,8 @@ public sealed partial class AiSystem
             if (mind is not null && mind.ArrivedThere(Flat(t.Position), p)) return true;   // its walk there ended on its own (isAtLocation)
             if (t.Kind == Targets.Work) return AtWorkTarget(t.Position, mind?.WorkRange ?? WorkReach);
             if (t.Kind == Targets.Seat && PretendedSeat(t.Position) is { } piece) return AtPretendedSeat(piece);
+            if (mind is { Behaviour: AiBehaviour.Shop, ShopCounter: { } counter } && mind.Target == t.Position)
+                return Kidnap.TownDutySystem.AtStore(_world, in Me, counter);
 
             float slack = t.Kind switch
             {
@@ -854,10 +860,11 @@ public sealed partial class AiSystem
             // end by their list A.
             StateType.IsWorking or StateType.IsWorkingPretend => false,
             StateType.UsingTargetTurret or StateType.UsingAnyTurret => Settled(target),
-            // AI::iAmInsideTargetBuilding (FUN_14059a4b0) for a target that is not a building: inside its home building (no home: held true).
+            // 107 (FUN_14059a4b0, Verified) for a target that is not a building: inside its home building, false without a home (its empty hand is
+            // no building's), so a squad whose house was sold does not lock up the bar it stands in.
             // A player-built home has no indoor volume in the sight map: within the home radius counts (engine choice).
-            StateType.AmInsideTargetBuilding => _board.Home is not { } inHome
-                || (inHome.RuntimeKey is null ? _world.Sight.LocationBuildingOf(_slot) == inHome.Key
+            StateType.AmInsideTargetBuilding => _board.Home is { } inHome
+                && (inHome.RuntimeKey is null ? _world.Sight.LocationBuildingOf(_slot) == inHome.Key
                     : Vector2.DistanceSquared(Flat(Me.Position), Flat(inHome.Position)) <= HomeRadius * HomeRadius),
             StateType.IsAtHome => AtHome(),
             // 95 (FUN_140997fe0): its status town is one of its faction's, a squad with no home town's too (the end of 127 Retreating fast).

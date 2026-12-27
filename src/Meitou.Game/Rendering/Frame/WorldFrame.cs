@@ -283,21 +283,21 @@ static partial class WorldFrame
             return;
         }
 
-        var inputs = WeatherEffectInputs(weather, camera.Eye);
+        var inputs = WeatherEffectInputs(weather, camera.Centre);
         if (inputs.Camera.Effects.Count == 0 && inputs.Regions.Count == 0 && gpu.Particles is null) return;
         var particles = gpu.Particles ??= gpu.MakeParticles();
-        FeedWeatherEffects(particles, weather, camera.Eye, inputs, ref gpu.WeatherAreas, ref gpu.ParticleAreaColour);
+        FeedWeatherEffects(particles, weather, camera.Centre, inputs, ref gpu.WeatherAreas, ref gpu.ParticleAreaColour);
     }
 
     /// <summary>
-    /// The weather's effect inputs at <paramref name="eye"/>: a forced weather's one input everywhere, else the camera weather's camera-centric
-    /// effects and every nearby region's spatial effects.
+    /// The weather's effect inputs at the camera's <paramref name="centre"/>: a forced weather's one input everywhere, else the camera weather's
+    /// camera-centric effects and every nearby region's spatial effects.
     /// </summary>
-    internal static (WeatherEffectInput Camera, IReadOnlyList<RegionWeatherInput> Regions) WeatherEffectInputs(WorldWeather weather, Vector3 eye)
+    internal static (WeatherEffectInput Camera, IReadOnlyList<RegionWeatherInput> Regions) WeatherEffectInputs(WorldWeather weather, Vector3 centre)
     {
         if (weather.World.ForcedWeather is not null) return (weather.EffectInput(), []);
 
-        return (weather.CameraEffectInput(), weather.NearbyRegionInputs(eye));
+        return (weather.CameraEffectInput(), weather.NearbyRegionInputs(centre));
     }
 
     /// <summary>
@@ -310,28 +310,29 @@ static partial class WorldFrame
     }
 
     /// <summary>
-    /// Hands <paramref name="groups"/> the weather's effect <paramref name="inputs"/> (the renderer's particles and a <c>--no-gpu</c> run's
-    /// groups); under a forced weather the area the eye is in first, which <paramref name="areasSeen"/> and <paramref name="colourSeen"/> remember.
+    /// Hands <paramref name="groups"/> the weather's effect <paramref name="inputs"/> (the renderer's particles and a <c>--no-gpu</c> run's groups);
+    /// under a forced weather the area the camera's centre is in first, which <paramref name="areasSeen"/> and <paramref name="colourSeen"/>
+    /// remember.
     /// </summary>
-    internal static void FeedWeatherEffects(IEffectGroups groups, WorldWeather weather, Vector3 eye,
+    internal static void FeedWeatherEffects(IEffectGroups groups, WorldWeather weather, Vector3 centre,
         (WeatherEffectInput Camera, IReadOnlyList<RegionWeatherInput> Regions) inputs, ref WeatherAreas? areasSeen, ref int colourSeen)
     {
-        if (weather.World.ForcedWeather is not null) FollowArea(groups, weather.World.Areas, eye, ref areasSeen, ref colourSeen);
+        if (weather.World.ForcedWeather is not null) FollowArea(groups, weather.World.Areas, centre, ref areasSeen, ref colourSeen);
         groups.SetWeather(inputs.Camera);
         groups.SetRegionWeathers(inputs.Regions);
     }
 
     /// <summary>
-    /// The groups' area follows the weather world's map at the eye, area patches included: a patch changes the area even where the colour under the
-    /// camera stays.
+    /// The groups' area follows the weather world's map at the camera's centre, area patches included: a patch changes the area even where the colour
+    /// under the camera stays.
     /// </summary>
-    static void FollowArea(IEffectGroups groups, WeatherAreas areas, Vector3 eye, ref WeatherAreas? areasSeen, ref int colourSeen)
+    static void FollowArea(IEffectGroups groups, WeatherAreas areas, Vector3 centre, ref WeatherAreas? areasSeen, ref int colourSeen)
     {
-        var (cx, cz) = WeatherAreas.CellOf(eye.X, eye.Z);
+        var (cx, cz) = WeatherAreas.CellOf(centre.X, centre.Z);
         if (!WeatherAreas.InMap(cx, cz) || areas.ColourOf(cx, cz) is var colour && colour == colourSeen && ReferenceEquals(areas, areasSeen)) return;
 
         (areasSeen, colourSeen) = (areas, colour);
-        groups.World.Area = RegionArea.At(areas, eye.X, eye.Z);
+        groups.World.Area = RegionArea.At(areas, centre.X, centre.Z);
     }
 
     /// <summary>
@@ -423,6 +424,11 @@ static partial class WorldFrame
     public const string MaterialHairSwitch = "Hair highlights", MaterialClothSwitch = "Cloth sheen", MaterialSkinSwitch = "Skin sheen and glow",
         MaterialEyesSwitch = "Eye catchlights", MaterialMetalSwitch = "Metal on characters", MaterialPolishSwitch = "Polished armour",
         MaterialBeadsSwitch = "Water beads";
+
+    /// <summary>
+    /// Procedural SDF hair fitting under open headgear (<c>HairFit.Enabled</c>; Faithful hides hair completely as in vanilla).
+    /// </summary>
+    public const string HairFittingSwitch = "Dynamic hair fitting";
 
     /// <summary>
     /// Grass keeps its cover at a distance (<c>FoliageRenderer.GrassFarCover</c>), a plain on / off row.
@@ -559,8 +565,11 @@ static partial class WorldFrame
         GroundDisplaceSwitch = "Ground displacement (tessellation)",
         RockSmoothingSwitch = "Rock smoothing (tessellation)",
 
-        // The simple terrain material for weak GPUs (TerrainSimpleShading), on at Low.
+        // The simple terrain material for weak GPUs (TerrainSimpleShading), on at Potato.
         SimpleTerrainSwitch = "Simple terrain shading",
+
+        // The Faithful cascades' cheaper filter (ShadowPass.SimpleFilter), on at Low.
+        SimpleShadowsSwitch = "Simple shadow filter",
 
         // The optional volumetric haze switch (Enhancements "volhaze"), off by default; renamed from "Volumetric haze" so existing configs reset to off.
         VolumetricHazeSwitch = "Volumetric haze (optional)";
@@ -1102,6 +1111,30 @@ static partial class WorldFrame
     }
 
     /// <summary>
+    /// The switch of the Faithful cascades' cheaper filter, shared by the Vulkan and Metal panels.
+    /// </summary>
+    internal static Toggle SimpleShadows(ShadowPass shadow) => new(SimpleShadowsSwitch, () => shadow.SimpleFilter, v => shadow.SimpleFilter = v,
+        Remaster: true, OnOff: true, Optional: true);
+
+    /// <summary>
+    /// The switch of the simple terrain material, shared by the Vulkan and Metal panels.
+    /// </summary>
+    internal static Toggle SimpleTerrain() => new(SimpleTerrainSwitch, () => TerrainSimpleShading.Enabled, v => TerrainSimpleShading.Enabled = v,
+        Remaster: true, OnOff: true, Optional: true);
+
+    /// <summary>
+    /// The switch of the far grass cover, shared by the Vulkan and Metal panels.
+    /// </summary>
+    internal static Toggle GrassCover(FoliageRenderer foliage) => new(GrassCoverSwitch, () => foliage.GrassFarCover, v => foliage.GrassFarCover = v,
+        Remaster: true, OnOff: true);
+
+    /// <summary>
+    /// The switch of the near tree fade, shared by the Vulkan and Metal panels.
+    /// </summary>
+    internal static Toggle NearTreeFade(FoliageRenderer foliage) => new(NearTreeFadeSwitch, () => foliage.NearFade.Enabled,
+        v => foliage.NearFade.Enabled = v, Remaster: true, OnOff: true);
+
+    /// <summary>
     /// The Meitou cascade count row (also the Metal panel's): <see cref="ShadowPass.MinCascadeSetting"/> to <see cref="ShadowPass.MaxCascadeSetting"/>,
     /// five by default. The atlas is made again at the new count on the next frame.
     /// </summary>
@@ -1350,9 +1383,8 @@ static partial class WorldFrame
         if (g.Post is { } post) AddPostToggles(toggles, post);
         if (g.Foliage is { } farGrass)
         {
-            toggles.Add(new Toggle(GrassCoverSwitch, () => farGrass.GrassFarCover, v => farGrass.GrassFarCover = v, Remaster: true, OnOff: true));
-            toggles.Add(new Toggle(NearTreeFadeSwitch, () => farGrass.NearFade.Enabled, v => farGrass.NearFade.Enabled = v, Remaster: true,
-                OnOff: true));
+            toggles.Add(GrassCover(farGrass));
+            toggles.Add(NearTreeFade(farGrass));
         }
         if (g.Surfaces is { } wetWorld)
         {
@@ -1361,8 +1393,8 @@ static partial class WorldFrame
         }
 
         if (g.Characters is not null && g.Options is { } materials) AddMaterialToggles(toggles, g, materials);
-        toggles.Add(new Toggle(SimpleTerrainSwitch, () => TerrainSimpleShading.Enabled, v => TerrainSimpleShading.Enabled = v, Remaster: true,
-            OnOff: true, Optional: true));
+        toggles.Add(SimpleTerrain());
+        if (g.Shadow is { } shadow) toggles.Add(SimpleShadows(shadow));
         if (tessellation)
         {
             toggles.Add(new Toggle(RockSmoothingSwitch, () => RockSmoothing.TessellateActive, v => RockSmoothing.TessellateActive = v, Remaster: true,

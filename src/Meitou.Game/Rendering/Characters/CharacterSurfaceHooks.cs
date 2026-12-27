@@ -193,7 +193,9 @@ static class CharacterSurfaceHooks
         s_applied = true;
         if (s_hooks.Length == 0) return "";
 
-        var block = new StringBuilder("// The code mods' character surface hooks (CharacterSurfaceHooks).\n").Append(ValueGlobal);
+        var block = new StringBuilder("// The code mods' character surface hooks (CharacterSurfaceHooks).\n")
+            .Append(ValueGlobal)
+            .Append(EmissiveGlobal);
         foreach (var hook in s_hooks) block.Append(hook.Text).Append('\n');
         return block.ToString();
     }
@@ -204,8 +206,14 @@ static class CharacterSurfaceHooks
     const string ValueGlobal = "#define MEITOU_CHARACTER_VALUE 1\nvec4 meitouCharacterValue = vec4(0.0);\n";
 
     /// <summary>
+    /// The global a hook writes self-lit HDR colour to (added after lighting, before fog; not on icons).
+    /// </summary>
+    const string EmissiveGlobal = "#define MEITOU_CHARACTER_EMISSIVE 1\nvec3 meitouCharacterEmissive = vec3(0.0);\n";
+
+    /// <summary>
     /// The vertex program's output of the value, the colour program's input of it and the vertex step (the instance's last-frame matrix rows
-    /// carry it in their w, which the motion vectors do not read); all empty without a hook.
+    /// carry it in their w, which the motion vectors do not read; the body's fourth carries its hidden regions, so its vertices read 0 there); all empty
+    /// without a hook.
     /// </summary>
     internal static string VertexOut() => s_hooks.Length == 0 ? "" : "flat out vec4 vSurfaceValue;";
 
@@ -213,7 +221,7 @@ static class CharacterSurfaceHooks
     internal static string FragmentIn() => s_hooks.Length == 0 ? "" : "flat in vec4 vSurfaceValue;";
 
     /// <inheritdoc cref="VertexOut"/>
-    internal static string VertexStep() => s_hooks.Length == 0 ? "" : "vSurfaceValue = vec4(aPrev0.w, aPrev1.w, aPrev2.w, aPrev3.w);";
+    internal static string VertexStep() => s_hooks.Length == 0 ? "" : "vSurfaceValue = vec4(aPrev0.w, aPrev1.w, aPrev2.w, bodyVertex ? 0.0 : aPrev3.w);";
 
     /// <summary>
     /// The colour program's call of the hooks: the part's hook by its material's number; empty without a hook.
@@ -222,7 +230,7 @@ static class CharacterSurfaceHooks
     {
         if (s_hooks.Length == 0) return "";
 
-        var call = new StringBuilder("meitouCharacterValue = vSurfaceValue;\n            uint surfaceHook = (m.vestCount >> ").Append(HookShift).Append("u) & ").Append(HookMask).Append("u;\n");
+        var call = new StringBuilder("meitouCharacterValue = vSurfaceValue;\n            meitouCharacterEmissive = vec3(0.0);\n            uint surfaceHook = (m.vestCount >> ").Append(HookShift).Append("u) & ").Append(HookMask).Append("u;\n");
         foreach (var hook in s_hooks)
         {
             call.Append("            if (surfaceHook == ").Append(hook.Index + 1).Append("u) ")
@@ -232,6 +240,11 @@ static class CharacterSurfaceHooks
 
         return call.ToString();
     }
+
+    /// <summary>
+    /// The colour program's addition of a hook's emissive light after lighting (not on icons); empty without a hook.
+    /// </summary>
+    internal static string EmissiveCall() => s_hooks.Length == 0 ? "" : "if (!icon) colour += meitouCharacterEmissive;";
 
     /// <summary>
     /// The renamed <c>hookSurface</c> of the hook at <paramref name="index"/>.
@@ -245,14 +258,14 @@ static class CharacterSurfaceHooks
     {
         string vertex = "#version 330 core\nvoid main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n";
         var fragment = new StringBuilder("#version 330 core\n");
-        fragment.Append(ValueGlobal);
+        fragment.Append(ValueGlobal).Append(EmissiveGlobal);
         foreach (var hook in hooks) fragment.Append(hook.Text).Append('\n');
 
         fragment.Append("out vec4 fragColour;\nvoid main()\n{\n")
             .Append("    vec3 albedo = vec3(0.5); float gloss = 0.2, metal = 0.0, alpha = 1.0;\n");
         foreach (var hook in hooks)
             fragment.Append("    ").Append(SurfaceName(hook.Index)).Append("(albedo, gloss, metal, alpha, vec2(0.5), vec4(1.0), vec3(0.0));\n");
-        fragment.Append("    fragColour = vec4(albedo * (gloss + metal), alpha);\n}\n");
+        fragment.Append("    fragColour = vec4(albedo * (gloss + metal) + meitouCharacterEmissive, alpha);\n}\n");
 
         try
         {

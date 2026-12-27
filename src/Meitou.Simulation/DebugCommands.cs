@@ -86,8 +86,8 @@ public sealed record DebugSetStatValues(IReadOnlyList<CharacterId> Characters, I
     IReadOnlyDictionary<string, float> ModSkills) : DebugCommand;
 
 /// <summary>
-/// Recruits the character into the player's faction and active squad (the debug menu's Recruit row): refused when it has no dialogue line that makes
-/// it join (DA 3 / 18) or the active squad is full (<see cref="DialogueSystem.RecruitRefusal"/>).
+/// Recruits the character into the player's faction and active squad (the debug menu's Recruit row): refused when it is already a player
+/// character, dead, or the active squad is missing or full (<see cref="DialogueSystem.RecruitRefusal"/>).
 /// </summary>
 public sealed record DebugRecruit(CharacterId Character) : DebugCommand;
 
@@ -142,6 +142,12 @@ public sealed record DebugFreeBuild(bool On) : DebugCommand;
 public sealed record DebugDiscoverTowns : DebugCommand;
 
 /// <summary>
+/// The level editor's Reset Population (docs/game/level-editor.md "Reset Population"): everybody in the world is gone, the player's squads too
+/// (<see cref="PopulationSystem"/> applies it in the tick's slow phase).
+/// </summary>
+public sealed record DebugResetPopulation : DebugCommand;
+
+/// <summary>
 /// Forces the world's weather to the WEATHER record <see cref="WeatherId"/> everywhere, or returns to each region's schedule when null.
 /// </summary>
 public sealed record DebugSetWeather(string? WeatherId) : DebugCommand;
@@ -157,6 +163,12 @@ public sealed record DebugClearCorpses(Vector2? At = null, float Radius = 0) : D
     /// </summary>
     public bool IncludePlayers { get; init; }
 }
+
+/// <summary>
+/// Removes dropped loose items on the ground (skipping building item-slot and camp/nest items), either across the loaded world or within
+/// <see cref="Radius"/> metres of <see cref="At"/> when <see cref="Radius"/> is positive.
+/// </summary>
+public sealed record DebugClearItems(Vector2? At = null, float Radius = 0) : DebugCommand;
 
 /// <summary>
 /// Toggles hiding the giving admin seat's player name from overhead nametags and co-selector labels (<see cref="PlayerSeat.HideName"/>).
@@ -549,6 +561,12 @@ public sealed record DebugPlaceBuilding(string Town, TownBuilding Building) : De
     /// the moved building's containers and the goods lying in its item slots go (the slots fill afresh).
     /// </summary>
     public string? MovedFrom { get; init; }
+
+    /// <summary>
+    /// The layout objects whose contents stay when the level editor changed the building's layouts: each one's id after the building's key
+    /// (<c>/3</c>, <c>/exterior/0</c>) before, and what it is now. Null: the layouts are the same.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? Pieces { get; init; }
 }
 
 /// <summary>
@@ -627,6 +645,22 @@ public sealed record DebugClearBuilding(string Key) : DebugCommand
     /// </summary>
     public bool TakeSlotItems { get; init; }
 }
+
+/// <summary>
+/// A town of the level editor's Town Placement, new or standing elsewhere (docs/game/level-editor.md "Town placement"), with the zones its level
+/// state lists. Its buildings follow as <see cref="DebugPlaceBuilding"/> (<see cref="TownEdits.PutTown"/>).
+/// </summary>
+public sealed record DebugPutTown(TownPlacement Town, IReadOnlyList<ZoneCoordinate> Zones) : DebugCommand;
+
+/// <summary>
+/// The town with placement id <see cref="Town"/> deleted in the level editor (<see cref="TownEdits.RemoveTown"/>).
+/// </summary>
+public sealed record DebugRemoveTown(string Town) : DebugCommand;
+
+/// <summary>
+/// Replaces the running world's road network with <see cref="Roads"/> (the level editor's Navmesh Tools, docs/game/level-editor.md).
+/// </summary>
+public sealed record DebugSetRoads(IReadOnlyList<RoadPath> Roads) : DebugCommand;
 
 /// <summary>
 /// The debug commands' work: the stat and heal cheats, explosions, kills, damage and the level editor's buildings.
@@ -998,10 +1032,22 @@ static class DebugCheats
         switch (command)
         {
             case DebugPlaceBuilding place when data is not null:
-                TownEdits.Place(world, data, place.Town, place.Building, place.MovedFrom);
+                TownEdits.Place(world, data, place.Town, place.Building, place.MovedFrom, place.Pieces);
                 break;
             case DebugClearBuilding clear when data is not null:
                 TownEdits.Clear(world, data, clear.Key, clear.TakeSlotItems);
+                break;
+            case DebugClearItems clear:
+                ClearItems(world, clear);
+                break;
+            case DebugPutTown put when data is not null:
+                TownEdits.PutTown(world, data, put.Town, put.Zones);
+                break;
+            case DebugRemoveTown remove when data is not null:
+                TownEdits.RemoveTown(world, data, remove.Town);
+                break;
+            case DebugSetRoads roads when data is not null:
+                data.SetRoads(new Towns.RoadNetwork(roads.Roads));
                 break;
             case DebugPlaceItem lay when data is not null:
                 if (data.Items.Create(lay.Record, lay.Quantity) is not { } laid)
@@ -1030,7 +1076,18 @@ static class DebugCheats
                 break;
             case DebugMoney money:
                 var payee = FactionOf(world, money);
-                payee.Money = Math.Max(0, payee.Money + money.Delta);
+                long before = payee.Money;
+                payee.Money = Math.Max(0, before + money.Delta);
+                long actual = payee.Money - before;
+                if (actual != 0)
+                {
+                    world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick,
+                        actual > 0 ? Trading.EconomyFlowKind.Inflow : Trading.EconomyFlowKind.Outflow,
+                        Trading.EconomySource.AdminDebug,
+                        Math.Abs(actual),
+                        actual > 0 ? -1 : payee.Index,
+                        actual > 0 ? payee.Index : -1));
+                }
                 break;
             case DebugTeleport teleport:
                 Teleport(world, teleport);
@@ -1227,6 +1284,33 @@ static class DebugCheats
             world.Characters.Phase = TablePhase.Commit;
             result = ClearCorpses(world, clear);
         });
+        return result;
+    }
+
+    /// <summary>
+    /// Removes dropped loose items on the ground (skipping building item-slot and camp/nest items). Returns how many items were removed.
+    /// </summary>
+    internal static int ClearItems(World world, DebugClearItems clear)
+    {
+        if (!float.IsFinite(clear.Radius) || (clear.At is { } check && (!float.IsFinite(check.X) || !float.IsFinite(check.Y))))
+            return 0;
+
+        bool bounded = clear.At is { } centre && clear.Radius > 0;
+        float r2 = clear.Radius * clear.Radius;
+        int items = world.GroundItems.RemoveAll(g => g.Slot is null && g.Camp is null
+            && (!bounded || WithinRadius(g.Position, clear.At!.Value, r2)));
+
+        world.Post(clear, $"Cleared {items} dropped item(s).");
+        return items;
+    }
+
+    /// <summary>
+    /// Operator-step variant of <see cref="ClearItems"/> for RCON and web console calls between ticks.
+    /// </summary>
+    internal static int ClearItemsOperator(World world, DebugClearItems clear)
+    {
+        int result = 0;
+        world.RunOperatorStep(() => result = ClearItems(world, clear));
         return result;
     }
 

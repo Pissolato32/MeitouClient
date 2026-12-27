@@ -256,9 +256,20 @@ public sealed class SquadMemory
         if (Due(world.GameHours, _shortFloor, FadeAfterHours)) Fade(world, ref lost);
         if (_crowded > 0) Forget(world, ref lost);
 
-        if (lost is null) return;
+        if (lost is not null) DropTempEnemies(lost);
+    }
+
+    /// <summary>
+    /// Takes the squads of <paramref name="lost"/> that hold no TEMP_ENEMY tag any more out of <see cref="_tempEnemySquads"/>.
+    /// </summary>
+    void DropTempEnemies(List<int> lost)
+    {
+        var holding = new HashSet<int>();
+        foreach (var (key, entry) in _entries)
+            if ((entry.Short >> MemoryTag.TempEnemy & 1) != 0) holding.Add(key.Squad);
+
         foreach (int squad in lost)
-            if (!_entries.Any(kv => kv.Key.Squad == squad && (kv.Value.Short >> MemoryTag.TempEnemy & 1) != 0)) _tempEnemySquads.Remove(squad);
+            if (!holding.Contains(squad)) _tempEnemySquads.Remove(squad);
     }
 
     /// <summary>
@@ -281,20 +292,28 @@ public sealed class SquadMemory
 
     /// <summary>
     /// The fade of <see cref="Age"/>: clears the short-term tags of every entry, own or a faction's, that is <see cref="Due"/>, noting each squad
-    /// that so lost a TEMP_ENEMY tag in <paramref name="lost"/>, and sets <see cref="_shortFloor"/> to the earliest time of the tags left.
+    /// that so lost a TEMP_ENEMY tag in <paramref name="lost"/>, drops faded tagless own entries for played-faction characters (whose long-term tags
+    /// live in <see cref="_player"/>), and sets <see cref="_shortFloor"/> to the earliest time of the tags left.
     /// </summary>
     void Fade(World world, ref List<int>? lost)
     {
         double floor = double.PositiveInfinity;
-        foreach (var ((squad, _), e) in _entries)
+        List<(int Squad, CharacterId Who)>? fadedPlayed = null;
+        foreach (var (key, e) in _entries)
         {
             if (e.Short != 0 && Due(world.GameHours, e.Time, FadeAfterHours))
             {
-                if ((e.Short >> MemoryTag.TempEnemy & 1) != 0) (lost ??= []).Add(squad);
+                if ((e.Short >> MemoryTag.TempEnemy & 1) != 0) (lost ??= []).Add(key.Squad);
                 e.Short = 0;
+                if (e.Long == 0 && Played(world, key.Who)) (fadedPlayed ??= []).Add(key);
             }
 
             if (e.Short != 0 && e.Time < floor) floor = e.Time;
+        }
+
+        if (fadedPlayed is not null)
+        {
+            foreach (var key in fadedPlayed) Drop(key);
         }
 
         foreach (var e in _player.Values)
@@ -407,9 +426,20 @@ public sealed class SquadMemory
     public SquadMemoryData? Snapshot(int squad)
     {
         if (squad < 0) return null;
+
         SquadMemoryData? data = null;
-        foreach (var ((q, who), e) in _entries)
-            if (q == squad) (data ??= new()).Entries.Add(new SquadMemoryData.Item(who, e.Time, e.Long, e.Short));
+        int left = _counts.GetValueOrDefault(squad);
+        if (left > 0)
+        {
+            foreach (var ((q, who), e) in _entries)
+            {
+                if (q != squad) continue;
+
+                (data ??= new()).Entries.Add(new SquadMemoryData.Item(who, e.Time, e.Long, e.Short));
+                if (--left == 0) break;
+            }
+        }
+
         foreach (int faction in FactionsOf(squad)) AddFaction(data ??= new(), faction, squad);
 
         return data;
@@ -483,6 +513,74 @@ public sealed class SquadMemory
         var withEntry = _player.Keys.Where(k => k.Squad == squad).Select(k => k.Faction);
         var withFlag = _tempPlayerAlly.Where(k => k.Squad == squad).Select(k => k.Faction);
         return withEntry.Union(withFlag).Order();
+    }
+
+    /// <summary>
+    /// Drops every memory entry and TEMP_ALLY flag for human faction ordinal <paramref name="ordinal"/> (used when a clan dissolves).
+    /// </summary>
+    public void DropFaction(int ordinal)
+    {
+        foreach (var key in _player.Keys.Where(k => k.Faction == ordinal).ToArray()) _player.Remove(key);
+        _tempPlayerAlly.RemoveWhere(k => k.Faction == ordinal);
+    }
+
+    /// <summary>
+    /// Drops all memory entries belonging to squads that no longer exist in <paramref name="world"/> (permanently despawned, wiped, discarded or
+    /// disbanded squads).
+    /// </summary>
+    internal void PruneRemovedSquads(World world)
+    {
+        if (IsEmpty) return;
+
+        List<(int Squad, CharacterId Who)>? goneEntries = null;
+        foreach (var key in _entries.Keys)
+        {
+            if (world.Squads.Find(key.Squad) is null) (goneEntries ??= []).Add(key);
+        }
+
+        if (goneEntries is not null)
+        {
+            foreach (var key in goneEntries) Drop(key);
+        }
+
+        List<(int Faction, int Squad)>? gonePlayer = null;
+        foreach (var key in _player.Keys)
+        {
+            if (world.Squads.Find(key.Squad) is null) (gonePlayer ??= []).Add(key);
+        }
+
+        if (gonePlayer is not null)
+        {
+            foreach (var key in gonePlayer) _player.Remove(key);
+        }
+
+        if (_tempPlayerAlly.Count > 0)
+        {
+            List<(int Faction, int Squad)>? goneAllies = null;
+            foreach (var key in _tempPlayerAlly)
+            {
+                if (world.Squads.Find(key.Squad) is null) (goneAllies ??= []).Add(key);
+            }
+
+            if (goneAllies is not null)
+            {
+                foreach (var key in goneAllies) _tempPlayerAlly.Remove(key);
+            }
+        }
+
+        if (_tempEnemySquads.Count > 0)
+        {
+            List<int>? goneEnemies = null;
+            foreach (int id in _tempEnemySquads)
+            {
+                if (world.Squads.Find(id) is null) (goneEnemies ??= []).Add(id);
+            }
+
+            if (goneEnemies is not null)
+            {
+                foreach (int id in goneEnemies) _tempEnemySquads.Remove(id);
+            }
+        }
     }
 
     /// <summary>

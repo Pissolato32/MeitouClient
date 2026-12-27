@@ -1,6 +1,7 @@
 using System.Globalization;
 using Meitou.Data.Ui;
 using Meitou.Game.DevTools;
+using Meitou.Game.Rendering.Characters;
 using Meitou.Localisation;
 using Meitou.Simulation;
 
@@ -58,9 +59,14 @@ sealed class ScreenRouter(PlayerInterface player)
         else if (e.Screen == "build") player.Build.BuildAction(e);
         else if (e.Screen == "leveleditor") player.LevelEditorPanel.LevelEditorAction(e);
         else if (e.Screen == Editor.LevelTransformWindow.Screen) player.LevelEditorPanel.Transform.Action(e);
+        else if (e.Screen == Editor.LevelRecordWindow.Screen) player.LevelEditorPanel.Records.Action(e);
+        else if (e.Screen == Editor.LevelFogWindow.Screen) player.LevelEditorPanel.Fog.Action(e);
+        else if (e.Screen == Editor.LevelLayoutWindow.Screen) player.LevelEditorPanel.Layout.Action(e);
+        else if (e.Screen == Editor.LevelNavigationWindow.Screen) player.LevelEditorPanel.Navigation.Action(e);
         else if (e.Screen == "dialogue") player.DialogueWindow.DialogueAction(e);
         else if (e.Screen == TradeWindows.CharacterTradeScreen) player.TradeWindows.CharacterTradeAction(e);
         else if (e.Screen == ExchangeWindow.ScreenId) player.Exchange.ScreenAction(e);
+        else if (e.Screen == DismantleStashWindow.ScreenId) player.DismantleStash.ScreenAction(e);
         else if (e.Screen == "prospect") player.Prospecting.ProspectScreenAction(e);
         else if (e.Screen == "tutorials") player.TutorialWindow.TutorialsWindowAction(e);
         else if (e.Screen == TownPanel.TownScreen) player.TownPanel.TownAction(e);
@@ -81,6 +87,11 @@ sealed class ScreenRouter(PlayerInterface player)
             player.Say(new Simulation.Trading.ArrangeStock { Tick = player.Session.CommandTick });
         else if (InventoryWindows.ScreenKind(e.Screen) == "inventory" && e.Action.StartsWith(InventoryLayout.DyeAction, StringComparison.Ordinal))
             ToggleItemDye(e);
+        else if (InventoryWindows.ScreenKind(e.Screen) == "inventory"
+            && e.Action.StartsWith(InventoryLayout.HeadHairAction, StringComparison.Ordinal))
+        {
+            ToggleHeadgearHair(e);
+        }
         else if (InventoryWindows.ScreenKind(e.Screen) is "inventory" or "limbs"
             && e.Action.StartsWith(InventoryLayout.SlotToggleActionPrefix, StringComparison.Ordinal))
         {
@@ -134,6 +145,19 @@ sealed class ScreenRouter(PlayerInterface player)
 
         bool hide = !owner.HiddenSlots.Contains(section);
         player.Say(new Simulation.Items.SetSlotHidden(owner.Id, section, hide) { Tick = player.Session.CommandTick });
+    }
+
+    /// <summary>
+    /// Toggles hair visibility while wearing headgear on the window's character (<see cref="InventoryLayout.AddHeadHairToggle"/>).
+    /// </summary>
+    void ToggleHeadgearHair(MyGuiEvent e)
+    {
+        if (player.InventoryWindows.WindowCharacter(e.Screen) is not { } owner || !player.IsViewers(owner)) return;
+        if (owner.DrawnLook() is not { Animal: null, Headless: false, HidesHead: false } look) return;
+        if (look.Hair is null && look.HiddenHair is null) return;
+
+        var next = HairFit.NextMode(look, owner.HeadgearHair);
+        player.Say(new Simulation.Items.SetHeadgearHair(owner.Id, next) { Tick = player.Session.CommandTick });
     }
 
     /// <summary>
@@ -275,12 +299,17 @@ sealed class ScreenRouter(PlayerInterface player)
         else if (id == "dialogue") player.DialogueWindow.BindDialogueScreen(b);
         else if (id == TradeWindows.CharacterTradeScreen) player.TradeWindows.BindCharacterTradeScreen(b);
         else if (id == ExchangeWindow.ScreenId) player.Exchange.BindScreen(b);
+        else if (id == DismantleStashWindow.ScreenId) player.DismantleStash.BindScreen(b);
         else if (id == "prospect") player.Prospecting.BindProspectScreen(b);
         else if (id == "tutorials") player.TutorialWindow.BindTutorialsWindow(b);
         else if (id == TownPanel.TownScreen) player.TownPanel.BindTownScreen(b);
         else if (id == "build") player.Build.BindBuildScreen(b);
         else if (id == "leveleditor") player.LevelEditorPanel.BindLevelEditorScreen(b);
         else if (id == Editor.LevelTransformWindow.Screen) player.LevelEditorPanel.Transform.Bind(b);
+        else if (id == Editor.LevelRecordWindow.Screen) player.LevelEditorPanel.Records.Bind(b);
+        else if (id == Editor.LevelFogWindow.Screen) player.LevelEditorPanel.Fog.Bind(b);
+        else if (id == Editor.LevelLayoutWindow.Screen) player.LevelEditorPanel.Layout.Bind(b);
+        else if (id == Editor.LevelNavigationWindow.Screen) player.LevelEditorPanel.Navigation.Bind(b);
         else if (ProductionWindows.IsMachineScreen(screen)) player.Production.BindMachineScreen(screen, b);
         else if (TradeWindows.IsLootScreen(id)) player.TradeWindows.BindLootScreen(id, b);
         else if (id is "inventory" or "stats" or "bag" or "limbs") BindCharacterWindow(id, b, layout, lead, pinned);
@@ -364,6 +393,7 @@ sealed class ScreenRouter(PlayerInterface player)
         player.FactionWindow.BindFactionTab(b);
         player.FactionWindow.ClanTab.Bind(b);
         player.FactionWindow.MarketTab.Bind(b);
+        player.FactionWindow.PlotsTab.Bind(b);
         if (shown >= 0 && shown < tabs.Length && tabs[shown].Name == "MessagesTab") player.DialogueLog.Bind(b);
         player.SquadWindows.BindSquadsTab(b);
         player.Production.BindResearchTab(b);
@@ -437,6 +467,7 @@ sealed class ScreenRouter(PlayerInterface player)
             player.FactionWindow.AddFactionContent(controls);
             player.FactionWindow.ClanTab.AddContent(controls);
             player.FactionWindow.MarketTab.AddContent(controls);
+            player.FactionWindow.PlotsTab.AddContent(controls);
         }
 
         if (id == "trader")
@@ -545,6 +576,12 @@ sealed class ScreenRouter(PlayerInterface player)
             return true;
         }
 
+        if (id == DismantleStashWindow.ScreenId)
+        {
+            player.DismantleStash.AddScreenContent(controls);
+            return true;
+        }
+
         if (id == "prospect")
         {
             player.Prospecting.AddProspectContent(controls);
@@ -603,7 +640,7 @@ sealed class ScreenRouter(PlayerInterface player)
             player.InventoryLayout.ArrangeEquipmentGrid(controls, grid);
             player.InventoryLayout.AddModSlots(controls);
             InventoryLayout.CloseSlots(controls, lead);
-            if (lead.ClosedSlots.Contains("main")) InventoryLayout.TrimAnimalWindow(controls);
+            if (InventoryLayout.LeavesMainOut(lead)) InventoryLayout.TrimAnimalWindow(controls);
         }
 
         if (id is "inventory" or "loot") player.InventoryLayout.AddInventorySummary(controls, lead);

@@ -114,7 +114,8 @@ of a per-character vector (Ogre custom parameter 1, on the body and on every att
 counts as outdoors), **x** is 1.1 times the water's depth over the character's place and **y** the mark's strength: while the depth is at least x, x takes it, y is 1 and a
 timer is 300 s; else the timer runs down, under 40 s y falls by 1/40 a second, and once y is under 0.9 in shallower water x falls by 1 a second. The fragment then calls
 `makeWet` with absorbance `1 - 2 gloss` (a body's times `0.2 + 0.8 clothing`, where `clothing = saturate(vestN.a + 1 - skinToneMask)` treats painted body underwear as clothing,
-and painted hair/beard overlays scale wet gloss by `0.4`; `hair_fs` does not call `makeWet`) and the water's height less the fragment's (edge 0.5): under the water darker, no shine.
+and painted hair/beard overlays scale wet gloss by `0.4`; `hair_fs` does not call `makeWet`; not held at 0, so where a body's gloss map passes 0.5 the absorbance is negative and
+`makeWet` takes the gloss towards 0.5 even bone dry: a skin texture without an alpha channel, gloss 1, ends at about 0.5) and the water's height less the fragment's (edge 0.5): under the water darker, no shine.
 Here: the mark is kept per character (`CharState`, the game clock) and rides in the instance flags (height in half units up to 31.5, strength in 32 steps); the weather's share
 is the frame's `uWeatherWet.x`, off indoors at once (not over 10 s); the water's height is `uWeatherWet.w`. A character not listed for 60 updates starts again from the water it
 stands in. Painted body underwear (`body_mask` red == 0) is also excluded from bare `skin` so it takes clothing absorbance rather than skin shading, and hair cards skip `wetSurface`.
@@ -122,6 +123,13 @@ In Meitou (wet world, PBR highlights or Advanced materials), `wetSurface` keeps 
 do not turn wet fabric and limbs oily/plastic: cloth and underwear cap at `0.06`, bare skin at `0.18`, leather at `0.20`, metal/plate/weapons keep `0.50`; `clothSheen` also damps by
 `1 - 0.7 * wet` when soaked. With Advanced materials the absorbance is also times (1 - metal) and the eye keeps its colour. **Observed** (offscreen, Flats Lagoon, a swim then the shore):
 the clothes darker and glossier up to the chest, the shoulders dry. Not ported: KenshiNative's drops and film (a baked drop map, a G-buffer path).
+An animal's body takes the whole absorbance (`deferred/creature.hlsl`: `1 - 2 gloss`, no clothing share; `CharacterShaders.Animal`).
+The original draws the character editor and the portraits with the same materials, so `makeWet` runs there too, never wet but by the water's height. **Verified** (the exe): the
+shared parameter `waterHeightRel` is -1e8 while the character editor is open (`FUN_14082cc10`, the flag of `PlayerInterface::setCharacterEditMode`, 0x1407F4740), so there nothing
+is wet: a gloss over 0.5 comes down and a matte body gets up to a fifth brighter; a portrait's node stands at the origin of a scene of its own (`RenderToTextureotron::renderCharacter`, 0x14084B890), under the water's 100, so it is darker (up to
+a fifth) and keeps its gloss. Here: `wetSurface`'s branch for the previews; Meitou's studio light takes the gloss only, its brightness is its own. **Measured** (seven portraits of
+one save against the `portraits_texture.png` the original wrote, the key light): 0.88 to 1.08 of the original's brightness, 1.05 to 1.26 without the water. **Observed**
+(1.0.68, a body texture without an alpha channel): a soft shine in its editor, sharp highlights in its squad bar portraits, as here.
 **Face shadows**: nothing to port: KenshiNative's fault was the traced hair's alpha channel, and here the shadow caster cuts by the hair's own `alphaChannel`
 (`CharacterShaders.DepthFragment`) and no ray sees characters.
 
@@ -309,11 +317,27 @@ lengths; off for animals, portraits, ragdolls and characters under 40 px tall.
 
 Not built: cloth, hair, shields on the back as separate groups.
 
+### Dynamic hair fitting (Meitou `hairfit` switch, on in Meitou look, off in Faithful)
+
+In the original (`fcs.def`), hat-slot `ARMOUR` defaults `hide hair` to true and removes the character's hair mesh and scalp overlay completely. `CharacterAppearance` keeps `Hair` null as in vanilla while storing `HiddenHair` and `HiddenHairPart` when a hat hid it. With `HairFit.Enabled` (Graphics → Characters "Dynamic hair fitting": `Vanilla Hair Culling` vs. `Dynamic Hair Fitting`; toggling evicts hatted entries from `CharacterRenderer._assets` and redraws portraits live), worker threads classify each worn hat in `Head`-bone local space (`HeadgearSdfBuilder`, cached per headgear/body/head origin):
+
+- **Full enclosures** (`FullEnclosure`, covering all three anatomical zones around the skull centre — upper cranium, lower face/mouth/chin below goggles and brims, and rear/lower occiput — or carrying optional FCS bool `force hide hair`): fall back to hiding hair completely when `hide hair` is true. Hats with eye goggles (Ashland Hat), bare-chin wraps (Ninja Mask), and open-back face masks (Skeleton Mask) stay in `CrownOrHood` / `FaceAccessory`.
+- **Crowns, hats and hoods** (`CrownOrHood`): build a `40×40×40` head-local SDF inset by 0.10 model units (1.0 cm at 1 unit = 10 cm) with analytic radial exterior extension beyond the voxel box (so tall mohawks, spikes and large pigtails compress cleanly while hanging ponytails below open rims stay untouched) and retain the headgear's triangle grid and compact shell bone skinning for exact shell checks and weight conformity. `HairDeformer` projects intersecting hair vertices inside the exact shell and SDF cavity, clamps them outside the wearer's exact morphed head skin (`HeadSurface.FromBody`, 5 mm clearance, preserving embedded scalp roots; tucking to `2.2 mm` inside the shell and down to `-8 mm` beneath occluded skin only where a broad flush `CrownOrHood` shell covers at least 3 of 4 tangent probes within +8 mm at ±1.4 cm, so thin goggle straps and overhanging cap visors never push forehead/temple hair into the head), runs a 3-ring post-clamp edge-length-weighted harmonic transition (re-clamping feathered exterior strands outside `HeadSurface`), lifts bowing hair cards over visible foreheads, tucks hair ribbons bridging across curved lower rims, conforms skinning weights of covered and rim-adjacent hair vertices (`<= 2.2 cm` from the shell, fading out by `6.0 cm` plus 4 harmonic edge-weighted rings) to the closest headgear shell triangle's interpolated bone weights so multi-bone long hair deforms in lockstep with helmets and draping coifs across animations and posture sliders while distant hanging tips keep their original skinning, smoothly blends compressed normals, leaves disconnected exterior hair and all UVs untouched, and writes per-vertex interior shadowing AO (`0.62..1.0`) into vertex colour W (`CharacterShaders.HairAo`, sharing bit 19 on `ShadeHair`).
+- **Face/eye accessories** (`FaceAccessory`): keep full hair visible with a lighter 0.08-unit clearance margin and capped push.
+
+Deformed hair buffers are cached in `CharacterContent._fittedHairMeshes` by `(hair path, bone count, close-up, headgear path, body path, quantized head origin, quantized head-morph hash)` and retired by `TrimMeshes()`, building reduced levels in memory (without writing per-morph `.mlod` files to `charlods`), with zero per-frame deformation work. `HairFit` keeps headgear SDFs (`MaxCachedSdfs = 128`), neutral base heads (`MaxCachedNeutralHeads = 32`), and morphed head surfaces (`MaxCachedMorphedHeads = 64`) in bounded deduplicated LRU caches cleared on `CharacterContent.Dispose()` (morphed heads also cleared on `ReleaseCloseUps()`). Toggling `HairFit.Enabled` evicts hatted entries from both `CharacterRenderer._assets` and `CharacterContent._fetching` so stale pre-toggle fetches never block `Build()` on the render thread. A look in the world never waits for its fitting: it is drawn with the original's hair (shown or hat-hidden) as soon as its other meshes are ready (`CharacterAsset.HairPending`), its hair is fitted on at most a third of the background workers (engine choice), and the look is then built again with it. Close-ups, the title's and the editor bar's people and unbudgeted renders (stills) wait for it; a loading screen does not. Shared across Vulkan (forward and visibility buffer) and Metal (Metal compiles the same `CharacterContent`/`CharacterShaders` path; Metal runtime untested on macOS).
+
 ### Full-body IK and terrain alignment (Meitou `ik` switch, on by default)
 
 Visual only: the simulation never reads it. `CharacterRenderer.Repose` runs it (`CharacterIk`, `CharacterIkRig`, `IkGround`) between
 `PoseScratch.PoseDerived` and `PoseScratch.WriteSkin`, so gear, weapons, lamps, carried bodies, gear sway, shadows and trails follow the adjusted pose.
 An instance gets it only when its producer asks (`CharacterInstance.Ik`, default off): the world's characters (`CharacterFeed`) and the title's fighters.
+One playing a sitting clip of the chair and throne functionalities gets none, in the world as in the editor's bar and on the title: the seat holds the
+body, whatever ground is found under its feet (**Observed**: over the step in front of Stack's throne the feet found ground 3.2 lower and High
+Inquisitor Seta sat 1.9 inside it, #3511). The pose for resting on the ground (`sitting idle`, which pillows use too) and a clip a code mod sets keep it.
+A replacement pose (`BonePose`: a ragdoll, or a code mod's pose modifier) that places the root or the pelvis takes the whole body from the IK by its
+weight. One of other bones leaves the hips and legs to the animation and keeps the IK, except in a leg it poses: a bent spine still stands on
+the ground (**Verified**, `CharacterIkTests`).
 
 - **Ground** (`IkGround`): captured once a frame on the render thread (`CharacterRenderer.PrepareGround`, used by that frame's update only): the terrain's
   `HeightSnapshot` plus the ready building floors, stairs and map-feature `FloorSurfaces` near the camera target, in a 32 x 32 grid when more than 4

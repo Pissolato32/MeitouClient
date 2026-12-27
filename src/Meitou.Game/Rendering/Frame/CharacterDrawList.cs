@@ -1,6 +1,7 @@
 using System.Numerics;
 using Meitou.Data.Characters;
 using Meitou.Game.Rendering.Objects;
+using Meitou.Simulation;
 
 namespace Meitou.Game.Rendering.Frame;
 
@@ -27,6 +28,12 @@ public readonly record struct CharacterPose(string Animation, float Time, float 
 /// character keeps its own.
 /// </summary>
 public readonly record struct CharacterAnchor(long Carrier, string Bone, Vector3 Offset, Quaternion Rotation);
+
+/// <summary>
+/// Deep-water surface placement for a swimming human (<c>FUN_1405b5590</c>, <c>AnimationClassHuman</c> slot <c>0x38</c>): the drawn water surface
+/// <paramref name="SurfaceY"/>, the seabed <paramref name="BedY"/>, and the summed weight <paramref name="Weight"/> of active swimming layers (0..1).
+/// </summary>
+public readonly record struct SwimFloat(float SurfaceY, float BedY, float Weight);
 
 /// <summary>
 /// A character to draw this frame, already interpolated by the host. <see cref="Key"/> is stable while the character exists, so
@@ -57,6 +64,12 @@ public readonly record struct CharacterInstance(long Key, CharacterAppearance Ap
     /// (<c>FUN_14052bb10</c>, docs/animation.md "In a bed or a cage").
     /// </summary>
     public bool UnitMovement { get; init; }
+
+    /// <summary>
+    /// When set, the renderer places the body node so <c>Bip01 Head</c> sits at the water surface (clamped at the seabed), replacing the standing
+    /// ground offset and feet lift (<c>FUN_1405b5590</c>, docs/game/pathfinding.md "Water states").
+    /// </summary>
+    public SwimFloat? Swim { get; init; }
 
     /// <summary>
     /// The weapon in hand is the crossbow: its in-hand parts (<see cref="WeaponShown.RangedDrawn"/>) show, the melee weapon's sheathed ones.
@@ -128,6 +141,11 @@ public readonly record struct CharacterInstance(long Key, CharacterAppearance Ap
     public bool IsPlayer { get; init; }
 
     /// <summary>
+    /// The world character this draws, for the code mods' pose modifiers; null for a preview or another drawing that is none.
+    /// </summary>
+    public CharacterId? Character { get; init; }
+
+    /// <summary>
     /// The ragdoll's bones in model space, set over the animation (null: none); the host interpolates them between ticks.
     /// </summary>
     public BonePose? Bones { get; init; }
@@ -153,6 +171,18 @@ public readonly record struct CharacterInstance(long Key, CharacterAppearance Ap
     /// The blood each of the first 8 body parts shows, a byte each (<c>CharacterSnapshot.BloodAmounts</c>).
     /// </summary>
     public ulong Blood { get; init; }
+
+    /// <summary>
+    /// The body regions the code mods' live layers hide (<c>CharacterSnapshot.HiddenRegions</c>), on top of the look's own; read each frame, so a
+    /// change rebuilds nothing.
+    /// </summary>
+    public BodyRegions HiddenRegions { get; init; }
+
+    /// <summary>
+    /// The body regions the code mods' live layers show whatever hides them (<c>CharacterSnapshot.ShownRegions</c>), taken off the look's and
+    /// <see cref="HiddenRegions"/>; read each frame.
+    /// </summary>
+    public BodyRegions ShownRegions { get; init; }
 
     /// <summary>
     /// The whole placement, in place of <see cref="Position"/>, <see cref="Yaw"/> and <see cref="Rotation"/> (a falling head's); <see

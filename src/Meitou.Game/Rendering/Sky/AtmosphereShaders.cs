@@ -187,8 +187,13 @@ static class AtmosphereShaders
         uniform vec4 uLightGrid;      // the lamps (docs/render-lights.md): the grid's corner x, z, its cell size, cells per side (0: no lamps)
         uniform vec4 uLightModel;     // Sky.LightModel: x 1 the normalised sun and lamp specular, y 1 linear lighting, z the lamps' response in it, w 1 while the lamps are written apart
         uniform sampler2D uLightCells, uLightIndex, uLightData, uLampTiles;
-        {{LampShaders.Defines}}{{LampShaders.TileMapping}}{{LampShaders.TileVisibility}}
+        {{LampShaders.Defines}}
+        #if defined(LIGHTING_NO_PROBES) || defined(LIGHTING_LEAN)
+        #define LAMP_VISIBILITY(world, n, toLamp, indoor, emitter) 1.0
+        #else
+        {{LampShaders.TileMapping}}{{LampShaders.TileVisibility}}
         #define LAMP_VISIBILITY(world, n, toLamp, indoor, emitter) lampTileVisibility(lamp, toLamp, d, n)
+        #endif
         // An interior surface (giInterior, set by kenshiLight before the lamps): its room's lamps reach it WorldLamps.RoomInteriorSlack past the
         // room's footprint.
         float lampRoomSlack = 0.0;
@@ -712,9 +717,10 @@ static class AtmosphereShaders
         // A terrain-object sand/ground fillet pixel (bit 31 of giAlbedoOut.w on non-characters): GTAO's blur guide, GiCache and traced sun treat its
         // normal and ray origin as a smooth fillet rather than a 90-degree wall corner.
         bool atmoFillet = false;
-        // How far a fillet pixel's indirect light is taken down and out from the face, world units: its height over the ground at the contact, none
-        // at the band's top, so the radiance cache lights the band as the ground it meets there and as the face at its top (GiCacheShaders
-        // texelSurface). In bits 16-23 of the surface target's z in 32nds: a fillet pixel keeps no metal's specular there, the band is sand.
+        // How far a fillet pixel's indirect light is taken down to the ground, world units: its height over the ground near the contact and to
+        // within 0.4 of the ground up the drift, so the radiance cache lights the band's ground share from the ground cells beside it
+        // (GiCacheShaders texelSurface). In bits 16-23 of the surface target's z in eighths (0..31.875 units): a fillet pixel keeps no metal's
+        // specular there, the band is sand.
         float atmoFilletDrop = 0.0;
         // How much of a fillet pixel's indirect light is the ground's, the rest the face's (tobIndirectShare): the radiance cache takes the
         // two apart and mixes them by it (GiCacheShaders texelSurface). In bits 24-31 of the surface target's z.
@@ -896,7 +902,7 @@ static class AtmosphereShaders
                 uint stored = c.b | (giInterior ? 512u : 0u) | ((uint(gloss * 62.0 + 0.5) + 1u) << 10);
                 uint specular = 0u;
                 if (atmoFillet && atmoReceiver != 3)
-                    specular = (uint(clamp(atmoFilletDrop, 0.0, 7.96) * 32.0) << 16) | (uint(clamp(atmoFilletShare, 0.0, 1.0) * 255.0 + 0.5) << 24);
+                    specular = (uint(clamp(atmoFilletDrop, 0.0, 31.875) * 8.0 + 0.5) << 16) | (uint(clamp(atmoFilletShare, 0.0, 1.0) * 255.0 + 0.5) << 24);
                 else if (atmoMetalness > 0.0)
                 {
                     uvec3 s = uvec3(sqrt(clamp(specColour, 0.0, 1.0)) * 255.0 + 0.5);
@@ -931,7 +937,7 @@ static class AtmosphereShaders
                 // of the sky in a shut room.
                 uint specular = 0u;
                 if (atmoFillet && atmoReceiver != 3)
-                    specular = (uint(clamp(atmoFilletDrop, 0.0, 7.96) * 32.0) << 16) | (uint(clamp(atmoFilletShare, 0.0, 1.0) * 255.0 + 0.5) << 24);
+                    specular = (uint(clamp(atmoFilletDrop, 0.0, 31.875) * 8.0 + 0.5) << 16) | (uint(clamp(atmoFilletShare, 0.0, 1.0) * 255.0 + 0.5) << 24);
                 else if (glossStored && atmoMetalness > 0.0)
                 {
                     uvec3 s = uvec3(sqrt(clamp(specColour, 0.0, 1.0)) * 255.0 + 0.5);

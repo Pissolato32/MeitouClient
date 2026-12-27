@@ -65,11 +65,13 @@ sealed class TitleMenu(PlayerInterface player)
     ];
 
     /// <summary>
-    /// The Meitou menu's buttons below the card: widget, caption and icon crop in the UI atlas (Import game is merged into Load game).
+    /// The Meitou menu's buttons below the card: widget, caption and icon crop in the UI atlas. Import game is omitted when merged into the Meitou
+    /// Load dialog.
     /// </summary>
     static readonly (string Widget, string Caption, UiRect Icon)[] MenuButtons =
     [
         ("NewGameButton", "NEW GAME", new(108, 88, 33, 37)), ("LoadGameButton", "LOAD GAME", new(222, 90, 32, 23)),
+        ("ImportGameButton", "IMPORT GAME", new(73, 88, 32, 32)),   // pic_PointerPickupItem
         (Multiplayer.MultiplayerLayouts.TitleButton, "MULTIPLAYER (EXPERIMENTAL)", new(165, 0, 31, 36)),
         ("OptionsButton", "OPTIONS", new(146, 88, 34, 37)), ("ExtrasButton", "EXTRAS", new(108, 88, 33, 37)),
         ("CreditsButton", "CREDITS", new(49, 0, 44, 36)),
@@ -159,13 +161,15 @@ sealed class TitleMenu(PlayerInterface player)
     /// <summary>
     /// Where each title button goes (the card first when there is a save), for the bindings and the drawing alike.
     /// </summary>
-    internal Dictionary<string, UiRect> MenuLayout(bool card)
+    internal Dictionary<string, UiRect> MenuLayout(bool card, bool includeImport = false)
     {
         float s = MenuScale, x = MenuLeft * s, w = MenuWidth * s, y = player.Height - MenuBottom * s - MenuButton * s;
         var at = new Dictionary<string, UiRect>(StringComparer.Ordinal) { ["ExitButton"] = new(x, y, w, MenuButton * s) };
         y -= MenuExitGap * s;
         for (int i = MenuButtons.Length - 2; i >= 0; i--)
         {
+            if (!includeImport && MenuButtons[i].Widget == "ImportGameButton") continue;
+
             y -= (MenuGap + MenuButton) * s;
             at[MenuButtons[i].Widget] = new(x, y, w, MenuButton * s);
         }
@@ -216,25 +220,7 @@ sealed class TitleMenu(PlayerInterface player)
         var vignette = new UiRect(0, player.Height - 470 * 0.8f * s, player.Width * 0.04f + 620 * 0.8f * s, 470 * 0.8f * s);
         art.Add(Image("MeitouMenuVignette", vignette, MenuVignette));
 
-        // Unified dark rust backing plate behind the 6 forged menu buttons (matching Settings and HUD docks).
-        var stackButtons = controls.Where(c => c.Type == "Button" && c.Name != "ContinueButton"
-            && Array.FindIndex(MenuButtons, m => m.Widget == c.Name) >= 0).ToList();
-        if (stackButtons.Count > 0)
-        {
-            float pad = MenuPanelPad * s, shadowM = 16 * s;
-            float left = stackButtons.Min(b => b.Bounds.X) - pad;
-            float top = stackButtons.Min(b => b.Bounds.Y) - pad;
-            float right = stackButtons.Max(b => b.Bounds.X + b.Bounds.Width) + pad;
-            float bottom = stackButtons.Max(b => b.Bounds.Y + b.Bounds.Height) + pad;
-            var panelBounds = new UiRect(left - shadowM, top - shadowM, right - left + shadowM * 2, bottom - top + shadowM * 2);
-            var panelProps = new Dictionary<string, string>
-            {
-                ["ImageTexture"] = MenuPanel,
-                ["ImageBorder"] = Settings.SettingsMenuArt.WindowBorder.ToString(CultureInfo.InvariantCulture),
-                ["ImageBorderScale"] = (s / Settings.SettingsMenuArt.WindowDensity).ToString(CultureInfo.InvariantCulture),
-            };
-            art.Add(new("MeitouMenuBacking", "ImageBox", panelBounds, "", "", "", true, panelProps, Vector4.Zero, Pickable: false));
-        }
+        var panel = AddMenuBacking(controls, art, s);
 
         for (int i = 0; i < controls.Count; i++)
         {
@@ -304,8 +290,41 @@ sealed class TitleMenu(PlayerInterface player)
             art.Add(Text("MeitouMenuLabel" + index, labelBounds, UpperTr(caption), 13.5f, ink));
             controls[i] = Hollow(c);
         }
+
+        if (panel.Width > 0 && ChristmasLights.Ready(player))
+            art.Add(Image("MeitouMenuLights", ChristmasLights.Frame(panel, s), ChristmasLights.Texture, ChristmasLights.TitleCrop));
+
         // Drawn first: the buttons themselves are only hit targets now.
         controls.InsertRange(0, art);
+    }
+
+    /// <summary>
+    /// Places the rust plate behind the option stack and returns its rim without the shadow or separate Continue card.
+    /// </summary>
+    static UiRect AddMenuBacking(List<UiControl> controls, List<UiControl> art, float s)
+    {
+        var stackButtons = controls
+            .Where(c => c.Type == "Button" && c.Name != "ContinueButton")
+            .Where(c => Array.Exists(MenuButtons, m => m.Widget == c.Name))
+            .ToList();
+
+        if (stackButtons.Count == 0) return default;
+
+        float pad = MenuPanelPad * s, shadowM = 16 * s;
+        float left = stackButtons.Min(b => b.Bounds.X) - pad;
+        float top = stackButtons.Min(b => b.Bounds.Y) - pad;
+        float right = stackButtons.Max(b => b.Bounds.X + b.Bounds.Width) + pad;
+        float bottom = stackButtons.Max(b => b.Bounds.Y + b.Bounds.Height) + pad;
+        var panelBounds = new UiRect(left - shadowM, top - shadowM, right - left + shadowM * 2, bottom - top + shadowM * 2);
+        var panelProps = new Dictionary<string, string>
+        {
+            ["ImageTexture"] = MenuPanel,
+            ["ImageBorder"] = Settings.SettingsMenuArt.WindowBorder.ToString(CultureInfo.InvariantCulture),
+            ["ImageBorderScale"] = (s / Settings.SettingsMenuArt.WindowDensity).ToString(CultureInfo.InvariantCulture),
+        };
+        art.Add(new("MeitouMenuBacking", "ImageBox", panelBounds, "", "", "", true, panelProps, Vector4.Zero, Pickable: false));
+
+        return new(left, top, right - left, bottom - top);
     }
 
     /// <summary>
@@ -399,7 +418,7 @@ sealed class TitleMenu(PlayerInterface player)
             SaveSlotInfo? info = null;
             try
             {
-                info = SaveCatalog.ReadInfo(slot);
+                info = SaveCatalog.ReadInfo(slot, Multiplayer.PlayerKeyFile.KnownIdentity);
             }
             catch (Exception e) when (SaveCatalog.IsReadError(e))
             {

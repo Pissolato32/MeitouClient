@@ -8,7 +8,7 @@ used as a naming reference for our 1.0.68 analysis; they are **Observed** until 
 
 ## Implementation
 
-Not built, by design: the original's in-game level editor and fog editor (`Kenshi_LevelEditor`, `Fog_Editor`, Shift+F12; [UI input](game/ui-input.md)); the developer key tools listed there.
+Not built, by design: the original's developer key tools listed in [UI input](game/ui-input.md).
 
 - [animation](animation.md)
 - [bench](bench.md)
@@ -51,7 +51,7 @@ Not built, by design: the original's in-game level editor and fog editor (`Kensh
 - [render-title-dots](render-title-dots.md): unsolved light dots in the title scene, what was measured and ruled out
 - [render-water](render-water.md)
 - [renderer-native](renderer-native.md)
-- [replication](replication.md): zone-chunked replication of a server world to replica clients: which snapshot members are public, per faction or per seat; the wire format, the generic record codec, commands and their server gate; the client session seam; the transports (TCP, UDP), the hub that seats clients and fans frames out, bot clients; Steam, mod parity, responsiveness; player identity (keys, proofs, the allowlist); moderation (kick, ban, mute, the players window); text chat (Global, Local, Faction); hosting and joining from the title in the same process, and the host menu; the public server list and the server browsers
+- [replication](replication.md): zone-chunked replication of a server world to replica clients: which snapshot members are public, per faction or per seat; the wire format, the generic record codec, commands and their server gate; the client session seam; the transports (TCP, UDP), the hub that seats clients and fans frames out, bot clients; Steam, mod parity, responsiveness; player identity (keys, proofs, server join password); moderation (kick, ban, mute, the players window); text chat (Global, Local, Faction); hosting and joining from the title in the same process, and the host menu; the public server list and the server browsers
 - [resource-layer](resource-layer.md): the resources and the commands between the renderers and the API - the proposed neutral vocabulary
 - [simulation](simulation.md)
 - [audio](audio.md): what the game sends to Wwise, Meitou's player, ambience rules

@@ -110,10 +110,20 @@ public sealed class VoiceMixer : IDisposable
     /// <paramref name="active"/>. Called once per frame on the game thread.
     /// </summary>
     public void Update(in Listener listener, Vector3 attenuationOrigin, float zoomGain, float voiceRadius, float volume, bool enabled,
-        Func<CharacterId, Vector3?> resolveCharacter, Func<int, string, bool> isMuted, List<ActiveVoiceSpeaker> active)
+        Func<CharacterId, Vector3?> resolveCharacter, Func<int, string, bool> isMuted, List<ActiveVoiceSpeaker> active) =>
+        Update(in listener, attenuationOrigin, zoomGain, voiceRadius, volume, enabled, resolveCharacter, isMuted, active, 0f, null, null);
+
+    /// <summary>
+    /// Updates 3D attenuation, stereo panning, indoor/outdoor wall muffling and mute state for every speaker stream and returns currently speaking
+    /// remote players in <paramref name="active"/>. Called once per frame on the game thread.
+    /// </summary>
+    public void Update(in Listener listener, Vector3 attenuationOrigin, float zoomGain, float voiceRadius, float volume, bool enabled,
+        Func<CharacterId, Vector3?> resolveCharacter, Func<int, string, bool> isMuted, List<ActiveVoiceSpeaker> active,
+        float interiorMuffle, string? listenerInterior, Func<Vector3, string?>? resolveInterior)
     {
         active.Clear();
         long now = Stopwatch.GetTimestamp();
+        float muffleStrength = Math.Clamp(interiorMuffle, 0f, 1f);
         List<int>? stale = null;
 
         lock (_gate)
@@ -129,7 +139,11 @@ public sealed class VoiceMixer : IDisposable
 
                 bool muted = !enabled || volume <= 0f || voiceRadius <= 0f || isMuted(seat, stream.SenderTag);
                 var pos = resolveCharacter(stream.Speaker) ?? stream.PacketPosition;
-                stream.UpdateSpatial(pos, in listener, attenuationOrigin, zoomGain, voiceRadius, volume, muted);
+                float muffle = !muted && muffleStrength > 0.001f && resolveInterior is not null
+                    && !string.Equals(listenerInterior, resolveInterior(pos), StringComparison.Ordinal)
+                    ? muffleStrength
+                    : 0f;
+                stream.UpdateSpatial(pos, in listener, attenuationOrigin, zoomGain, voiceRadius, volume, muted, muffle, _outputRate);
 
                 if (!muted && stream.IsSpeaking(now, ActiveTimeoutSeconds))
                     active.Add(new ActiveVoiceSpeaker(seat, stream.Speaker, stream.SenderTag, pos, stream.Level));
@@ -195,55 +209,24 @@ public sealed class VoiceMixer : IDisposable
     sealed class RemoteVoiceStream
     {
         /// <summary>
-        /// Power-of-two jitter ring buffer size (16 frames = 320 ms).
+        /// Loudness lost over each concealed frame in a row.
         /// </summary>
-        const int RingSize = 16, RingMask = RingSize - 1;
+        const float ConcealFade = 0.25f;
 
         /// <summary>
-        /// Target prefill frames before starting playout (2 frames = 40 ms).
+        /// Low-pass cutoff endpoints (Hz) for indoor/outdoor wall muffling: subtle rolloff near 0, heavy muffling at 1.
         /// </summary>
-        const int TargetPrefill = 2;
+        const float MuffleCutoffHighHz = 4500f, MuffleCutoffLowHz = 400f;
 
         /// <summary>
-        /// Maximum consecutive packet-loss concealment frames before fading to silence (3 frames = 60 ms).
+        /// Maximum volume reduction fraction applied at full wall muffling (1.0).
         /// </summary>
-        const int MaxPlcFrames = 3;
+        const float MuffleMaxAttenuation = 0.35f;
 
         /// <summary>
-        /// One slot in the jitter ring buffer.
+        /// Orders the frames and holds back as many as their arrival needs.
         /// </summary>
-        struct Slot
-        {
-            /// <summary>
-            /// Packet sequence number stored in this slot.
-            /// </summary>
-            public ushort Sequence;
-
-            /// <summary>
-            /// Encoded Opus payload bytes (null for empty/end-of-speech).
-            /// </summary>
-            public byte[]? Payload;
-
-            /// <summary>
-            /// Whether this slot carries an end-of-speech marker.
-            /// </summary>
-            public bool EndOfSpeech;
-
-            /// <summary>
-            /// Whether this slot currently holds an unread packet.
-            /// </summary>
-            public bool Occupied;
-        }
-
-        /// <summary>
-        /// Guards the jitter ring buffer between the network receive thread and the audio thread.
-        /// </summary>
-        readonly Lock _ringGate = new();
-
-        /// <summary>
-        /// Jitter buffer slots indexed by sequence number modulo <see cref="RingSize"/>.
-        /// </summary>
-        readonly Slot[] _ring = new Slot[RingSize];
+        readonly VoiceJitterBuffer _jitter = new();
 
         /// <summary>
         /// Opus mono 24 kHz decoder for this speaker.
@@ -266,34 +249,9 @@ public sealed class VoiceMixer : IDisposable
         double _cursor = FrameSamples;
 
         /// <summary>
-        /// Whether playout is active (prefill met and not ended).
+        /// Loudness at the end of the last concealed frame (1 after a real one).
         /// </summary>
-        bool _playing;
-
-        /// <summary>
-        /// Whether any packet has been placed into the jitter ring since the last end-of-speech reset.
-        /// </summary>
-        bool _hasOrigin;
-
-        /// <summary>
-        /// Next sequence number expected by the audio thread.
-        /// </summary>
-        ushort _nextSeq;
-
-        /// <summary>
-        /// Highest sequence number received so far in the current talk spurt.
-        /// </summary>
-        ushort _maxSeq;
-
-        /// <summary>
-        /// Count of unread packets currently in <see cref="_ring"/>.
-        /// </summary>
-        int _buffered;
-
-        /// <summary>
-        /// Consecutive frames filled with Opus PLC.
-        /// </summary>
-        int _plcStreak;
+        float _concealGain = 1f;
 
         /// <summary>
         /// Current smoothed stereo gains applied on the audio thread.
@@ -304,6 +262,21 @@ public sealed class VoiceMixer : IDisposable
         /// Target stereo gains written on the game thread and read on the audio thread.
         /// </summary>
         float _targetLeft, _targetRight;
+
+        /// <summary>
+        /// One-pole low-pass filter state for indoor/outdoor wall muffling.
+        /// </summary>
+        float _lowPassState;
+
+        /// <summary>
+        /// Current smoothed low-pass coefficient on the audio thread (1: unmuffled).
+        /// </summary>
+        float _lowPass = 1f;
+
+        /// <summary>
+        /// Target low-pass coefficient written on the game thread and read on the audio thread (1: unmuffled).
+        /// </summary>
+        float _targetLowPass = 1f;
 
         /// <summary>
         /// Whether the speaker ended speech cleanly (cleared on next non-empty packet).
@@ -379,7 +352,7 @@ public sealed class VoiceMixer : IDisposable
             !Volatile.Read(ref _ended) && Stopwatch.GetElapsedTime(LastPacketAt, now).TotalSeconds <= timeoutSeconds;
 
         /// <summary>
-        /// Inserts <paramref name="packet"/> into the jitter ring buffer.
+        /// Takes a <paramref name="packet"/> off the network.
         /// </summary>
         public void Push(VoicePacket packet)
         {
@@ -398,65 +371,20 @@ public sealed class VoiceMixer : IDisposable
                 Volatile.Write(ref _ended, true);
             }
 
-            lock (_ringGate)
-            {
-                if (!_hasOrigin)
-                {
-                    _nextSeq = packet.Sequence;
-                    _maxSeq = packet.Sequence;
-                    _hasOrigin = true;
-                }
-                else
-                {
-                    short deltaFromNext = unchecked((short)(packet.Sequence - _nextSeq));
-                    if (deltaFromNext < 0)
-                    {
-                        // Way behind (new talk spurt after long silence or sequence wrap jump): reset ring to the new sequence.
-                        if (deltaFromNext < -RingSize)
-                        {
-                            ClearRing();
-                            _nextSeq = packet.Sequence;
-                            _maxSeq = packet.Sequence;
-                            _playing = false;
-                        }
-                        else
-                        {
-                            return;
-                        }
-                    }
-                    else if (deltaFromNext >= RingSize)
-                    {
-                        // Far ahead (dropped burst): advance playout cursor to keep latency bounded.
-                        ClearRing();
-                        _nextSeq = packet.Sequence;
-                        _maxSeq = packet.Sequence;
-                    }
-
-                    if (unchecked((short)(packet.Sequence - _maxSeq)) > 0) _maxSeq = packet.Sequence;
-                }
-
-                int index = packet.Sequence & RingMask;
-                if (!_ring[index].Occupied) _buffered++;
-                _ring[index] = new Slot
-                {
-                    Sequence = packet.Sequence,
-                    Payload = eos ? null : packet.Payload,
-                    EndOfSpeech = eos,
-                    Occupied = true,
-                };
-            }
+            _jitter.Push(packet.Sequence, packet.Payload);
         }
 
         /// <summary>
-        /// Recomputes target stereo gains from the speaker's current 3D position and listener state.
+        /// Recomputes target stereo gains and wall-muffling low-pass coefficient from the speaker's current 3D position and listener state.
         /// </summary>
         public void UpdateSpatial(Vector3 feetPosition, in Listener listener, Vector3 attenuationOrigin, float zoomGain, float voiceRadius,
-            float volume, bool muted)
+            float volume, bool muted, float muffle, int outputRate)
         {
             if (muted || voiceRadius <= 0f || volume <= 0f)
             {
                 Volatile.Write(ref _targetLeft, 0f);
                 Volatile.Write(ref _targetRight, 0f);
+                Volatile.Write(ref _targetLowPass, 1f);
                 return;
             }
 
@@ -468,23 +396,38 @@ public sealed class VoiceMixer : IDisposable
             float inner = MathF.Min(150f, voiceRadius * 0.15f);
             float t = voiceRadius <= inner ? (dist <= inner ? 0f : 1f) : Math.Clamp((dist - inner) / (voiceRadius - inner), 0f, 1f);
             float attenuation = (1f - t) * (1f - t);
-            float gain = volume * attenuation * zoomGain;
+            float muffleGain = 1f - MuffleMaxAttenuation * muffle;
+            float gain = volume * attenuation * zoomGain * muffleGain;
 
             Volatile.Write(ref _targetLeft, gain * panL);
             Volatile.Write(ref _targetRight, gain * panR);
+            Volatile.Write(ref _targetLowPass, MuffleLowPass(muffle, outputRate));
         }
 
         /// <summary>
-        /// Decodes and resamples this speaker into interleaved stereo <paramref name="mix"/> with per-sample gain smoothing.
+        /// Maps wall-muffling strength (0..1) to a one-pole low-pass coefficient at <paramref name="outputRate"/> Hz (1: unmuffled).
+        /// </summary>
+        static float MuffleLowPass(float muffle, int outputRate)
+        {
+            if (muffle <= 0.001f) return 1f;
+
+            float cutoff = MuffleCutoffHighHz * MathF.Pow(MuffleCutoffLowHz / MuffleCutoffHighHz, Math.Clamp(muffle, 0f, 1f));
+            return Math.Clamp(1f - MathF.Exp(-2f * MathF.PI * cutoff / outputRate), 0.01f, 1f);
+        }
+
+        /// <summary>
+        /// Decodes and resamples this speaker into interleaved stereo <paramref name="mix"/> with per-sample gain and low-pass smoothing.
         /// </summary>
         public void Mix(float[] mix, int frames, int outputRate)
         {
             float targetL = Volatile.Read(ref _targetLeft);
             float targetR = Volatile.Read(ref _targetRight);
-            float gL = _gainLeft, gR = _gainRight;
+            float targetLp = Volatile.Read(ref _targetLowPass);
+            float gL = _gainLeft, gR = _gainRight, lp = _lowPass;
             float stepL = (targetL - gL) / frames;
             float stepR = (targetR - gR) / frames;
-            double rateRatio = (double)VoiceSampleRate / outputRate;
+            float stepLp = (targetLp - lp) / frames;
+            double rateRatio = _jitter.Rate * VoiceSampleRate / outputRate;
 
             bool anyAudio = false;
             float peak = 0f;
@@ -492,6 +435,7 @@ public sealed class VoiceMixer : IDisposable
             {
                 gL += stepL;
                 gR += stepR;
+                lp += stepLp;
 
                 if (_cursor >= FrameSamples)
                 {
@@ -499,6 +443,7 @@ public sealed class VoiceMixer : IDisposable
                     {
                         _gainLeft = targetL;
                         _gainRight = targetR;
+                        _lowPass = targetLp;
                         break;
                     }
                 }
@@ -509,6 +454,16 @@ public sealed class VoiceMixer : IDisposable
                 float s1 = _pcm[idx];
                 float sample = s0 + (s1 - s0) * frac;
                 _cursor += rateRatio;
+
+                if (lp < 0.999f)
+                {
+                    _lowPassState += lp * (sample - _lowPassState);
+                    sample = _lowPassState;
+                }
+                else
+                {
+                    _lowPassState = sample;
+                }
 
                 if (gL > 1e-5f || gR > 1e-5f)
                 {
@@ -522,85 +477,29 @@ public sealed class VoiceMixer : IDisposable
 
             _gainLeft = gL;
             _gainRight = gR;
+            _lowPass = lp;
             float prevLevel = Volatile.Read(ref _level);
             float nextLevel = anyAudio ? MathF.Max(peak, prevLevel * 0.7f) : prevLevel * 0.6f;
             Volatile.Write(ref _level, nextLevel < 0.005f ? 0f : Math.Clamp(nextLevel, 0f, 1f));
         }
 
         /// <summary>
-        /// Pulls the next frame from the jitter ring and decodes it (or runs Opus PLC for a brief dropout); returns false while idle.
+        /// The next 20 ms into <see cref="_pcm"/>: a frame decoded, or one concealed while the next is lost or late; returns false while idle.
         /// </summary>
         bool DecodeNextFrame()
         {
-            byte[]? payload = null;
-            bool havePacket = false;
-            bool endOfSpeech = false;
-
-            lock (_ringGate)
+            var pull = _jitter.Pull(out byte[]? payload);
+            if (pull is VoicePull.Idle or VoicePull.Ended)
             {
-                if (!_hasOrigin) return false;
-
-                if (!_playing)
-                {
-                    int span = unchecked((short)(_maxSeq - _nextSeq)) + 1;
-                    if (_buffered < TargetPrefill && span < TargetPrefill)
-                    {
-                        // Check if an end-of-speech arrived before prefill completed.
-                        int peek = _nextSeq & RingMask;
-                        if (_ring[peek].Occupied && _ring[peek].EndOfSpeech)
-                        {
-                            ClearRing();
-                            _hasOrigin = false;
-                        }
-                        return false;
-                    }
-
-                    _playing = true;
-                }
-
-                int slotIndex = _nextSeq & RingMask;
-                if (_ring[slotIndex].Occupied && _ring[slotIndex].Sequence == _nextSeq)
-                {
-                    payload = _ring[slotIndex].Payload;
-                    endOfSpeech = _ring[slotIndex].EndOfSpeech;
-                    _ring[slotIndex] = default;
-                    _buffered = Math.Max(0, _buffered - 1);
-                    _nextSeq++;
-                    havePacket = true;
-                }
-                else
-                {
-                    // Skip missing sequence and run PLC if within streak limit.
-                    _nextSeq++;
-                }
-            }
-
-            if (endOfSpeech)
-            {
-                ResetPlayout();
+                ResetPlayout(decoder: pull == VoicePull.Ended);
                 return false;
             }
 
             _prevSample = _pcm[FrameSamples - 1];
             try
             {
-                if (havePacket && payload is { Length: > 0 })
-                {
-                    _plcStreak = 0;
-                    _decoder.Decode(payload, _pcm, FrameSamples, false);
-                }
-                else if (_plcStreak < MaxPlcFrames)
-                {
-                    _plcStreak++;
-                    _decoder.Decode(ReadOnlySpan<byte>.Empty, _pcm, FrameSamples, false);
-                    float fade = 1f - (_plcStreak / (float)(MaxPlcFrames + 1));
-                    for (int i = 0; i < FrameSamples; i++) _pcm[i] *= fade;
-                }
-                else
-                {
-                    ResetPlayout();
-                    return false;
-                }
+                if (pull == VoicePull.Frame) DecodeFrame(payload);
+                else Conceal();
             }
             catch (OpusException)
             {
@@ -613,37 +512,36 @@ public sealed class VoiceMixer : IDisposable
         }
 
         /// <summary>
-        /// Stops active playout and resets decoder/ring state after end-of-speech or prolonged packet loss.
+        /// Decodes a received frame.
         /// </summary>
-        void ResetPlayout()
+        void DecodeFrame(byte[]? payload)
         {
-            lock (_ringGate)
-            {
-                if (_buffered == 0)
-                {
-                    _hasOrigin = false;
-                    _playing = false;
-                }
-                else
-                {
-                    _playing = false;
-                }
-            }
-
-            _plcStreak = 0;
-            _prevSample = 0f;
-            _cursor = FrameSamples;
-            Array.Clear(_pcm);
-            _decoder.ResetState();
+            _concealGain = 1f;
+            _decoder.Decode(payload, _pcm, FrameSamples, false);
         }
 
         /// <summary>
-        /// Empties all jitter buffer slots (caller holds <see cref="_ringGate"/>).
+        /// Fills in for a missing frame by Opus concealment, faded further with each one in a row.
         /// </summary>
-        void ClearRing()
+        void Conceal()
         {
-            Array.Clear(_ring);
-            _buffered = 0;
+            _decoder.Decode(ReadOnlySpan<byte>.Empty, _pcm, FrameSamples, false);
+            float from = _concealGain;
+            _concealGain = MathF.Max(0f, from - ConcealFade);
+            for (int i = 0; i < FrameSamples; i++) _pcm[i] *= from + (_concealGain - from) * i / FrameSamples;
+        }
+
+        /// <summary>
+        /// Stops playing; <paramref name="decoder"/>: the speech ended, so the decoder starts the next one afresh.
+        /// </summary>
+        void ResetPlayout(bool decoder)
+        {
+            _concealGain = 1f;
+            _cursor = FrameSamples;
+            _prevSample = 0f;
+            _lowPassState = 0f;
+            Array.Clear(_pcm);
+            if (decoder) _decoder.ResetState();
         }
     }
 

@@ -14,7 +14,19 @@ sealed record TownPlaces(IReadOnlyDictionary<ZoneCoordinate, TownBuilding[]> Wan
     IReadOnlyList<TownBuilding> Bars,
     IReadOnlyList<TownBuilding> OutdoorTables, IReadOnlyList<TownBuilding> Workplaces,
     IReadOnlyDictionary<TownBuilding, ulong> Stock, IReadOnlyList<SeatClaim> Seats, IReadOnlyDictionary<TownBuilding, int> SeatOwners,
-    IReadOnlyList<TownBuilding> Public, IReadOnlyList<SeatClaim> Posts);
+    IReadOnlyList<TownBuilding> Public, IReadOnlyList<SeatClaim> Posts)
+{
+    /// <summary>
+    /// No shop counter a player built.
+    /// </summary>
+    static readonly Dictionary<string, List<string>> NoCounters = [];
+
+    /// <summary>
+    /// The shop counters the players built, their site ids by the key of the building each stands in
+    /// (<see cref="Trading.PlayerShopSites.CounterIds"/>), of every town the refresh found.
+    /// </summary>
+    public IReadOnlyDictionary<string, List<string>> PlayerCounters { get; init; } = NoCounters;
+}
 
 /// <summary>
 /// The towns' places for the AI's squads, by town site (<see cref="TownPlaces"/>): rebuilt in the serial step on the package cadence, read by the
@@ -146,23 +158,23 @@ sealed class TownPlaceIndex(PopulationData data)
     Refresher? _pass;
 
     /// <summary>
-    /// First machine at each (X, Z) coordinate in <see cref="Production.MachineRegistry.All"/>, rebuilt once per tick on demand for
+    /// First machine at each (X, Z) coordinate in <see cref="Production.MachineRegistry.All"/>, rebuilt on demand once one came, went or moved, for
     /// <see cref="AiSystem.RealWork(World, TownBuilding, Dictionary{ValueTuple{float, float}, Production.Machine}?)"/>.
     /// </summary>
     readonly Dictionary<(float X, float Z), Production.Machine> _machinesByPos = [];
 
     /// <summary>
-    /// Tick and machine registry revision that <see cref="_machinesByPos"/> was built for.
+    /// The machine registry with its revision and moves that <see cref="_machinesByPos"/> was built for.
     /// </summary>
-    (long Tick, long Revision, int Count) _machinesByPosKey = (-1, -1, -1);
+    (Production.MachineRegistry? Registry, long Revision, long Moves) _machinesByPosKey;
 
     /// <summary>
-    /// Returns <see cref="_machinesByPos"/> up to date for <paramref name="world"/>'s current tick and machine list.
+    /// Returns <see cref="_machinesByPos"/> up to date for <paramref name="world"/>'s machines and their places.
     /// </summary>
     Dictionary<(float X, float Z), Production.Machine> MachinesByPosition(World world)
     {
         var machines = world.Machines;
-        var key = (world.Tick, machines.Revision, machines.Count);
+        var key = (machines, machines.Revision, machines.Moves);
         if (_machinesByPosKey == key) return _machinesByPos;
 
         _machinesByPos.Clear();
@@ -463,7 +475,8 @@ sealed class TownPlaceIndex(PopulationData data)
 
         foreach (int player in sites.Players) AddOutpostShopsOf(world, ai, seen, sites, player, shops);
 
-        foreach (var (number, of) in shops) _outpostShops[number] = None with { Shops = of.Shops, Stock = of.Stock };
+        foreach (var (number, of) in shops)
+            _outpostShops[number] = None with { Shops = of.Shops, Stock = of.Stock, PlayerCounters = sites.CounterIds };
     }
 
     /// <summary>
@@ -698,7 +711,7 @@ sealed class TownPlaceIndex(PopulationData data)
                 index._postKeys[site] = postKey;
             }
 
-            index._places[site] = layout with { Stock = stock, SeatOwners = owners, Posts = posts };
+            index._places[site] = layout with { Stock = stock, SeatOwners = owners, Posts = posts, PlayerCounters = shops.CounterIds };
             var machinesByPos = index.MachinesByPosition(world);
             index._realWork[site] = [.. layout.Workplaces.Where(b => AiSystem.RealWork(world, b, machinesByPos))];
         }

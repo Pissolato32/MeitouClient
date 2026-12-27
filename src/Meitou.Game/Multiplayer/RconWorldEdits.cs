@@ -48,15 +48,16 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
             "buildings <place> [--radius <m>] [--children] [--filter <text>] | buildings --player <player|clan> [--children] [--filter <text>]",
             "list up to 50 buildings in a town/outpost, within --radius (default 50 m) of a place, or owned by a player/clan"),
         ("property", "property <outpost number|name|building id> <player>", "give an outpost, house or building to a player's faction"),
-        ("reclaim", "reclaim <house id> | --player <player|clan> [town] [--list]",
-            "reclaim town houses for their towns by eminent domain: the town pays the holder after the server's notice; --list only lists them"),
+        ("reclaim", "reclaim <house id> | --player <player|clan> [town] [--list | --now]",
+            "reclaim town houses for their towns by eminent domain: the town pays the holder after the server's notice, or at once with --now "
+            + "(also finishes pending town reclaims); --list only lists them"),
         ("ruin", "ruin <house id>", "make a town house no player holds a ruin again (reclaim it first)"),
         ("respawnvendor", "respawnvendor <town>|--all [--squads]",
             "town shops without their vendor get the new one now instead of after a day (vendorRespawn); a wiped shop at the town's next load; "
             + "--all: every town; --squads: also rebuild missing NPC shop squads"),
         ("build", "build \"<building>\" <x> <z> --player <p> [--yaw <deg>]", "place a finished building owned by a player's faction"),
-        ("dismantle", "dismantle <building id>",
-            "dismantle a player-built building at once with refund (destroys interior furniture; refuses mounted buildings)"),
+        ("dismantle", "dismantle <building id> | --all [--player <player|clan>] | <place> --radius <m> [--player <player|clan>]",
+            "dismantle one building (refund to ground), or all / in-radius player buildings (ingredients go to a claimable faction stash)"),
         ("unbuild", "unbuild <building id>", "remove a player-built building and what is mounted in it, without refund"),
         ("restartclan", "restartclan <player>", "restart a player in a new clan; a clan they were alone in dies and is dissolved"),
     ];
@@ -98,7 +99,7 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
         "ruin" => Ruin(world, args),
         "respawnvendor" => RespawnVendor(world, data, args),
         "build" => Build(world, data, args),
-        "dismantle" => Dismantle(world, args),
+        "dismantle" => Dismantle(world, data, args),
         "unbuild" => Unbuild(world, args),
         "restartclan" => RestartClan(world, args),
         _ => $"unknown command '{cmd}'",
@@ -703,20 +704,25 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
         if (!RconTargets.TakeOption(args, "--player", out string? player, out string error)) return $"error: {error}";
 
         bool list = RconTargets.TakeFlag(args, "--list");
-        if (player is null) return args.Count == 1 && !list ? ReclaimOne(world, data, args[0]) : Usage("reclaim");
+        bool now = RconTargets.TakeFlag(args, "--now");
+        if (list && now) return Usage("reclaim");
+        if (player is null) return args.Count == 1 && !list ? ReclaimOne(world, data, args[0], now) : Usage("reclaim");
         if (!RconTargets.Faction(world, data, player, out var faction, out error)) return $"error: {error}";
-        if (!HousesIn(world, data, faction, args, out var houses, out error)) return $"error: {error}";
+        if (!HousesIn(world, data, faction, args, now, out var houses, out error)) return $"error: {error}";
         if (houses.Count == 0) return "no houses to reclaim";
 
-        return list ? HouseLines(houses) : ReclaimAll(world, data, houses);
+        return list ? HouseLines(houses) : ReclaimAll(world, data, houses, now);
     }
 
     /// <summary>
-    /// Reclaims the one house <paramref name="building"/>.
+    /// Reclaims the one house <paramref name="building"/>, immediately when <paramref name="now"/> is set.
     /// </summary>
-    static string ReclaimOne(World world, PopulationData data, string building)
+    static string ReclaimOne(World world, PopulationData data, string building, bool now)
     {
-        if (world.Players.Reclaims.OperatorReclaim(world, data, building, out string error) is not var (name, cost)) return $"error: {error}";
+        if (world.Players.Reclaims.OperatorReclaim(world, data, building, out string error, now) is not var (name, cost))
+            return $"error: {error}";
+
+        if (now) return string.Create(CultureInfo.InvariantCulture, $"reclaimed {name} now, paying c.{cost}");
 
         return string.Create(CultureInfo.InvariantCulture, $"reclaiming {name} in {world.ReclaimNoticeHours:0.#} game hours, paying c.{cost}");
     }
@@ -725,10 +731,10 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
     /// The houses of <paramref name="faction"/> an operator may reclaim, only those of the town the rest of <paramref name="args"/> names when it
     /// names one.
     /// </summary>
-    static bool HousesIn(World world, PopulationData data, PlayerFaction faction, List<string> args,
+    static bool HousesIn(World world, PopulationData data, PlayerFaction faction, List<string> args, bool includePending,
         out List<(string Building, string Name, long Cost)> houses, out string error)
     {
-        houses = world.Players.Reclaims.OperatorReclaimable(world, data, faction.Index);
+        houses = world.Players.Reclaims.OperatorReclaimable(world, data, faction.Index, includePending);
         error = "";
         if (args.Count == 0) return true;
 
@@ -751,12 +757,12 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
     }
 
     /// <summary>
-    /// Reclaims every house of <paramref name="houses"/>, one line each.
+    /// Reclaims every house of <paramref name="houses"/>, one line each, immediately when <paramref name="now"/> is set.
     /// </summary>
-    static string ReclaimAll(World world, PopulationData data, List<(string Building, string Name, long Cost)> houses)
+    static string ReclaimAll(World world, PopulationData data, List<(string Building, string Name, long Cost)> houses, bool now)
     {
         var sb = new StringBuilder();
-        foreach (var (building, _, _) in houses) sb.AppendLine(ReclaimOne(world, data, building));
+        foreach (var (building, _, _) in houses) sb.AppendLine(ReclaimOne(world, data, building, now));
 
         return sb.ToString().TrimEnd();
     }
@@ -865,16 +871,56 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
     }
 
     /// <summary>
-    /// The <c>dismantle</c> command (<see cref="ConstructionSystem.OperatorDismantle"/>): confirmed dismantle of a player-built site with refund.
+    /// The <c>dismantle</c> command: single player-built site (<see cref="ConstructionSystem.OperatorDismantle"/>, refund to ground), or bulk
+    /// (<c>--all</c> or <c>--radius &lt;m&gt; &lt;place&gt;</c>, optional <c>--player</c>) via <see cref="ConstructionSystem.OperatorDismantleBulk"/>
+    /// with refunded ingredients stored in each owner faction's claimable <see cref="DismantleStash"/>.
     /// </summary>
-    static string Dismantle(World world, List<string> args)
+    static string Dismantle(World world, PopulationData data, List<string> args)
     {
-        if (args.Count != 1) return Usage("dismantle");
         if (world.SystemOf<ConstructionSystem>() is not { } construction) return "error: construction system is not available";
-        if (construction.OperatorDismantle(world, args[0], out string error) is not var (id, name, furniture)) return $"error: {error}";
+        if (!RconTargets.TakeOption(args, "--radius", out string? radiusText, out string error)
+            || !RconTargets.TakeOption(args, "--player", out string? player, out error))
+            return $"error: {error}";
 
-        string extra = furniture > 0 ? $" ({furniture} furniture destroyed)" : "";
-        return $"dismantled {name} ({id}){extra}";
+        bool all = RconTargets.TakeFlag(args, "--all");
+        if (!all && radiusText is null && player is null)
+        {
+            if (args.Count != 1) return Usage("dismantle");
+            if (construction.OperatorDismantle(world, args[0], out error) is not var (id, name, furniture)) return $"error: {error}";
+
+            string extra = furniture > 0 ? $" ({furniture} furniture destroyed)" : "";
+            return $"dismantled {name} ({id}){extra}";
+        }
+
+        if (all == (radiusText is not null)) return Usage("dismantle");
+
+        PlayerFaction? owner = null;
+        if (player is not null && !RconTargets.Faction(world, data, player, out owner, out error)) return $"error: {error}";
+
+        Vector2? centre = null;
+        float? radius = null;
+        if (radiusText is not null)
+        {
+            if (!RconTargets.Number(radiusText, out float r) || r <= 0) return Usage("dismantle");
+            if (!RconTargets.Position(world, data, args, out var at, out _, out error)) return $"error: {error}";
+
+            centre = new Vector2(at.X, at.Z);
+            radius = r;
+        }
+        else if (args.Count > 0) return Usage("dismantle");
+
+        var result = construction.OperatorDismantleBulk(world, owner, centre, radius);
+        if (result.Buildings == 0 && result.SkippedMounted == 0 && result.SkippedLeased == 0) return "no matching player buildings";
+
+        var notes = new List<string>(4);
+        if (result.FurnitureRemoved > 0) notes.Add($"{result.FurnitureRemoved} furniture destroyed");
+        if (result.ItemsStashed > 0) notes.Add($"{result.ItemsStashed} ingredients stashed");
+        if (result.SkippedLeased > 0) notes.Add($"{result.SkippedLeased} skipped (leased)");
+        if (result.SkippedMounted > 0) notes.Add($"{result.SkippedMounted} skipped (mounted)");
+
+        string detail = notes.Count > 0 ? $" ({string.Join(", ", notes)})" : "";
+        return string.Create(CultureInfo.InvariantCulture,
+            $"dismantled {result.Buildings} buildings across {result.FactionsAffected} factions{detail}");
     }
 
     /// <summary>

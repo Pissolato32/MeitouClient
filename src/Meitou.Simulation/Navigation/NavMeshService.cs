@@ -66,8 +66,8 @@ internal enum NavBuildStep
 /// Builds zone meshes off the simulation thread and publishes them to a <see cref="NavmeshWalkability"/> (docs/simulation.md: path queries and
 /// navmesh building run on their own threads). A finished mesh goes live at once, whenever that is: the walkability's world is swapped atomically, so
 /// a query sees the old world or the new one, and the simulation can see a zone appear in the middle of a tick. <see cref="Request"/> queues a zone;
-/// a worker takes it from the cache (keyed by the zone's building hash and the settings) or gathers, builds, prunes and caches it. Several zones
-/// queued together are built one after another, each using all cores, in the order the player's characters reach them (<see cref="NavBuildQueue"/>).
+/// a worker takes it from the cache or gathers, builds, prunes and caches it. A server can load a missing mesh under a player alongside
+/// the current build (<see cref="NavBuildQueue"/>).
 /// </summary>
 internal sealed class NavMeshService : IDisposable
 {
@@ -117,6 +117,22 @@ internal sealed class NavMeshService : IDisposable
     /// The worker thread that loads and builds the queued zones (<see cref="Work"/>), at normal priority (not below: see NavBuildScheduler).
     /// </summary>
     readonly Thread _worker;
+
+    /// <summary>
+    /// A server's second worker for missing zones under players, started by the first server ranking.
+    /// </summary>
+    Thread? _occupiedWorker;
+
+    /// <summary>
+    /// The shared game data part of every cache stamp, computed once off the simulation thread.
+    /// </summary>
+    readonly Lazy<uint> _contentHash;
+
+    /// <summary>
+    /// Dedicated servers can use compatible older files until this worker replaces them.
+    /// </summary>
+    NavCacheRefresh? _refresh;
+
     /// <summary>
     /// Guards <see cref="_full"/>, <see cref="_live"/> and <see cref="_standing"/> and the publishing of the walkability's world.
     /// </summary>
@@ -140,19 +156,6 @@ internal sealed class NavMeshService : IDisposable
     /// The points by zone whose regions <see cref="KeepAt"/> was asked to keep, resolved again with every publish.
     /// </summary>
     readonly Dictionary<ZoneCoordinate, List<Vector3>> _standing = [];
-    /// <summary>
-    /// Set by <see cref="Dispose"/>: the worker stops at its next zone.
-    /// </summary>
-    volatile bool _disposed;
-    /// <summary>
-    /// The zone the worker is on and its step (null: between zones), replaced whole at each step; read by <see cref="StepOf"/> from other threads.
-    /// </summary>
-    volatile NavWork? _working;
-
-    /// <summary>
-    /// A zone the worker is on and the step it is at (<see cref="_working"/>).
-    /// </summary>
-    sealed record NavWork(ZoneCoordinate Zone, NavBuildStep Step);
 
     /// <summary>
     /// Starts the worker that builds the zones of <paramref name="levels"/> into <paramref name="walkability"/>; <paramref name="settings"/> null:
@@ -176,12 +179,8 @@ internal sealed class NavMeshService : IDisposable
         Cache = cache ?? new NavMeshCache();
         _solver = new ZoneKeptSolver(Settings);
         _collisions = CollisionCache.For(install);
-        _worker = new Thread(() =>
-        {
-            Platform.LinuxAffinity.PinCurrentToBackground();
-            Work();
-        }) { Name = "NavMeshBuilder", IsBackground = true, Priority = ThreadPriority.Normal };
-        _worker.Start();
+        _contentHash = new Lazy<uint>(() => NavMeshCache.ContentHash(install, db, levels));
+        _worker = StartWorker(occupiedOnly: false);
     }
 
     /// <summary>
@@ -230,9 +229,14 @@ internal sealed class NavMeshService : IDisposable
     public NavMeshCache Cache { get; }
 
     /// <summary>
-    /// Raised on the worker thread after a zone's mesh was published.
+    /// Raised on the publishing worker after a zone goes live. On a server the two workers can report different zones concurrently.
     /// </summary>
     public event Action<NavZoneReady>? ZoneReady;
+
+    /// <summary>
+    /// Enables older builder stamps before the first load. The refresh itself starts after the host has set up the world and ranked its zones.
+    /// </summary>
+    public void EnableBackgroundRebuild() => _refresh ??= new NavCacheRefresh(this, _queue, _contentHash);
 
     /// <summary>
     /// Queues a zone (once); the task completes when its mesh is published.
@@ -242,6 +246,14 @@ internal sealed class NavMeshService : IDisposable
         if (Walkability.World.Find(zone) is { } loaded)
             return Task.FromResult(new NavZoneReady(zone, NavMeshOrigin.Cache, 0, loaded.PolygonCount));
 
+        return Enqueue(zone);
+    }
+
+    /// <summary>
+    /// Shares a single pending task across requests for the same zone, including a reload after a cache refresh.
+    /// </summary>
+    Task<NavZoneReady> Enqueue(ZoneCoordinate zone)
+    {
         var tcs = new TaskCompletionSource<NavZoneReady>(TaskCreationOptions.RunContinuationsAsynchronously);
         var existing = _pending.GetOrAdd(zone, tcs);
         if (ReferenceEquals(existing, tcs)) _queue.Add(zone);
@@ -254,7 +266,8 @@ internal sealed class NavMeshService : IDisposable
     /// </summary>
     public NavBuildStep StepOf(ZoneCoordinate zone)
     {
-        if (_working is { } work && work.Zone == zone) return work.Step;
+        var step = _queue.StepOf(zone);
+        if (step != NavBuildStep.None) return step;
 
         return _pending.ContainsKey(zone) ? NavBuildStep.Queued : NavBuildStep.None;
     }
@@ -262,7 +275,19 @@ internal sealed class NavMeshService : IDisposable
     /// <summary>
     /// Ranks the queued zones by where <paramref name="world"/>'s player characters stand and walk (<see cref="NavBuildQueue.Favour"/>).
     /// </summary>
-    public void Favour(World world) => _queue.Favour(world);
+    public void Favour(World world, float gameSpeed)
+    {
+        _queue.Favour(world, gameSpeed);
+        if (world.Settings.Server is null) return;
+
+        _occupiedWorker ??= StartWorker(occupiedOnly: true);
+        _refresh?.Start();
+    }
+
+    /// <summary>
+    /// The zones those characters reach soon (<see cref="NavBuildQueue.Soon"/>).
+    /// </summary>
+    public IReadOnlyCollection<ZoneCoordinate> ReachedSoon => _queue.Soon;
 
     /// <summary>
     /// Builds a zone again although its mesh is loaded (the buildings round it changed, <see cref="NavRuntimeBuildings"/>): the new mesh replaces the
@@ -281,11 +306,7 @@ internal sealed class NavMeshService : IDisposable
                 : Task.FromCanceled<NavZoneReady>(new CancellationToken(true));
         }
 
-        var tcs = new TaskCompletionSource<NavZoneReady>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var existing = _pending.GetOrAdd(zone, tcs);
-        if (ReferenceEquals(existing, tcs)) _queue.Add(zone);
-
-        return existing.Task;
+        return Enqueue(zone);
     }
 
     /// <summary>
@@ -316,12 +337,11 @@ internal sealed class NavMeshService : IDisposable
             if (!_full.TryGetValue(zone, out var mesh) || !_live.TryGetValue(zone, out var kept) || Walkability.World.Find(zone) is null)
                 return false;
 
-            var test = (bool[])kept.Clone();
-            if (!SeedPruner.ExtendAcross(mesh, test, [at], Settings)) return false;
+            var grown = (bool[])kept.Clone();
+            if (!SeedPruner.ExtendAcross(mesh, grown, [at], Settings)) return false;
 
-            var standing = WithStanding(zone, at);
             var trial = _solver.Fork();
-            var changed = trial.Update(_full, standing, [zone]);
+            var changed = trial.Extend(_full, zone, grown);
             if (!ZoneKeptClosure.ReachesUnloadedBorder(_full, _live, trial.Keep, changed)) return false;
 
             (_standing.TryGetValue(zone, out var points) ? points : _standing[zone] = []).Add(at);
@@ -329,17 +349,6 @@ internal sealed class NavMeshService : IDisposable
             Walkability.SetWorld(Publish(Walkability.World, changed));
             return true;
         }
-    }
-
-    /// <summary>
-    /// A copy of <see cref="_standing"/> with <paramref name="at"/> added to <paramref name="zone"/>, for testing whether it reaches an unloaded
-    /// border before committing it.
-    /// </summary>
-    Dictionary<ZoneCoordinate, List<Vector3>> WithStanding(ZoneCoordinate zone, Vector3 at)
-    {
-        var copy = new Dictionary<ZoneCoordinate, List<Vector3>>(_standing);
-        copy[zone] = _standing.TryGetValue(zone, out var points) ? [.. points, at] : [at];
-        return copy;
     }
 
     /// <summary>
@@ -400,38 +409,57 @@ internal sealed class NavMeshService : IDisposable
     }
 
     /// <summary>
-    /// The worker loop: for each queued zone still pending, the cached mesh (not for a <see cref="RebuildFresh"/>) or a gathered and built one
-    /// (saved to the cache), published under
-    /// <see cref="_publishLock"/> with its neighbours' kept regions resolved again; queued again when a <see cref="Rebuild"/> came while it
-    /// was built.
+    /// Starts a background worker at normal priority like the tile threads (<see cref="NavBuildScheduler"/>).
     /// </summary>
-    void Work()
+    Thread StartWorker(bool occupiedOnly)
     {
-        using var gatherer = new ZoneGeometryGatherer(_install, _db, _levels, _collisions, _runtime);
-        uint settingsHash = NavMeshCache.SettingsHash(Settings) * 16777619 ^ NavMeshCache.ContentHash(_install, _db, _levels);
-        try
+        var worker = new Thread(() => Work(occupiedOnly))
         {
-            while (_queue.Take(NavTilePool.Clear) is { } zone)
-            {
-                if (_disposed) break;
+            Name = occupiedOnly ? "NavMeshOccupied" : "NavMeshBuilder",
+            IsBackground = true
+        };
+        worker.Start();
 
-                // Unloaded while it waited, or published by an earlier entry.
-                if (!_pending.TryGetValue(zone, out var started)) continue;
+        return worker;
+    }
 
-                ProcessZone(gatherer, settingsHash, zone, started);
-                _working = null;
-            }
-        }
-        finally
+    /// <summary>
+    /// A worker's private terrain window and gather state, with the shared collision cache and live building overlay.
+    /// </summary>
+    internal ZoneGeometryGatherer CreateGatherer() => new(_install, _db, _levels, _collisions, _runtime);
+
+    /// <summary>
+    /// After an atomic cache replacement, reload through the usual publish and repath flow only if the zone is still live.
+    /// Holding the publish lock through enqueue lets an unload cancel the reload too.
+    /// </summary>
+    internal void ReloadIfLive(ZoneCoordinate zone)
+    {
+        lock (_publishLock)
         {
-            NavTilePool.Clear();
+            if (_full.ContainsKey(zone)) _ = Enqueue(zone);
         }
     }
 
     /// <summary>
-    /// Notes the step the worker has reached on <paramref name="zone"/> (<see cref="StepOf"/>).
+    /// Each worker owns its gatherer. A zone stays claimed through the cache write and publication even if unloaded and requested again.
     /// </summary>
-    void Enter(ZoneCoordinate zone, NavBuildStep step) => _working = new NavWork(zone, step);
+    void Work(bool occupiedOnly)
+    {
+        Platform.LinuxAffinity.PinCurrentToBackground();
+        using var gatherer = CreateGatherer();
+        uint settingsHash = NavMeshCache.Stamp(Settings, _contentHash.Value);
+        while (_queue.Take(Walkability, occupiedOnly) is { } zone)
+        {
+            try
+            {
+                if (_pending.TryGetValue(zone, out var started)) ProcessZone(gatherer, settingsHash, zone, started);
+            }
+            finally
+            {
+                _queue.Finish(zone);
+            }
+        }
+    }
 
     /// <summary>
     /// Loads <paramref name="zone"/> from cache or builds and caches it, publishes it under <see cref="_publishLock"/>, completes
@@ -440,28 +468,13 @@ internal sealed class NavMeshService : IDisposable
     void ProcessZone(ZoneGeometryGatherer gatherer, uint settingsHash, ZoneCoordinate zone, TaskCompletionSource<NavZoneReady> started)
     {
         var watch = Stopwatch.StartNew();
+
         try
         {
             int rebuildVersion = _rebuilds.GetValueOrDefault(zone);
             var (mesh, origin) = LoadOrBuild(gatherer, settingsHash, zone);
 
-            Enter(zone, NavBuildStep.Publishing);
-            mesh.Terrain = gatherer.ZoneHeights(zone);
-            int polygons;
-            lock (_publishLock)
-            {
-                // Unloaded (or replaced by a newer request) while it was built: discard so a stale world's mesh never completes the newer load.
-                if (!_pending.TryRemove(new KeyValuePair<ZoneCoordinate, TaskCompletionSource<NavZoneReady>>(zone, started))) return;
-
-                // A new mesh is published even when its kept set equals the old one's (Publish skips an unchanged set).
-                _full[zone] = mesh;
-                _live.Remove(zone);
-
-                // Neighbours whose kept regions changed with this zone (grown from its border, or no longer kept toward it) are published again.
-                var world = Publish(Walkability.World, _solver.Update(_full, _standing, [zone]));
-                polygons = world.Find(zone)!.PolygonCount;
-                Walkability.SetWorld(world);
-            }
+            if (PublishZone(gatherer, zone, started, mesh) is not { } polygons) return;
 
             var ready = new NavZoneReady(zone, origin, watch.Elapsed.TotalMilliseconds, polygons);
             started.TrySetResult(ready);
@@ -480,24 +493,53 @@ internal sealed class NavMeshService : IDisposable
     }
 
     /// <summary>
+    /// Publishes one finished zone under the shared lock. Returns its polygon count, or null if the request was cancelled during the build.
+    /// </summary>
+    int? PublishZone(ZoneGeometryGatherer gatherer, ZoneCoordinate zone, TaskCompletionSource<NavZoneReady> started, ZoneNavMesh mesh)
+    {
+        _queue.Enter(zone, NavBuildStep.Publishing);
+        mesh.Terrain = gatherer.ZoneHeights(zone);
+
+        lock (_publishLock)
+        {
+            // Unloaded (or replaced by a newer request) while it was built: discard so a stale world's mesh never completes the newer load.
+            if (!_pending.TryGetValue(zone, out var current) || current != started) return null;
+
+            // A new mesh is published even when its kept set equals the old one's (Publish skips an unchanged set).
+            _full[zone] = mesh;
+            _live.Remove(zone);
+
+            // Neighbours whose kept regions changed with this zone (grown from its border, or no longer kept toward it) are published again.
+            var world = Publish(Walkability.World, _solver.Update(_full, _standing, [zone]));
+            int polygons = world.Find(zone)!.PolygonCount;
+            Walkability.SetWorld(world);
+
+            // Until the swap, another request must join this build, and a publication failure must still be able to fault its task.
+            _pending.TryRemove(zone, out _);
+
+            return polygons;
+        }
+    }
+
+    /// <summary>
     /// The zone's mesh from the cache (not for a <see cref="RebuildFresh"/>), else gathered, built and saved to the cache, with where it came from;
     /// each step noted for <see cref="StepOf"/>.
     /// </summary>
     (ZoneNavMesh Mesh, NavMeshOrigin Origin) LoadOrBuild(ZoneGeometryGatherer gatherer, uint settingsHash, ZoneCoordinate zone)
     {
-        Enter(zone, NavBuildStep.Reading);
         uint hash = gatherer.BuildingHash(zone);
         bool fresh = _fresh.TryRemove(zone, out _);
-        var cached = fresh ? null : Cache.TryLoad(zone.X, zone.Y, hash, settingsHash);
+        var older = fresh || Walkability.World.Contains(zone) ? null : _refresh?.Older;
+        var cached = fresh ? null : Cache.TryLoad(zone.X, zone.Y, hash, settingsHash, older);
         if (cached is not null) return (cached, NavMeshOrigin.Cache);
 
-        Enter(zone, NavBuildStep.Gathering);
+        _queue.Enter(zone, NavBuildStep.Gathering);
         var geometry = gatherer.Gather(zone, buildingHash: hash);
 
-        Enter(zone, NavBuildStep.Building);
+        _queue.Enter(zone, NavBuildStep.Building);
         var mesh = BuildMesh(gatherer, geometry, zone);
 
-        Enter(zone, NavBuildStep.Saving);
+        _queue.Enter(zone, NavBuildStep.Saving);
         try
         {
             Cache.Save(mesh, hash, settingsHash);
@@ -528,13 +570,20 @@ internal sealed class NavMeshService : IDisposable
     }
 
     /// <summary>
-    /// Stops the worker (waiting up to 30 s for its zone) and cancels the zones still pending.
+    /// Stops the workers (waiting up to 30 s in total) and cancels the zones still pending.
     /// </summary>
     public void Dispose()
     {
-        _disposed = true;
         _queue.Close();
-        _worker.Join(TimeSpan.FromSeconds(30));
+        _refresh?.Stop();
+        var timeout = TimeSpan.FromSeconds(30);
+        long start = Stopwatch.GetTimestamp();
+        _worker.Join(timeout);
+
+        var remaining = timeout - Stopwatch.GetElapsedTime(start);
+        if (remaining > TimeSpan.Zero) _occupiedWorker?.Join(remaining);
+        _refresh?.Join(timeout - Stopwatch.GetElapsedTime(start));
+
         foreach (var tcs in _pending.Values)
             tcs.TrySetCanceled();
     }

@@ -33,7 +33,7 @@ public sealed class BenchmarkPage : UserControl, IBenchmarkView
     /// <summary>
     /// Public benchmarks site URL.
     /// </summary>
-    const string BenchmarksSiteUrl = "https://meitou.kenshi.wiki/benchmarks";
+    const string BenchmarksSiteUrl = "https://meitou.martinvlcek.sk/benchmarks";
 
     /// <summary>
     /// The window's services, null until <see cref="Attach"/>.
@@ -188,14 +188,14 @@ public sealed class BenchmarkPage : UserControl, IBenchmarkView
     /// </summary>
     static string BenchmarkSettingsTip()
     {
-        bool metal = MacSupport.MetalAvailable;
+        bool metal = MacSupport.AppleSilicon;
         return string.Join("\n", new[]
         {
             Tr("Benchmarks always use fixed settings so results stay comparable:"),
             metal ? Tr("• Full screen at 1920×1080 render resolution, Metal, VSync & frame limit off, HDR off")
                 : Tr("• Windowed 1920×1080, Vulkan, VSync & frame limit off, HDR off"),
             metal ? Tr("• Chosen quality tier (Meitou look), no upscaler or anti-aliasing")
-                : Tr("• Chosen quality tier (Meitou look), TAA at 100% scale (Low: no AA at 83%), no upscaler"),
+                : Tr("• Chosen quality tier (Meitou look), TAA at 100% scale (Low: FXAA, Potato: no AA at 75%), no upscaler"),
             // A Mac before the M3 cannot run Ultra and Extreme (no hardware ray tracing); the page marks those tiers itself.
             Tr("• Ray tracing only on Ultra and Extreme"),
             Tr("• Your saved graphics settings and mods are ignored and never modified"),

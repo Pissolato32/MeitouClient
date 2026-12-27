@@ -774,6 +774,14 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
     /// </summary>
     UpscalerKind _allocatedKind;
     /// <summary>
+    /// The scene colour target's format and storage use the targets were made for.
+    /// </summary>
+    InternalFormat _allocatedSceneFormat;
+    /// <summary>
+    /// Whether <see cref="_sceneColour"/> was allocated with <see cref="TextureUse.Storage"/>.
+    /// </summary>
+    bool _allocatedSceneStorage;
+    /// <summary>
     /// The scene's colour (RGBA16F) and depth targets at the render size.
     /// </summary>
     Target2D? _sceneColour, _sceneDepth;
@@ -922,13 +930,27 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
     }
 
     /// <summary>
+    /// Whether <see cref="_sceneColour"/> needs storage access (only <see cref="MergedKernels.Velocity"/>'s in-place NaN scrub for external upscalers).
+    /// </summary>
+    bool SceneColourNeedsStorage => Options.Upscale.Kind is UpscalerKind.Fsr or UpscalerKind.Dlss;
+
+    /// <summary>
+    /// The scene colour format: <see cref="InternalFormat.Rgba16F"/> when SSAO/GTAO reads its alpha character mask or an external upscaler scrubs
+    /// it as an <c>rgba16f</c> storage image, else <see cref="InternalFormat.R11FG11FB10F"/> (half the memory and bandwidth).
+    /// </summary>
+    InternalFormat WantedSceneColourFormat => Options.Ssao || SceneColourNeedsStorage ? InternalFormat.Rgba16F : InternalFormat.R11FG11FB10F;
+
+    /// <summary>
     /// Makes the targets for the display size and the upscaler: the scene's, the temporal ones, the occlusion's and the exposure's.
     /// </summary>
     void AllocateTargets(int displayW, int displayH)
     {
         Free();
         var up = Options.Upscale;
+        bool sceneStorage = SceneColourNeedsStorage;
+        var sceneFormat = WantedSceneColourFormat;
         (_allocatedKind, _allocatedScale) = (up.Kind, up.EffectiveScale);
+        (_allocatedSceneFormat, _allocatedSceneStorage) = (sceneFormat, sceneStorage);
         (_displayWidth, _displayHeight) = (displayW, displayH);
         var (w, h) = up.RenderSize(displayW, displayH);
         _width = w;
@@ -936,9 +958,9 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
 
         using (var batch = Gpu.Uploads.Begin())
         {
-            // Colour (RGBA16F) and depth (GL's 24 bit, a 32-bit float buffer, reversed-Z: DepthConvention) the scene is drawn into. Colour needs
-            // storage for MergedKernels.Velocity (cleanColour).
-            _sceneColour = Make(batch, w, h, InternalFormat.Rgba16F, TextureMinFilter.Linear, "post scene colour", storage: true);
+            // Colour (R11FG11FB10F when neither SSAO alpha nor external upscaler storage needs RGBA16F) and depth (reversed-Z: DepthConvention).
+            // Storage is requested only when an external upscaler runs MergedKernels.Velocity (cleanColour), keeping framebuffer compression otherwise.
+            _sceneColour = Make(batch, w, h, sceneFormat, TextureMinFilter.Linear, "post scene colour", storage: sceneStorage);
             _sceneDepth = Make(batch, w, h, InternalFormat.DepthComponent24, TextureMinFilter.Nearest, "post scene depth");
             if (up.Temporal)
             {
@@ -954,10 +976,7 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
                     storage: up.Kind != UpscalerKind.Taa);
             }
 
-            // The LDR, FXAA and SMAA targets are made when a frame first needs them (MakeLdrTargets).
-            int hw = Math.Max((w + 1) / 2, 1), hh = Math.Max((h + 1) / 2, 1);
-            _occlusion.Allocate(batch, hw, hh);
-
+            // The LDR, FXAA, SMAA and ambient-occlusion targets are made lazily when enabled (MakeLdrTargets, EnsureAoSize).
             // Exposure runs after the upscaler, at the display size: the luminance's whole mip chain (GL's, defined by GenerateMipmap), read
             // mipmapped. The adaptation targets need storage for MergedKernels.Exposure.
             _luminance = Make(batch, LuminanceSize, LuminanceSize, InternalFormat.R32F, TextureMinFilter.LinearMipmapNearest, "post luminance",
@@ -1282,7 +1301,8 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
     public void Begin(int w, int h)
     {
         var up = Options.Upscale;
-        if (w != _displayWidth || h != _displayHeight || up.Kind != _allocatedKind || up.EffectiveScale != _allocatedScale)
+        if (w != _displayWidth || h != _displayHeight || up.Kind != _allocatedKind || up.EffectiveScale != _allocatedScale
+            || WantedSceneColourFormat != _allocatedSceneFormat || SceneColourNeedsStorage != _allocatedSceneStorage)
             Allocate(w, h);
         if (Unallocated) return;
         EnsureGi();
@@ -2431,6 +2451,17 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
     }
 
     /// <summary>
+    /// Compiles and caches the fullscreen pipeline for <paramref name="p"/> on <paramref name="format"/> ahead of first use.
+    /// </summary>
+    internal void WarmPass(LegacyProgram p, InternalFormat format, DrawState state)
+    {
+        if (_pipelines.ContainsKey((p, format, InternalFormat.None, InternalFormat.None, state))) return;
+
+        _pipelines[(p, format, InternalFormat.None, InternalFormat.None, state)] = Gpu.Pipelines.Get(
+            state.Pipeline(p.Program, p.VertexLayout([]), PrimitiveType.Triangles, new AttachmentFormats(format, InternalFormat.None), p.Name));
+    }
+
+    /// <summary>
     /// A texture with the GL sampler state and the current LOD bias.
     /// </summary>
     SampledTexture Sampled(GpuTexture t, TextureMinFilter min, TextureMagFilter mag, TextureWrapMode wrap, float anisotropy) =>
@@ -2725,7 +2756,11 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
     /// <summary>
     /// The SSAO of this frame (<see cref="AmbientOcclusion.Run"/>).
     /// </summary>
-    void RunSsao() => _occlusion.Run();
+    void RunSsao()
+    {
+        EnsureAoSize();
+        if (_occlusion.A is not null) _occlusion.Run();
+    }
 
     #endregion
 
@@ -2884,6 +2919,7 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
         var cache = RunGiCache();
         if (cache is not null) Stamp("gi cache");
 
+        var span = GiDiagnostics.Begin(Gpu, _segment);
         bool relocate = Options.GiRelocating;
         var r = _giResolvePasses[(relocate ? 1 : 0) | (cache is null ? 0 : 2)] ??= new GiResolvePass(Gpu, relocate, cache is not null);
         var a = _giApplyPass ??= new GiApplyPass(Gpu);
@@ -2897,6 +2933,7 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
         a.P.ApplyGlobals();   // the atmosphere's uniforms: each pixel's own sky ambient
         Draw(a.P, _sceneColour.Attachment, _sceneColour.Format, _width, _height, _width, _height, GiAddState);
         Stamp("gi");
+        GiDiagnostics.End(Gpu, span, GiDiag.GpuGiResolve, _segment);
         CloseSegment();
     }
 

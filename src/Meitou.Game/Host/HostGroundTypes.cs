@@ -16,17 +16,17 @@ sealed class HostGroundTypes(GameHost host, GameDatabase db) : IGroundTypes
     /// The terrain's type, or null while its maps load (or with no install to read them from).
     /// </summary>
     public GroundType? Terrain(float x, float z) =>
-        host.Sound.GroundSurfacesOf(db).At(x, z) is >= 0 and <= (int)GroundType.Dirt and var type ? (GroundType)type : null;
+        host.Sound.GroundSurfacesOf(db).At(x, z) is >= 0 and <= (int)GroundType.Ash and var type ? (GroundType)type : null;
 
     /// <summary>
     /// The terrain's type where it is <paramref name="steepness"/> steep (its slope layer where drawn), or null while its maps load.
     /// </summary>
     public GroundType? Terrain(float x, float z, float steepness) =>
-        host.Sound.GroundSurfacesOf(db).At(x, z, steepness) is >= 0 and <= (int)GroundType.Dirt and var type ? (GroundType)type : null;
+        host.Sound.GroundSurfacesOf(db).At(x, z, steepness) is >= 0 and <= (int)GroundType.Ash and var type ? (GroundType)type : null;
 
     /// <summary>
     /// The building floor's material at the point, or null when no building's floor is known there yet.
     /// </summary>
     public GroundType? Building(Vector3 point, bool inside) =>
-        host.ObjectSpace?.FloorMaterialUnder(point, inside) is >= 0 and <= (int)GroundType.Dirt and var type ? (GroundType)type : null;
+        host.ObjectSpace?.FloorMaterialUnder(point, inside) is >= 0 and <= (int)GroundType.Ash and var type ? (GroundType)type : null;
 }

@@ -166,7 +166,7 @@ sealed class WorldObjects : IDisposable
             Install = install,
             Levels = levels,
             Towns = new BuildingTowns(db, levels),
-            Features = MapFeatureFile.Open(install),
+            Features = MapFeatureFile.Shared(install),
             Layouts = new BuildingLayouts(db, levels.Interiors),
             DistantTowns = Meitou.Data.World.DistantTowns.Find(install, db, levels),
         };
@@ -414,6 +414,11 @@ sealed class WorldObjects : IDisposable
     }
 
     /// <summary>
+    /// The map features of <paramref name="zone"/> changed (the level editor): their floors are listed again.
+    /// </summary>
+    internal void InvalidateFeatures(ZoneCoordinate zone) => _featureFloors?.Invalidate([zone]);
+
+    /// <summary>
     /// The number behind <see cref="PlacementVersion"/>.
     /// </summary>
     volatile int _placementVersion;
@@ -460,8 +465,10 @@ sealed class WorldObjects : IDisposable
         int index = zone.Y * WorldLayout.ZoneCount + zone.X;
         if (_interiorCollisions is not { } collisions || index >= Features.Zones.Count) return [];
 
-        var result = new List<FeatureFloor>();
-        foreach (var feature in Features.Zones[index])
+        var zoneFeatures = Features.Zones[index];
+        if (zoneFeatures.Count == 0) return [];
+        var result = new List<FeatureFloor>(zoneFeatures.Count);
+        foreach (var feature in zoneFeatures)
             if (FeatureFloorOf(feature, collisions) is { } floor) result.Add(floor);
         return [.. result];
     }
@@ -514,9 +521,16 @@ sealed class WorldObjects : IDisposable
         {
             Position = feature.Position,
             Reach = MathF.Sqrt(farthest) * scale + BuildingFloors.ReachSlack,
-            Make = () => FloorSurfaces.ForFeature(mesh, node),
+            Mesh = mesh,
+            Node = node,
         };
     }
+
+    /// <summary>
+    /// A map feature record's collision triangles in its own space; null when it has none that reads.
+    /// </summary>
+    internal (Vector3[] Vertices, int[] Indices)? FeatureCollision(MapFeature feature) =>
+        _interiorCollisions?.Mesh(Database.Find(feature.StringId)?.GetPath("collision") ?? "") is { } mesh ? (mesh.Vertices, mesh.Indices) : null;
 
     /// <summary>
     /// The unscaled reach of <paramref name="record"/>'s floor collision (<see cref="_floorReach"/>).
@@ -542,23 +556,28 @@ sealed class WorldObjects : IDisposable
             if (state is not null && state.GetBool("destroyed")) continue;
             bool incomplete = state is not null && state.Bools.TryGetValue("is complete", out bool complete) && !complete;
             bool sounds = !incomplete && record.GetReferences("sounds").Count > 0;
-            var layouts = new List<GameRecord>(2);
+            var layouts = new List<(GameRecord Layout, bool Exterior)>(2);
             foreach (bool exterior in (ReadOnlySpan<bool>)[true, false])
                 if (b.LayoutName(state, exterior) is { Length: > 0 } layoutName && Layouts.Find(record, layoutName, exterior) is { } layout)
-                    layouts.Add(layout);
+                    layouts.Add((layout, exterior));
             if (!sounds && layouts.Count == 0) continue;
             float y = b.WorldY ?? map.HeightAt(b.Position.X, b.Position.Z) + b.Position.Y;
             var position = new Vector3(b.Position.X, y, b.Position.Z);
             string key = b.Key;
             if (sounds && BuildingEmitters.For(Database, record, key, position, b.Rotation) is { } emitter) result.Add(emitter);
-            foreach (var layout in layouts)
+            foreach (var (layout, exterior) in layouts)
+            {
+                // Keyed as the town's contents name the object (Lay's piece id), so its machine finds its emitter.
+                int index = 0;
                 foreach (var item in Layouts.Items(layout, b))
                 {
+                    string piece = exterior ? $"{key}/exterior/{index}" : $"{key}/{index}";
+                    index++;
                     if (item.Building.GetReferences("sounds").Count == 0) continue;
                     var (at, rotation) = BuildingLayouts.Place(position, b.Rotation, item);
-                    if (BuildingEmitters.For(Database, item.Building, $"{key}/{item.InstanceId}", at, rotation) is { } furniture)
-                        result.Add(furniture);
+                    if (BuildingEmitters.For(Database, item.Building, piece, at, rotation) is { } furniture) result.Add(furniture);
                 }
+            }
         }
 
         // The map features' emitters: every sounds entry, hidden features too (FUN_14039c070 checks neither).

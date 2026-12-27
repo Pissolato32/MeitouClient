@@ -31,6 +31,8 @@ public sealed partial class MedicalState
             p.WasDown = false;
         }
         _wounds.Clear();
+        ExtraBloodLoss = 0;
+        Bleeding = 0;
         Blood = Capacity(ctx);
         BloodKo = false;
         KoTimer = 0;
@@ -41,6 +43,7 @@ public sealed partial class MedicalState
         if (PlayingDead) StandUp();
         Unconscious = false;
         KnockoutOver = false;
+        PendingStandUp = null;
     }
 
     /// <summary>
@@ -54,6 +57,7 @@ public sealed partial class MedicalState
 
         Dead = false;
         DeathUnreported = false;
+        DeathCharged = false;
         Decapitated = false;
         Cause = DeathCause.None;
         Heal(ctx);
@@ -502,6 +506,7 @@ public sealed partial class MedicalState
         else KoTimer = MathF.Max(KoTimer, seconds);
         PlayingDead = false;
         KnockoutOver = false;
+        PendingStandUp = null;
     }
 
     /// <summary>
@@ -515,6 +520,7 @@ public sealed partial class MedicalState
         Unconscious = false;
         PlayingDead = false;
         KnockoutOver = false;
+        PendingStandUp = null;
         KoTimer = 0;
         if (Blood <= 25) BloodKo = true;
         events?.Add(new MedicalEvent(MedicalEventKind.WokeUp));
@@ -550,6 +556,7 @@ public sealed partial class MedicalState
         Dead = true;
         DeathUnreported = true;
         Cause = cause;
+        PendingStandUp = null;
         events?.Add(new MedicalEvent(MedicalEventKind.Died, Cause: cause));
     }
 

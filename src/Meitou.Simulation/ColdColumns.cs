@@ -122,6 +122,10 @@ enum ColdColumn
     /// </summary>
     Carrying,
     /// <summary>
+    /// Has someone to lift, loot or knock out: <see cref="CharacterCold.CarryTarget"/> names someone, 1 or 0 (it may be left from an old task).
+    /// </summary>
+    CarryTarget,
+    /// <summary>
     /// Pending non-lying <see cref="CharacterCold.BodyEvents"/>: 1 or 0.
     /// </summary>
     BodyEvent,
@@ -137,6 +141,10 @@ enum ColdColumn
     /// Medical posture bitmask (<see cref="PostureBits"/>): down, dead, staying low, unreported death, collapsed limb.
     /// </summary>
     Posture,
+    /// <summary>
+    /// Has died: <see cref="CharacterCold.DiedTick"/> is set, 1 or 0.
+    /// </summary>
+    Died,
     /// <summary>
     /// <see cref="CharacterCold.InSomething"/> cast to byte (0 = None).
     /// </summary>
@@ -340,10 +348,12 @@ sealed class ColdColumns
             || cold.Ai is { WorkPost: not null } or { WorkOperate: not null } or { CollectFrom: not null } or { FillTo: not null }
                 or { PretendAt: not null }),
         ColdColumn.Carrying => Bit(!cold.Carrying.IsNone),
+        ColdColumn.CarryTarget => Bit(!cold.CarryTarget.IsNone),
         ColdColumn.BodyEvent => Bit((cold.BodyEvents & ~Combat.BodyEvents.Lying) != 0),
         ColdColumn.CarriedLight => Bit(cold.Appearance is { Lights.Count: > 0 }),
         ColdColumn.BuildSite => Bit(cold.BuildSite is not null),
         ColdColumn.Posture => PostureOf(cold.Medical),
+        ColdColumn.Died => cold.DiedTick >= 0 ? (byte)1 : (byte)0,
         ColdColumn.Held => (byte)cold.InSomething,
         ColdColumn.CageWork => Bit(!cold.Freeing.IsNone || cold.EnteringCage is not null),
         ColdColumn.Sitting => Bit(cold.Ai is { SitClip: not null }),
@@ -581,6 +591,72 @@ struct TaskSlots
             if (slot >= column.Length) return false;
         }
 
+        Current = slot;
+        _from = slot + 1;
+        return true;
+    }
+}
+
+/// <summary>
+/// Allocation-free walk of the living character slots whose <see cref="CharacterTable.Next"/> task equals either of two tasks, in ascending order
+/// (<see cref="CharacterTable.TaskSlots(Movement.CharacterTask, Movement.CharacterTask)"/>).
+/// </summary>
+struct TwoTaskSlots
+{
+    /// <summary>
+    /// The table walked.
+    /// </summary>
+    readonly CharacterTable _table;
+
+    /// <summary>
+    /// First task byte looked for.
+    /// </summary>
+    readonly byte _first;
+
+    /// <summary>
+    /// Second task byte looked for.
+    /// </summary>
+    readonly byte _second;
+
+    /// <summary>
+    /// The first slot not yet looked at.
+    /// </summary>
+    int _from;
+
+    /// <summary>
+    /// Walks living slots whose next task equals <paramref name="first"/> or <paramref name="second"/>.
+    /// </summary>
+    internal TwoTaskSlots(CharacterTable table, byte first, byte second)
+    {
+        _table = table;
+        _first = first;
+        _second = second;
+        Current = -1;
+    }
+
+    /// <summary>
+    /// The slot given last.
+    /// </summary>
+    public int Current { get; private set; }
+
+    /// <summary>
+    /// The walk itself (<c>foreach</c>).
+    /// </summary>
+    public readonly TwoTaskSlots GetEnumerator() => this;
+
+    /// <summary>
+    /// Moves to the next slot with either task; false at the high-water mark.
+    /// </summary>
+    public bool MoveNext()
+    {
+        var column = _table.NextTaskColumn;
+        int slot = _from;
+        if (slot >= column.Length) return false;
+
+        int rel = column[slot..].IndexOfAny(_first, _second);
+        if (rel < 0) return false;
+
+        slot += rel;
         Current = slot;
         _from = slot + 1;
         return true;

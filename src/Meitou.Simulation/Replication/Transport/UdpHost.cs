@@ -82,6 +82,7 @@ sealed class UdpHost : IDisposable
     /// </summary>
     static void Configure(NetManager manager, UdpOptions options)
     {
+        manager.EnableStatistics = true;
         manager.UnsyncedEvents = true;
         manager.UnsyncedReceiveEvent = true;
         manager.UnsyncedDeliveryEvent = true;
@@ -154,7 +155,7 @@ sealed class UdpHost : IDisposable
     /// </summary>
     void OnConnectionRequest(ConnectionRequest request)
     {
-        if (!_accepting || _manager.ConnectedPeersCount >= _options.MaxConnections)
+        if (!_accepting || (_options.MaxConnections > 0 && _manager.ConnectedPeersCount >= _options.MaxConnections))
         {
             request.Reject();
             return;

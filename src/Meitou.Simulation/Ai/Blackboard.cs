@@ -113,6 +113,11 @@ public enum PackageClass : byte
 public static class PackageClasses
 {
     /// <summary>
+    /// Whether <paramref name="kind"/> is a <c>Package_HangAroundBar</c> or the at-home package on its base, which share its mission town.
+    /// </summary>
+    internal static bool IsBar(PackageClass kind) => kind is PackageClass.Bar or PackageClass.BarOutdoors or PackageClass.CannibalsAtHome;
+
+    /// <summary>
     /// The class of package signal <paramref name="signal"/>.
     /// </summary>
     public static PackageClass Of(int signal) => signal switch
@@ -352,7 +357,7 @@ public sealed class Blackboard
     /// every override (<c>FUN_140272570</c> asks the override's +0x68 on each visit, <b>Verified</b>), so a retreat outlives its campaign until its
     /// own test passes. No war or retreat class's finished test reads <see cref="ContractEnd"/>; of the finished tests checked, the contract classes'
     /// do (<c>Contract_Timed</c> among them, <see cref="PackageClasses.OfOverride"/>) and the campaign's defence's. A contract dialogue or a code mod
-    /// started ends at its hours whatever its class (engine choice). Saved as
+    /// started ends at its hours whatever its class (engine choice), but for the two slave contracts (<see cref="SlaveContract"/>). Saved as
     /// <see cref="Saving.AiSave.PhaseKey"/>; hashed only while set.
     /// </summary>
     public bool PhaseContract { get; private set; }
@@ -534,9 +539,22 @@ public sealed class Blackboard
     public double PatrolStart { get; set; }
 
     /// <summary>
-    /// The town (site index) a retreat or slave shipping package goes to, set when it starts; -1: none.
+    /// The town (site index) a retreat or slave shipping package goes to, or the one a homeless squad's bar package started with
+    /// (<see cref="SquadTown.StartBarTown"/>), set when it starts; -1: none.
     /// </summary>
     public int MissionTown { get; set; } = -1;
+
+    /// <summary>
+    /// The <see cref="MissionTown"/> of the running bar package, which its platoon keeps while the squad is out of the world and in a save
+    /// (<see cref="TownStay"/>); null: another package or a contract runs, or it has none.
+    /// </summary>
+    internal int? BarMission => Contract is null && MissionTown >= 0 && Current is not null && PackageClasses.IsBar(CurrentClass) ? MissionTown : null;
+
+    /// <summary>
+    /// The mission town its platoon held for the bar package the board starts first (<see cref="CampaignTown.None"/>: a save that names none), put
+    /// over what the start finds (<see cref="SquadTown.StartBarTown"/>); null: no such platoon. Cleared by the first start; hashed while held.
+    /// </summary>
+    internal CampaignTown? HeldMission { get; set; }
 
     /// <summary>
     /// The town the squad is in (the original's Blackboard +0x138, docs/game/ai.md "Package classes": its leader's status town, a nest included,
@@ -589,7 +607,7 @@ public sealed class Blackboard
 
     /// <summary>
     /// The passing-by assault (<c>Package_PassingByTownAssault</c>): the game hour it started (+0xb8), the faction it attacks (+0x100, the town's),
-    /// whether it is spent (+0xb4: it never starts again) and its faction's wait after the last such assault ends (+0xb0, hours).
+    /// whether it is spent (+0xb4: it never starts again) and the squad's wait after its faction's last such assault ended (+0xb0, hours).
     /// </summary>
     public double AssaultStart { get; set; }
     /// <summary>
@@ -601,9 +619,10 @@ public sealed class Blackboard
     /// </summary>
     public bool AssaultDone { get; set; }
     /// <summary>
-    /// The faction's wait after the last passing-by assault ends, in hours (+0xb0).
+    /// How long after its faction's last passing-by assault ended this squad may start one, in hours (+0xb0); -1 until it is rolled, as the
+    /// package is made (<c>FUN_14028dc60</c>).
     /// </summary>
-    public float AssaultCooldown { get; set; }
+    public float AssaultCooldown { get; set; } = -1;
 
     /// <summary>
     /// The passing-by assault's target set (+0xd8): the town faction's people within <see cref="AiSystem.AssaultReach"/> of the town at the start,
@@ -654,7 +673,8 @@ public sealed class Blackboard
     /// <summary>
     /// Whether the running contract has ended at <paramref name="hours"/>: at its <see cref="ContractEnd"/>; a campaign's phase package
     /// (<see cref="PhaseContract"/>) by the finished test of the class it is built as (<see cref="PackageClasses.OfOverride"/>: the contract classes
-    /// read the hours, a plain one never finishes). An unbuilt class keeps the hours (engine stand-in), as does a board with no rules. The hired
+    /// read the hours, a plain one never finishes). The slave contracts end by their own tests, whoever started them (<see cref="SlaveContract"/>).
+    /// An unbuilt class keeps the hours (engine stand-in), as does a board with no rules. The hired
     /// ally and the base defences also end once their employer turned on them (<see cref="EmployerTurned"/>; <c>FUN_140289720</c>,
     /// <c>FUN_14028a760</c>, <b>Verified</b>).
     /// </summary>
@@ -663,10 +683,17 @@ public sealed class Blackboard
         if (EmployerTurned && AnswersBetrayal(contract)) return true;
 
         var kind = PackageClasses.OfOverride(contract.Signal);
+        if (rules is not null && SlaveContract(contract)) return rules.Finished(this, contract, kind);
         if (!PhaseContract || rules is null || kind is PackageClass.Contract or PackageClass.Unbuilt) return hours >= ContractEnd;
 
         return kind != PackageClass.Plain && rules.Finished(this, contract, kind);
     }
+
+    /// <summary>
+    /// Whether <paramref name="contract"/> is <c>Contract_UntilExSlave</c> (13) or <c>Contract_UntilOutOfDanger</c> (14), whose finished tests look
+    /// at the squad's members (<c>FUN_140288b20</c>, <c>FUN_140289870</c>, <b>Verified</b>; <see cref="IPackageRules.Finished"/>).
+    /// </summary>
+    static bool SlaveContract(AiPackage contract) => contract.Signal is AiSystem.UntilExSlaveSignal or AiSystem.UntilOutOfDangerSignal;
 
     /// <summary>
     /// Whether <paramref name="contract"/> is of the classes that end over a betrayal and have the member say so: <c>Contract_HiredAlly</c>,
@@ -1053,6 +1080,7 @@ public sealed class Blackboard
         hasher.Add(Home?.Position ?? default);
         if (BarTable >= 0) hasher.Add(BarTable);
         if (MissionTown >= 0) hasher.Add(MissionTown + 0x4D69);
+        if (HeldMission is { } held) hasher.Add(held.Site + 0x48654C64);
 
         // The package classes' own state, only once one has run (worlds without them hash as before).
         if (BarWaits) hasher.Add(0x62617277);
@@ -1087,8 +1115,9 @@ public sealed class Blackboard
             hasher.Add(AssaultStart);
             hasher.Add(AssaultEnemy);
             hasher.Add(AssaultDone);
-            hasher.Add(AssaultCooldown);
         }
+
+        if (AssaultCooldown >= 0) hasher.Add(AssaultCooldown);
 
         if (OccupyAway > 0) hasher.Add(OccupyAway);
         if (RefugeeBroken || RefugeeTarget >= 0)
@@ -1931,6 +1960,12 @@ public sealed class AiMind
     /// hashed.
     /// </summary>
     public TownBuilding? ShopAt { get; set; }
+
+    /// <summary>
+    /// The shop counter in <see cref="ShopAt"/> it goes to and faces (a container's fixture id or a player's counter's site id); null in a building
+    /// without one. Drawn with the target, so not hashed.
+    /// </summary>
+    public string? ShopCounter { get; set; }
 
     /// <summary>
     /// The world tick of its next unit at the shop (<c>Task_Shopping</c>, goal 119: a second after it arrived, then a second after each sale); 0: the

@@ -288,7 +288,12 @@ public abstract class ClientSession : ISessionView, IDisposable
     /// <summary>
     /// Local seasonal preference, including when connected to another player's world.
     /// </summary>
-    internal Func<bool>? ChristmasEnabled { get; set; }
+    internal Func<int>? ChristmasMask { get; set; }
+
+    /// <summary>
+    /// Intersect the local Christmas preferences with the active world rules.
+    /// </summary>
+    internal int ChristmasParts => CurrentSnapshot.Rules.Christmas.Parts & (ChristmasMask?.Invoke() ?? -1);
 
     /// <summary>
     /// One control tick: the actions from the input (pause, speed), then the camera.
@@ -508,6 +513,11 @@ public abstract class ClientSession : ISessionView, IDisposable
 
     /// <inheritdoc/>
     public abstract bool SquadFormations { get; set; }
+
+    /// <summary>
+    /// Whether this player has muted their microphone or disabled proximity voice chat (replicated to other players' overhead name tags).
+    /// </summary>
+    public virtual bool VoiceMuted { get; set; }
 
     #endregion
 }

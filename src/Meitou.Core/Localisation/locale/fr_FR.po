@@ -67,9 +67,6 @@ msgstr "La bibliothèque Steam est introuvable : {1}"
 msgid "Steam is still downloading the items. Try again in a moment."
 msgstr "Steam télécharge encore les éléments. Réessayez dans un instant."
 
-msgid " (Vulkan loader missing)"
-msgstr " (chargeur Vulkan absent)"
-
 msgid " (as the game)"
 msgstr " (comme le jeu)"
 
@@ -353,8 +350,8 @@ msgstr "Technique d'occlusion ambiante"
 msgid "Ambient occlusion type"
 msgstr "Type d'occlusion ambiante"
 
-msgid "An HDR10 picture for an HDR display (turn HDR on in Windows first). Not with frame generation."
-msgstr "Une image HDR10 pour un écran HDR (activez d'abord le HDR dans Windows). Pas avec la génération d'images."
+msgid "An HDR10 picture for an HDR display (turn HDR on in Windows first)."
+msgstr "Une image HDR10 pour un écran HDR (activez d'abord le HDR dans Windows)."
 
 msgid "An animal in a cage or on a pole breathes, looks around and lies down when knocked out. In the game it stands frozen there, since the cage's poses are for people only."
 msgstr "Un animal dans une cage ou sur un poteau respire, regarde autour de lui et se couche quand il est assommé. Dans le jeu, il reste figé, car les poses de la cage ne sont prévues que pour les humains."
@@ -434,23 +431,8 @@ msgstr "Auto"
 msgid "Auto (recommended)"
 msgstr "Auto (recommandé)"
 
-msgid "Auto uses Vulkan when MoltenVK is installed, otherwise Metal."
-msgstr "Auto utilise Vulkan quand MoltenVK est installé, sinon Metal."
-
-msgid "Auto uses Vulkan when MoltenVK is installed, otherwise Metal. This overrides --renderer in Launch arguments."
-msgstr "Auto utilise Vulkan quand MoltenVK est installé, sinon Metal. Ceci remplace --renderer dans les arguments de lancement."
-
 msgid "Auto: about a third of this Mac's memory, from 5120 to 10240 MB, so a larger Mac keeps more resident."
 msgstr "Auto : environ un tiers de la mémoire de ce Mac, de 5120 à 10240 MB, pour qu'un Mac plus gros garde davantage en mémoire."
-
-msgid "Auto: {1} (Vulkan loader found)."
-msgstr "Auto : {1} (chargeur Vulkan trouvé)."
-
-msgid "Auto: {1} (no Vulkan loader)."
-msgstr "Auto : {1} (pas de chargeur Vulkan)."
-
-msgid "Auto: {1}."
-msgstr "Auto : {1}."
 
 msgid "Automatic"
 msgstr "Automatique"
@@ -593,6 +575,36 @@ msgstr "CONTENEUR"
 msgid "COPY LINK"
 msgstr "COPIER LE LIEN"
 
+msgid "OPEN LINK"
+msgstr "OUVRIR LE LIEN"
+
+msgid "Check my feedback for activity"
+msgstr "Vérifier l'activité de mes retours"
+
+msgid "On the main menu, check your submitted GitHub feedback issues for new comments or status changes."
+msgstr "Dans le menu principal, vérifie si vos issues GitHub envoyées ont de nouveaux commentaires ou changements de statut."
+
+msgid "NEW ACTIVITY ON YOUR FEEDBACK"
+msgstr "NOUVELLE ACTIVITÉ SUR VOS RETOURS"
+
+msgid "There is new activity on your feedback on GitHub. Click a link to open it:"
+msgstr "Il y a une nouvelle activité sur vos retours sur GitHub. Cliquez sur un lien pour l'ouvrir :"
+
+msgid "new comments"
+msgstr "nouveaux commentaires"
+
+msgid "closed"
+msgstr "fermée"
+
+msgid "reopened"
+msgstr "rouverte"
+
+msgid "new comments, closed"
+msgstr "nouveaux commentaires, fermée"
+
+msgid "new comments, reopened"
+msgstr "nouveaux commentaires, rouverte"
+
 msgid "CREDITS"
 msgstr "CRÉDITS"
 
@@ -679,9 +691,6 @@ msgstr "Poursuivre"
 
 msgid "Check"
 msgstr "Vérifier"
-
-msgid "Check again for a Vulkan loader"
-msgstr "Rechercher à nouveau un chargeur Vulkan"
 
 msgid "Check for releases"
 msgstr "Rechercher des versions"
@@ -804,9 +813,6 @@ msgstr "Contraste"
 msgid "Cooldown {1,num} seconds"
 msgstr "Recharge de {1,num} secondes"
 
-msgid "Copied '{1}' and opened brew.sh; install Homebrew, run it in Terminal, then press Check."
-msgstr "'{1}' copié et brew.sh ouvert ; installez Homebrew, lancez la commande dans le Terminal, puis appuyez sur Vérifier."
-
 msgid "Copied to the clipboard."
 msgstr "Copié dans le presse-papiers."
 
@@ -815,9 +821,6 @@ msgstr "Copier"
 
 msgid "Copy all problems"
 msgstr "Copier tous les problèmes"
-
-msgid "Copy the Homebrew command for Vulkan, or open brew.sh"
-msgstr "Copier la commande Homebrew pour Vulkan, ou ouvrir brew.sh"
 
 msgid "Could not delete the preset: {1}"
 msgstr "Impossible de supprimer le préréglage : {1}"
@@ -954,8 +957,8 @@ msgstr "Distance à laquelle la végétation passe en images billboard."
 msgid "Distances"
 msgstr "Distances"
 
-msgid "Distances, shadows, detail and Meitou's effects together, by class of graphics card. Low is the same as --low-end."
-msgstr "Distances, ombres, détail et effets de Meitou ensemble, par classe de carte graphique. Bas équivaut à --low-end."
+msgid "Distances, shadows, detail and Meitou's effects together, by class of graphics card. Potato is the same as --low-end."
+msgstr "Distances, ombres, détail et effets de Meitou ensemble, par classe de carte graphique. Patate équivaut à --low-end."
 
 msgid "Distant towns"
 msgstr "Villes lointaines"
@@ -1086,6 +1089,9 @@ msgstr "Exposition"
 msgid "Extreme"
 msgstr "Extrême"
 
+msgid "Potato"
+msgstr "Patate"
+
 msgid "Eye catchlights"
 msgstr "Reflets dans les yeux"
 
@@ -1101,8 +1107,11 @@ msgstr "OBJET À RECELER"
 msgid "FSR 3"
 msgstr "FSR 3"
 
-msgid "FSR 3: any GPU, needs the FidelityFX library. DLSS: Windows with an RTX 40 or later, needs Streamline's frame generation DLLs."
-msgstr "FSR 3 : tout GPU, nécessite la bibliothèque FidelityFX. DLSS : Windows avec une RTX 40 ou plus récente, nécessite les DLL de génération d'images de Streamline."
+msgid "FSR 4"
+msgstr "FSR 4"
+
+msgid "FSR 3: any GPU, needs the FidelityFX library. DLSS: Windows with an RTX 40 or later, needs Streamline's frame generation DLLs. FSR 4: RX 9000 or later, needs the optional ML frame generation library."
+msgstr "FSR 3 : tout GPU, nécessite la bibliothèque FidelityFX. DLSS : Windows avec une RTX 40 ou plus récente, nécessite les DLL de génération d'images de Streamline. FSR 4 : RX 9000 ou plus récente, nécessite la bibliothèque optionnelle de génération d’images par ML."
 
 msgid "Fade cloud shadows in fog, so foggy places stay lit."
 msgstr "Atténue les ombres des nuages dans le brouillard, pour que les lieux brumeux restent éclairés."
@@ -1890,6 +1899,9 @@ msgstr "Type"
 msgid "Korean"
 msgstr "Coréen"
 
+msgid "Ukrainian"
+msgstr "Ukrainien"
+
 msgid "LIMBS"
 msgstr "MEMBRES"
 
@@ -2061,8 +2073,8 @@ msgstr "Regarder la caméra"
 msgid "Loot into backpack"
 msgstr "Butin dans le sac à dos"
 
-msgid "Low holds off: {1}."
-msgstr "Bas laisse désactivé : {1}."
+msgid "{1} holds off Meitou's: {2}."
+msgstr "{1} laisse désactivé de Meitou : {2}."
 
 msgid "Low impact"
 msgstr "Faible impact"
@@ -2070,8 +2082,8 @@ msgstr "Faible impact"
 msgid "Low power"
 msgstr "Énergie faible"
 
-msgid "Low quality applied: {1} off until you keep them on."
-msgstr "Qualité Basse appliquée : {1} désactivés jusqu'à ce que vous les gardiez activés."
+msgid "{1} quality applied: Meitou's {2} off until you keep them on."
+msgstr "Qualité {1} appliquée : {2} de Meitou désactivés jusqu'à ce que vous les gardiez activés."
 
 msgid "Lower is cheaper and softer."
 msgstr "Plus bas coûte moins et adoucit."
@@ -2187,9 +2199,6 @@ msgstr "Portages Meitou de vos mods"
 msgid "Meitou {1} is not installed any more."
 msgstr "Meitou {1} n'est plus installé."
 
-msgid "Meitou {1} started with {2}{3}."
-msgstr "Meitou {1} lancé avec {2}{3}."
-
 msgid "Meitou {1} started."
 msgstr "Meitou {1} lancé."
 
@@ -2205,15 +2214,6 @@ msgstr "Meitou : activé"
 msgid "Mesh welding"
 msgstr "Soudure des maillages"
 
-msgid "Metal (native)"
-msgstr "Metal (natif)"
-
-msgid "Metal (native)."
-msgstr "Metal (natif)."
-
-msgid "Metal is not available on this Mac; Auto uses Vulkan."
-msgstr "Metal n'est pas disponible sur ce Mac ; Auto utilise Vulkan."
-
 msgid "Metal memory budget"
 msgstr "Budget mémoire Metal"
 
@@ -2222,9 +2222,6 @@ msgstr "Budget mémoire Metal : automatique."
 
 msgid "Metal memory budget: {1} MB."
 msgstr "Budget mémoire Metal : {1} MB."
-
-msgid "Metal needs an Apple-silicon Mac; choose Auto or Vulkan."
-msgstr "Metal nécessite un Mac Apple Silicon ; choisissez Auto ou Vulkan."
 
 msgid "Metal on buildings"
 msgstr "Métal sur les bâtiments"
@@ -2514,8 +2511,8 @@ msgstr "Objets"
 msgid "Off (flat ambient)"
 msgstr "Désactivé (ambiance uniforme)"
 
-msgid "Off at Low quality. Choose Meitou to keep it on at Low."
-msgstr "Désactivé en qualité Basse. Choisissez Meitou pour le garder activé en Basse."
+msgid "Off at Potato and Low quality. Choose Meitou to keep it on there."
+msgstr "Désactivé en qualité Patate et Basse. Choisissez Meitou pour le garder activé."
 
 msgid "Offline: saved posts"
 msgstr "Hors ligne : publications enregistrées"
@@ -2886,9 +2883,6 @@ msgstr "Rend la météo à une résolution réduite adaptative."
 msgid "Renderer"
 msgstr "Moteur de rendu"
 
-msgid "Renderer: {1}; Play starts the game with it."
-msgstr "Moteur de rendu : {1} ; Jouer lance le jeu avec."
-
 msgid "Rendering resolution as a share of the window's pixels, under the upscaler the preset chose (MetalFX at 0.40 at least). Only with Use Metal upscaling on."
 msgstr "Résolution de rendu en part des pixels de la fenêtre, sous l'upscaler choisi par le préréglage (MetalFX à 0.40 au minimum). Seulement avec Utiliser l'upscaling Metal activé."
 
@@ -3131,9 +3125,6 @@ msgstr "Paramètres"
 
 msgid "Settings   (Tab hides this)"
 msgstr "Paramètres   (Tab masque ceci)"
-
-msgid "Setup"
-msgstr "Configuration"
 
 msgid "Sfx volume"
 msgstr "Volume des effets"
@@ -3453,8 +3444,8 @@ msgstr "Reprendre les mods et leur ordre de chargement de cette sauvegarde :"
 msgid "Tech level:"
 msgstr "Niveau technologique :"
 
-msgid "Bugs and other reports become public GitHub issues (with version, settings and load order); feature requests are posted to #suggestions on Discord."
-msgstr "Les bugs et autres signalements deviennent des issues publiques sur GitHub (avec version, réglages et ordre de chargement) ; les demandes de fonctionnalités sont publiées dans #suggestions sur Discord."
+msgid "Tell us what went wrong or what you think. It becomes a public issue on GitHub, with your Meitou version, settings and load order."
+msgstr "Dites-nous ce qui n'a pas marché ou ce que vous en pensez. Cela devient une issue publique sur GitHub, avec votre version de Meitou, vos réglages et votre ordre de chargement."
 
 msgid "Temperature"
 msgstr "Température"
@@ -3486,11 +3477,8 @@ msgstr "Qualité des textures 0-4 (jeu)"
 msgid "Texture resolution; terrain changes need a restart."
 msgstr "Résolution des textures ; les changements de terrain nécessitent un redémarrage."
 
-msgid "Thanks for the feedback! It is now issue #{1} on GitHub."
-msgstr "Merci pour vos retours ! C'est maintenant l'issue #{1} sur GitHub."
-
-msgid "Thanks for the feedback! It is now a post in #suggestions on Discord."
-msgstr "Merci pour vos retours ! C'est maintenant un message dans #suggestions sur Discord."
+msgid "Thanks for the feedback! It is now issue #{1} on GitHub:\n{2}\n\nPlease check in on it periodically in case we need more info to reproduce it."
+msgstr "Merci pour vos retours ! C'est maintenant l'issue #{1} sur GitHub :\n{2}\n\nMerci d'y jeter un œil régulièrement au cas où nous aurions besoin de plus d'informations pour la reproduire."
 
 msgid "That key is reserved. Choose another key, or Esc to cancel."
 msgstr "Cette touche est réservée. Choisissez-en une autre, ou Échap pour annuler."
@@ -3509,12 +3497,6 @@ msgstr "Le bouton RETOUR en haut à droite pendant le jeu. Désactivé, il reste
 
 msgid "The Rotate item control (the middle mouse button by default, Controls page) turns the inventory item on the mouse a quarter, or the item under the pointer in a character's grid, so long items fit across. Worn items are never turned. In the game items cannot be turned. From ErasmianFolly's GetRotatedIdiot."
 msgstr "La commande Tourner l'objet (le bouton du milieu de la souris par défaut, page Commandes) fait pivoter d'un quart de tour l'objet d'inventaire sous la souris, ou l'objet sous le pointeur dans la grille d'un personnage, pour que les objets longs tiennent en travers. Les objets portés ne sont jamais tournés. Dans le jeu, les objets ne peuvent pas être tournés. Tiré de GetRotatedIdiot d'ErasmianFolly."
-
-msgid "The Vulkan loader is already installed. Select Vulkan to use it."
-msgstr "Le chargeur Vulkan est déjà installé. Sélectionnez Vulkan pour l'utiliser."
-
-msgid "The Vulkan loader is not installed: run 'brew install molten-vk vulkan-loader' in a terminal, then Play again."
-msgstr "Le chargeur Vulkan n'est pas installé : lancez 'brew install molten-vk vulkan-loader' dans un terminal, puis Jouer de nouveau."
 
 msgid "The Workshop sync could not be started."
 msgstr "La synchronisation du Workshop n'a pas pu être lancée."
@@ -3666,9 +3648,6 @@ msgstr "Ces dépendances se contredisent, donc rien n'a été déplacé :"
 
 msgid "Thin grass stays visible far away instead of fading out. Off: as the original."
 msgstr "L'herbe fine reste visible au loin au lieu de disparaître. Désactivé : comme l'original."
-
-msgid "This Meitou version does not include Metal; choose Vulkan or install a newer version."
-msgstr "Cette version de Meitou n'inclut pas Metal ; choisissez Vulkan ou installez une version plus récente."
 
 msgid "This Meitou version has no Metal renderer and no Vulkan loader; install a newer version or MoltenVK."
 msgstr "Cette version de Meitou n'a ni moteur Metal ni chargeur Vulkan ; installez une version plus récente ou MoltenVK."
@@ -3933,15 +3912,6 @@ msgstr "Volume des voix."
 
 msgid "Volume of the weather and the world's ambience."
 msgstr "Volume de la météo et de l'ambiance du monde."
-
-msgid "Vulkan (MoltenVK loader found)."
-msgstr "Vulkan (chargeur MoltenVK trouvé)."
-
-msgid "Vulkan (MoltenVK)"
-msgstr "Vulkan (MoltenVK)"
-
-msgid "Vulkan loader found. Select Vulkan to use it."
-msgstr "Chargeur Vulkan trouvé. Sélectionnez Vulkan pour l'utiliser."
 
 msgid "Wait for the download to finish first."
 msgstr "Attendez d'abord la fin du téléchargement."
@@ -4696,23 +4666,11 @@ msgstr "Le dossier qui contient data/gamedata.base."
 msgid "The folder with data/gamedata.base; Steam workshop mods found."
 msgstr "Le dossier qui contient data/gamedata.base ; mods du Steam Workshop trouvés."
 
-msgid "Vulkan loader not found. Use Auto/Metal or install it with Setup."
-msgstr "Chargeur Vulkan introuvable. Utilisez Auto/Metal ou installez-le avec Configuration."
-
-msgid "Vulkan loader not found. Install Homebrew and MoltenVK, or use Auto/Metal."
-msgstr "Chargeur Vulkan introuvable. Installez Homebrew et MoltenVK, ou utilisez Auto/Metal."
-
-msgid "The Vulkan loader is not installed: use Auto/Metal, or install MoltenVK from Settings > Setup."
-msgstr "Le chargeur Vulkan n'est pas installé : utilisez Auto/Metal, ou installez MoltenVK depuis Paramètres > Configuration."
-
 msgid "Not found. Browse to your Kenshi folder (it contains data/gamedata.base)."
 msgstr "Introuvable. Choisissez votre dossier Kenshi (il contient data/gamedata.base)."
 
 msgid "Not a Kenshi folder: data/gamedata.base not found."
 msgstr "Pas un dossier Kenshi : data/gamedata.base introuvable."
-
-msgid "Vulkan loader not found; choose Auto/Metal, or install it later in Settings."
-msgstr "Chargeur Vulkan introuvable ; choisissez Auto/Metal, ou installez-le plus tard dans les Paramètres."
 
 msgctxt "save notice"
 msgid "Loaded"
@@ -5259,6 +5217,12 @@ msgstr "Rendu du terrain simplifié"
 msgid "Faster ground for weak graphics: one biome and two texture layers a pixel, no bump detail. Blends between biomes show harder edges."
 msgstr "Sol plus rapide pour les cartes graphiques modestes : un biome et deux couches de texture par pixel, sans détail de relief. Les transitions entre biomes ont des bords plus nets."
 
+msgid "Simple shadow filter"
+msgstr "Filtre des ombres simplifié"
+
+msgid "Faster shadows for weak graphics: 4 samples a pixel instead of 12. Edges are smooth instead of grainy."
+msgstr "Des ombres plus rapides pour les petites cartes graphiques : 4 échantillons par pixel au lieu de 12. Les bords sont lisses au lieu d'être granuleux."
+
 #. machine-translated
 msgid "Loading the target builds..."
 msgstr "Chargement des versions cibles..."
@@ -5578,10 +5542,6 @@ msgstr "Le jeu s'est arrêté avec le code de sortie {1} en {2}, passe {3} ; son
 #. machine-translated
 msgid "The game wrote no result.json into {1}; its log is {2}"
 msgstr "Le jeu n'a écrit aucun result.json dans {1} ; son journal est {2}"
-
-#. machine-translated
-msgid "The Vulkan loader is not installed: run 'brew install molten-vk vulkan-loader' in a terminal, then try again."
-msgstr "Le chargeur Vulkan n'est pas installé : lancez 'brew install molten-vk vulkan-loader' dans un terminal, puis réessayez."
 
 #. machine-translated
 msgid "The game did not start."
@@ -5998,8 +5958,8 @@ msgid "• Windowed 1920×1080, Vulkan, VSync & frame limit off, HDR off"
 msgstr "• Fenêtré 1920×1080, Vulkan, VSync et limite de FPS désactivés, HDR désactivé"
 
 #. machine-translated
-msgid "• Chosen quality tier (Meitou look), TAA at 100% scale (Low: no AA at 83%), no upscaler"
-msgstr "• Niveau de qualité choisi (style Meitou), TAA à 100 % (Bas : sans AA à 83 %), sans upscaler"
+msgid "• Chosen quality tier (Meitou look), TAA at 100% scale (Low: FXAA, Potato: no AA at 75%), no upscaler"
+msgstr "• Niveau de qualité choisi (style Meitou), TAA à 100 % (Bas : FXAA, Patate : sans AA à 75 %), sans upscaler"
 
 #. machine-translated
 msgid "• Ray tracing only on Ultra and Extreme"
@@ -6947,6 +6907,15 @@ msgstr "Taille auto"
 
 msgid "Reset the squad bar size to fit the current squad automatically."
 msgstr "Réinitialise la taille de la barre d'escouade pour s'ajuster automatiquement."
+
+msgid "Default height"
+msgstr "Hauteur par défaut"
+
+msgid "Reset the inspector to its default height."
+msgstr "Remet l'inspecteur à sa hauteur par défaut."
+
+msgid "Drag the top or bottom edge to resize."
+msgstr "Faites glisser le bord supérieur ou inférieur pour redimensionner."
 
 msgid "Drag edge or corner to resize."
 msgstr "Faites glisser un bord ou un coin pour redimensionner."
@@ -7971,8 +7940,8 @@ msgstr "Aucun objet à fabriquer. Achetez des plans ou recherchez de nouveaux ob
 msgid "No research available"
 msgstr "Aucune recherche disponible"
 
-msgid "No research queued. Double-click an available parchment node or use Queue Research."
-msgstr "Aucune recherche en file. Double-cliquez sur un nœud en parchemin disponible ou utilisez Lancer la recherche."
+msgid "No research queued. Click an available parchment node or use Queue Research."
+msgstr "Aucune recherche en file. Cliquez sur un nœud en parchemin disponible ou utilisez Lancer la recherche."
 
 msgid "Queue"
 msgstr "File"
@@ -8595,6 +8564,15 @@ msgstr "---Offres de propriétés---"
 msgid "The host gave this faction to {1}."
 msgstr "L'hôte a donné cette faction à {1}."
 
+msgid "The server stops in {1}."
+msgstr "Le serveur s'arrête dans {1}."
+
+msgid "The server stops in {1}: {2}"
+msgstr "Le serveur s'arrête dans {1} : {2}"
+
+msgid "The server is not stopping after all."
+msgstr "Finalement, le serveur ne s'arrête pas."
+
 msgid "{1} joined the game."
 msgstr "{1} a rejoint la partie."
 
@@ -8867,6 +8845,9 @@ msgstr "Message du jour"
 
 msgid "PvP zone: {1}"
 msgstr "Zone JcJ : {1}"
+
+msgid "Left PvP zone: {1}"
+msgstr "Zone JcJ quittée : {1}"
 
 msgid "Characters standing in the PvP zone may attack and rob each other without a war, and doing so starts none."
 msgstr "Les personnages qui se trouvent dans la zone JcJ peuvent s'attaquer et se voler sans être en guerre, et cela n'en déclenche aucune."
@@ -9266,6 +9247,12 @@ msgstr "Vendre {1} à c.{2} l'unité depuis le stock de ce comptoir."
 msgid "Sells"
 msgstr "Vend"
 
+msgid "Sells:"
+msgstr "Vend :"
+
+msgid "Buys:"
+msgstr "Achète :"
+
 msgid "Set a unit price above 0 first."
 msgstr "Définissez d'abord un prix unitaire supérieur à 0."
 
@@ -9466,6 +9453,9 @@ msgstr "---Personnages à emmener---"
 
 msgid "Leave this faction and choose which characters to take into your new clan."
 msgstr "Quittez cette faction et choisissez les personnages à emmener dans votre nouveau clan."
+
+msgid "The character leaves for good with everything it carries and becomes an NPC. To take your characters out of this faction, use Leave faction on the Clan tab instead."
+msgstr "Le personnage part pour de bon avec tout ce qu'il porte et devient un PNJ. Pour emmener vos personnages hors de cette faction, utilisez plutôt « Quitter la faction » dans l'onglet Clan."
 
 msgid "Confirm leave"
 msgstr "Confirmer le départ"
@@ -9674,6 +9664,9 @@ msgstr "Porte :"
 msgid "Reclaimed by eminent domain in {1,num} hours; your faction is paid c.{2,num}. Empty it before then."
 msgstr "Exproprié dans {1,num} heures ; votre faction reçoit c.{2,num}. Videz-le avant."
 
+msgid "Expires in:"
+msgstr "Expire dans :"
+
 msgid "Reclaimed in:"
 msgstr "Exproprié dans :"
 
@@ -9844,6 +9837,9 @@ msgstr "Équipé"
 
 msgid "Outpost"
 msgstr "Avant-poste"
+
+msgid "Outposts"
+msgstr "Avant-postes"
 
 msgid "Near {1}"
 msgstr "Près de {1}"
@@ -10213,6 +10209,21 @@ msgstr "Délier"
 msgid "Unlink the chest from its bed before setting its own rent."
 msgstr "Déliez le coffre de son lit avant de lui fixer son propre loyer."
 
+msgid "Dynamic hair fitting"
+msgstr "Ajustement dynamique des cheveux"
+
+msgid "Vanilla Hair Culling"
+msgstr "Masquage d'origine des cheveux"
+
+msgid "Dynamic Hair Fitting"
+msgstr "Ajustement dynamique des cheveux"
+
+msgid "the game hides a character's whole hair mesh under almost every hat; Meitou fits hair inside open hats, crowns and hoods with a cached 3D signed distance field while keeping full helmets hidden (docs/character-renderer.md \"Dynamic hair fitting\")"
+msgstr "le jeu masque l'ensemble du maillage des cheveux sous presque tous les couvre-chefs ; Meitou ajuste les cheveux à l'intérieur des chapeaux ouverts, couronnes et capuches grâce à un champ de distance signé 3D mis en cache tout en conservant le masquage sous les casques fermés (docs/character-renderer.md \"Dynamic hair fitting\")"
+
+msgid "Fit hair procedurally under open hats, crowns and hoods instead of hiding it completely; full helmets still hide hair."
+msgstr "Ajuste les cheveux de façon procédurale sous les chapeaux ouverts, couronnes et capuches au lieu de les masquer entièrement ; les casques fermés les masquent toujours."
+
 msgid "[online]"
 msgstr "[en ligne]"
 
@@ -10224,6 +10235,12 @@ msgstr "Joueurs : {1}"
 
 msgid "Hide slot"
 msgstr "Masquer l'emplacement"
+
+msgid "Hide hair"
+msgstr "Masquer les cheveux"
+
+msgid "Show hair"
+msgstr "Afficher les cheveux"
 
 msgid "Show slot"
 msgstr "Afficher l'emplacement"
@@ -10312,6 +10329,9 @@ msgstr "La guerre commence quand vous la déclarez à votre tour."
 msgid "Age"
 msgstr "Âge"
 
+msgid "This player is an admin of this server"
+msgstr "Ce joueur est un administrateur de ce serveur"
+
 msgid "This player is carrying a Meitou weapon"
 msgstr "Ce joueur porte une arme Meitou"
 
@@ -10321,8 +10341,8 @@ msgstr "Attend ses collègues"
 msgid "Machine volume"
 msgstr "Volume des machines"
 
-msgid "Volume of the working machines' hum and grinding: drills, wells, generators, wind generators, batteries, processors, stills, looms, benches and lamps (the game: 100%)."
-msgstr "Volume du bourdonnement et du broyage des machines en marche : foreuses, puits, générateurs, éoliennes, batteries, transformateurs, alambics, métiers à tisser, établis et lampes (le jeu : 100 %)."
+msgid "Volume of the working machines' hum and grinding: drills, wells, generators, wind generators, batteries, processors, stills, looms, benches, ovens, lamps and miners (the game: 100%)."
+msgstr "Volume du bourdonnement et du broyage des machines en marche : foreuses, puits, générateurs, éoliennes, batteries, transformateurs, alambics, métiers à tisser, établis, fours, lampes et mineurs (le jeu : 100 %)."
 
 msgid "Meitou needs a graphics card with Vulkan 1.3 and found none it can use. Update your graphics card's driver; some older cards cannot run Meitou. log.txt lists each graphics device and why it was skipped."
 msgstr "Meitou a besoin d'une carte graphique compatible Vulkan 1.3 et n'en a trouvé aucune qu'il puisse utiliser. Mettez à jour le pilote de votre carte graphique ; certaines cartes anciennes ne peuvent pas faire tourner Meitou. log.txt liste chaque périphérique graphique et la raison pour laquelle il a été écarté."
@@ -10450,6 +10470,12 @@ msgstr "{1} · voix coupée"
 msgid "voice muted"
 msgstr "voix coupée"
 
+msgid "{1} · mic muted"
+msgstr "{1} · micro coupé"
+
+msgid "mic muted"
+msgstr "micro coupé"
+
 msgid "Voice volume"
 msgstr "Volume vocal"
 
@@ -10497,6 +10523,21 @@ msgstr "Périphérique d'entrée"
 
 msgid "The microphone used for multiplayer proximity voice chat. Automatic: the system's default input."
 msgstr "Le microphone utilisé pour le chat vocal de proximité en multijoueur. Automatique : l'entrée par défaut du système."
+
+msgid "Same as game"
+msgstr "Identique au jeu"
+
+msgid "Voice output device"
+msgstr "Périphérique de sortie vocale"
+
+msgid "Optional separate speakers or headphones for multiplayer proximity voice chat. Same as game: play through the main Output device."
+msgstr "Haut-parleurs ou casque distincts en option pour le chat vocal de proximité en multijoueur. Identique au jeu : lecture sur le Périphérique de sortie principal."
+
+msgid "Indoor voice muffling"
+msgstr "Assourdissement vocal en intérieur"
+
+msgid "How much proximity voice chat is muffled across building walls (inside vs outside, or in different buildings). 0%: off."
+msgstr "Degré d'assourdissement du chat vocal de proximité à travers les murs des bâtiments (intérieur/extérieur ou bâtiments différents). 0% : désactivé."
 
 msgid "On a server: hold to talk on proximity voice chat (Push to talk mode)."
 msgstr "Sur un serveur : maintenez pour parler dans le chat vocal de proximité (mode appuyer pour parler)."
@@ -10867,6 +10908,9 @@ msgstr "Qui peut commercer à ce comptoir et voir ses offres dans l'onglet March
 msgid "Who may work here, haul to and from it, and use its inventory and crafting queue. Private: only your faction. Ally: permanent allies. Coalition: allies and coalition mates. Public: everyone."
 msgstr "Qui peut travailler ici, transporter des ressources et utiliser son inventaire et sa file de fabrication. Privé : votre faction uniquement. Allié : alliés permanents. Coalition : alliés et membres de coalition. Public : tout le monde."
 
+msgid "Who may use this bed. Private: only your faction. Ally: permanent allies. Coalition: allies and coalition mates. Public: everyone."
+msgstr "Qui peut utiliser ce lit. Privé : votre faction uniquement. Allié : alliés permanents. Coalition : alliés et membres de coalition. Public : tout le monde."
+
 msgid "Your coalition has reached the server faction limit."
 msgstr "Votre coalition a atteint la limite de factions du serveur."
 
@@ -11146,8 +11190,8 @@ msgstr "Nombre maximal de combattants pouvant attaquer un boss au corps à corps
 msgid "Boss respawn"
 msgstr "Réapparition des boss"
 
-msgid "A unique character dead or imprisoned for this many game hours is made again (0: never)."
-msgstr "Un personnage unique mort ou emprisonné depuis ce nombre d'heures de jeu est recréé (0 : jamais)."
+msgid "A unique character dead, imprisoned or unconscious for this many game hours is made again (0: never)."
+msgstr "Un personnage unique mort, emprisonné ou inconscient depuis ce nombre d'heures de jeu est recréé (0 : jamais)."
 
 msgid "Boss pursuit radius"
 msgstr "Rayon de poursuite des boss"
@@ -11172,6 +11216,12 @@ msgstr "Réapparition des nids"
 
 msgid "A wiped-out nest stands again after this many game hours (0: never)."
 msgstr "Un nid anéanti réapparaît après ce nombre d'heures de jeu (0 : jamais)."
+
+msgid "Relocate nests"
+msgstr "Déplacer les nids"
+
+msgid "When nests respawn, try a new spot in the same zone."
+msgstr "Chercher un autre emplacement dans la même zone quand un nid réapparaît."
 
 msgid "Loot respawn"
 msgstr "Réapparition du butin"
@@ -11272,6 +11322,33 @@ msgstr "Geler les clans hors ligne"
 msgid "A clan with no player online is suspended, its characters and buildings protected."
 msgstr "Un clan sans joueur en ligne est suspendu, ses personnages et bâtiments protégés."
 
+msgid "Spawn raids near outposts"
+msgstr "Apparition des assaillants près des avant-postes"
+
+msgid "After the countdown, raiders appear outside the targeted outpost and approach on foot."
+msgstr "À la fin du compte à rebours, les assaillants apparaissent aux abords de l’avant-poste visé et approchent à pied."
+
+msgid "Raid strength"
+msgstr "Force des raids"
+
+msgid "Each extra outpost adds {1}% to raid strength, up to {2}."
+msgstr "Chaque avant-poste supplémentaire renforce les raids de {1} %, jusqu’à {2}."
+
+msgid "Each tier adds {1}% to raids on that outpost."
+msgstr "Chaque niveau renforce les raids sur cet avant-poste de {1} %."
+
+msgid "Raids use the server's base strength."
+msgstr "Les raids utilisent la force de base du serveur."
+
+msgid "{1}-{2}"
+msgstr "{1} à {2}"
+
+msgid "Raid size"
+msgstr "Taille des raids"
+
+msgid "Raids seek 50% more fighters per extra outpost the clan owns or per tier of the target, up to triple strength."
+msgstr "Le raid tente de réunir 50 % de combattants en plus par avant-poste supplémentaire du clan ou par niveau de la cible, jusqu’au triple."
+
 msgid "No raids on offline clans"
 msgstr "Pas de raids sur les clans hors ligne"
 
@@ -11368,6 +11445,9 @@ msgstr "Une partie en Clans ne peut pas revenir en Coop."
 msgid "Overridden by host"
 msgstr "Imposé par l'hôte"
 
+msgid "Set when hosting starts"
+msgstr "Fixé au lancement de l'hébergement"
+
 msgid "Rule"
 msgstr "Règle"
 
@@ -11442,12 +11522,6 @@ msgstr "Favoris"
 
 msgid "Favorite"
 msgstr "Favori"
-
-msgid "Pin server"
-msgstr "Épingler le serveur"
-
-msgid "Unpin server"
-msgstr "Désépingler le serveur"
 
 msgid "Remove favorite"
 msgstr "Retirer des favoris"
@@ -11551,11 +11625,23 @@ msgstr "Renouvellement de l'équipement des PNJ"
 msgid "An NPC whose worn gear a player took gets clothes, armour and weapons again after this many game hours (0: never)."
 msgstr "Un PNJ dont un joueur a pris l'équipement porté retrouve vêtements, armure et armes après ce nombre d'heures de jeu (0 : jamais)."
 
+msgid "Boss gear respawn"
+msgstr "Renouvellement de l'équipement des boss"
+
+msgid "A looted or partially looted unique boss re-gears emptied slots after this many game hours unless kidnapped (0: never)."
+msgstr "Un boss unique pillé en tout ou partie rééquipe ses emplacements vidés après ce nombre d'heures de jeu, sauf s'il est enlevé (0 : jamais)."
+
 msgid "Bar recruit respawn"
 msgstr "Renouvellement des recrues de bar"
 
 msgid "Depleted generic bar recruit squads in living towns are replenished after this many game hours (0: never)."
 msgstr "Les escouades génériques de recrues de bar vidées dans les villes actives sont reconstituées après ce nombre d'heures de jeu (0 : jamais)."
+
+msgid "Bar recruit despawn"
+msgstr "Disparition des recrues de bar"
+
+msgid "Unhired generic bar recruits in living towns despawn after this many game hours to free their slot (0: never)."
+msgstr "Les recrues génériques de bar non engagées dans les villes actives disparaissent après ce nombre d'heures de jeu pour libérer leur place (0 : jamais)."
 
 msgid "Offer to spar"
 msgstr "Proposer un duel amical"
@@ -11574,6 +11660,12 @@ msgstr "Désactiver les duels amicaux"
 
 msgid "Disable one-on-one sparring between clans."
 msgstr "Désactive les duels amicaux entre clans."
+
+msgid "Sparring XP"
+msgstr "EXP de duel"
+
+msgid "Multiplier on combat XP gained while sparring (0: none, 1: normal)."
+msgstr "Multiplicateur d'EXP de combat gagnée en duel amical (0 : aucune, 1 : normale)."
 
 msgid "Kenshi game files differ"
 msgstr "Fichiers de Kenshi différents"
@@ -11978,3 +12070,4022 @@ msgstr "Barbe"
 
 msgid "EXTRAS"
 msgstr "EXTRAS"
+
+msgid "Santa gi"
+msgstr "Gi du père Noël"
+
+msgid "Santa trousers"
+msgstr "Pantalon de Noël"
+
+msgid "Snow everywhere"
+msgstr "Neige partout"
+
+msgid "Overcast skies"
+msgstr "Ciel couvert"
+
+msgid "Christmas tree"
+msgstr "Sapin de Noël"
+
+msgid "Snowman"
+msgstr "Bonhomme de neige"
+
+msgid "Christmas lights"
+msgstr "Guirlandes lumineuses"
+
+msgid "Ashlands Christmas menu"
+msgstr "Menu de Noël dans les Terres de cendres"
+
+msgid "Menu and HUD lights"
+msgstr "Guirlandes du menu et du HUD"
+
+msgid "Wrap dropped items"
+msgstr "Emballer les objets au sol"
+
+msgid "Santa hats"
+msgstr "Bonnets de Noël"
+
+msgid "White beards"
+msgstr "Barbes blanches"
+
+msgid "Santa's sleigh"
+msgstr "Traîneau du père Noël"
+
+msgid "Sleigh trails"
+msgstr "Traînées du traîneau"
+
+msgid "Sleigh bells"
+msgstr "Grelots du traîneau"
+
+msgid "Garru team"
+msgstr "Attelage de garrus"
+
+msgid "Embark"
+msgstr "Embarquer"
+
+msgid "Disembark"
+msgstr "Débarquer"
+
+msgid "Load passenger"
+msgstr "Embarquer le passager"
+
+msgid "Unload passenger"
+msgstr "Débarquer le passager"
+
+msgid "You can turn off Christmas effects in Settings > Extras."
+msgstr "Désactivez les effets de Noël dans Paramètres > Extras."
+
+msgid "Enable snow + overcast"
+msgstr "Activer la neige et le ciel couvert"
+
+msgid "Disable all"
+msgstr "Tout désactiver"
+
+msgid "Joined channel [{1}]."
+msgstr "Canal [{1}] rejoint."
+
+msgid "Created channel [{1}]."
+msgstr "Canal [{1}] créé."
+
+msgid "Left channel [{1}]."
+msgstr "Canal [{1}] quitté."
+
+msgid "Channel [{1}] was deleted."
+msgstr "Le canal [{1}] a été supprimé."
+
+msgid "{1} invited you to channel [{2}]. Type /join \"{2}\" to join."
+msgstr "{1} vous a invité dans le canal [{2}]. Tapez /join \"{2}\" pour rejoindre."
+
+msgid "Invited {1} to [{2}]."
+msgstr "{1} invité dans [{2}]."
+
+msgid "You were kicked from channel [{1}] by {2}."
+msgstr "Vous avez été exclu du canal [{1}] par {2}."
+
+msgid "Kicked {1} from [{2}]."
+msgstr "{1} exclu de [{2}]."
+
+msgid "Updated settings for channel [{1}]."
+msgstr "Paramètres du canal [{1}] mis à jour."
+
+msgid "Channel [{1}] does not exist."
+msgstr "Le canal [{1}] n'existe pas."
+
+msgid "Channel [{1}] already exists."
+msgstr "Le canal [{1}] existe déjà."
+
+msgid "Invalid channel name: {1}."
+msgstr "Nom de canal invalide : {1}."
+
+msgid "Wrong password for channel [{1}]."
+msgstr "Mot de passe incorrect pour le canal [{1}]."
+
+msgid "Channel [{1}] is invite-only."
+msgstr "Le canal [{1}] est sur invitation uniquement."
+
+msgid "You were kicked from [{1}] and need a new invite to rejoin."
+msgstr "Vous avez été exclu de [{1}] et devez recevoir une nouvelle invitation."
+
+msgid "You cannot leave channel [{1}]."
+msgstr "Vous ne pouvez pas quitter le canal [{1}]."
+
+msgid "You do not have permission to manage [{1}]."
+msgstr "Vous n'avez pas la permission de gérer [{1}]."
+
+msgid "Player-created channels are disabled on this server."
+msgstr "Les canaux créés par les joueurs sont désactivés sur ce serveur."
+
+msgid "Channel limit reached."
+msgstr "Limite de canaux atteinte."
+
+msgid "Player '{1}' is not online."
+msgstr "Le joueur '{1}' n'est pas en ligne."
+
+msgid "You cannot kick {1} from [{2}]."
+msgstr "Vous ne pouvez pas exclure {1} de [{2}]."
+
+msgid "You are not in channel [{1}]."
+msgstr "Vous n'êtes pas dans le canal [{1}]."
+
+msgid "Leaving Global chat is disabled on this server."
+msgstr "Quitter le canal global est désactivé sur ce serveur."
+
+msgid "The server could not save channel changes."
+msgstr "Le serveur n'a pas pu enregistrer les modifications du canal."
+
+msgid "You are already in channel [{1}]."
+msgstr "Vous êtes déjà dans le canal [{1}]."
+
+msgid "{1} is already in channel [{2}]."
+msgstr "{1} est déjà dans le canal [{2}]."
+
+msgid "That channel password is too long."
+msgstr "Ce mot de passe de canal est trop long."
+
+msgid "Channel action failed."
+msgstr "L'action sur le canal a échoué."
+
+msgid "default"
+msgstr "par défaut"
+
+msgid "invite"
+msgstr "invitation"
+
+msgid "password"
+msgstr "mot de passe"
+
+msgid "Usage: /join name [password]"
+msgstr "Usage : /join nom [mot de passe]"
+
+msgid "Usage: /leave name"
+msgstr "Usage : /leave nom"
+
+msgid "Usage: /delete name"
+msgstr "Usage : /delete nom"
+
+msgid "Usage: /invite name player"
+msgstr "Usage : /invite nom joueur"
+
+msgid "Usage: /kick name player"
+msgstr "Usage : /kick nom joueur"
+
+msgid "Usage: /password name [password]"
+msgstr "Usage : /password nom [mot de passe]"
+
+msgid "Global (joined)"
+msgstr "Global (rejoint)"
+
+msgid "Global (hidden)"
+msgstr "Global (masqué)"
+
+msgid "No custom channels are available."
+msgstr "Aucun canal personnalisé n'est disponible."
+
+msgid "joined"
+msgstr "rejoint"
+
+msgid "not joined"
+msgstr "non rejoint"
+
+msgid "[{1}] ({2}, {3} online)"
+msgstr "[{1}] ({2}, {3} en ligne)"
+
+msgid "Usage: /create name [password]"
+msgstr "Usage : /create nom [mot de passe]"
+
+msgid "Usage: /channel <invite|default|optout> name <on|off>"
+msgstr "Usage : /channel <invite|default|optout> nom <on|off>"
+
+msgid "/channels opens the channels list; /channels list prints channels in chat."
+msgstr "/channels ouvre la liste des canaux ; /channels list affiche les canaux dans le chat."
+
+msgid "/join name [password] joins (or creates) a channel; /leave name leaves or hides one."
+msgstr "/join nom [mot de passe] rejoint (ou crée) un canal ; /leave nom quitte ou masque un canal."
+
+msgid "/create name [password] creates a custom channel; /delete name deletes one you manage."
+msgstr "/create nom [mot de passe] crée un canal personnalisé ; /delete nom supprime un canal que vous gérez."
+
+msgid "/invite name player and /kick name player manage channel members."
+msgstr "/invite nom joueur et /kick nom joueur gèrent les membres du canal."
+
+msgid "/password name [password] sets or clears a channel password."
+msgstr "/password nom [mot de passe] définit ou efface le mot de passe d'un canal."
+
+msgid "/channel invite name on|off switches invite-only mode."
+msgstr "/channel invite nom on|off active ou désactive le mode sur invitation."
+
+msgid "/channel default name on|off and /channel optout name on|off configure admin channels."
+msgstr "/channel default nom on|off et /channel optout nom on|off configurent les canaux d'administrateur."
+
+msgid "You are not in that channel."
+msgstr "Vous n'êtes pas dans ce canal."
+
+msgid "Channels"
+msgstr "Canaux"
+
+msgid "Prev"
+msgstr "Préc."
+
+msgid "Required"
+msgstr "Requis"
+
+msgid "Player-created chat channels"
+msgstr "Canaux de discussion des joueurs"
+
+msgid "Allow non-admin players to create, invite, kick, password-protect and delete their own custom chat channels."
+msgstr "Autorise les joueurs non administrateurs à créer, inviter, exclure, protéger par mot de passe et supprimer leurs propres canaux."
+
+msgid "Allow leaving Global chat"
+msgstr "Autoriser à quitter le canal global"
+
+msgid "Allow players to opt out of Global chat; server announcements still reach everyone."
+msgstr "Autorise les joueurs à quitter le canal global ; les annonces du serveur atteignent toujours tout le monde."
+
+msgid "Hub spin"
+msgstr "Rotation à The Hub"
+
+msgid "Rapid rotation at maximum zoom out"
+msgstr "Rotation rapide avec le recul maximal"
+
+msgid "Hub spin: rapid rotation at maximum zoom out"
+msgstr "Rotation rapide à The Hub avec le recul maximal"
+
+msgid "Fast orbit"
+msgstr "Rotation rapide"
+
+msgid "Reset population"
+msgstr "Réinitialiser la population"
+
+msgid "This deletes everybody in the world, your own squads too. Towns stay empty. Save first if you want to play on.\n\nDelete everybody?"
+msgstr "Cela supprime tout le monde, y compris vos propres escouades. Les villes restent vides. Sauvegardez d'abord si vous voulez continuer à jouer.\n\nSupprimer tout le monde ?"
+
+msgid "Nothing needed fixing. Yay!"
+msgstr "Rien à réparer. Youpi !"
+
+msgid "Snapped {1} buildings."
+msgstr "Bâtiments alignés : {1}."
+
+msgid "Deleted {1} duplicated buildings."
+msgstr "Bâtiments en double supprimés : {1}."
+
+msgid "Fixed {1} building states."
+msgstr "États de bâtiments corrigés : {1}."
+
+msgid "Extra starting towns"
+msgstr "Villes de départ supplémentaires"
+
+msgid "Separate town names or IDs with commas. Leave blank for the original start only."
+msgstr "Séparez les noms ou identifiants des villes par des virgules. Laissez ce champ vide pour conserver uniquement le départ initial."
+
+msgid "Start in {1}"
+msgstr "Commencer à {1}"
+
+msgid "Terrain Features"
+msgstr "Éléments du terrain"
+
+msgid "Are you sure you want to save the mod?"
+msgstr "Voulez-vous vraiment enregistrer le mod ?"
+
+msgid "{1} enabled mods scanned"
+msgstr "{1} mods activés analysés"
+
+msgid "{1} files"
+msgstr "{1} fichiers"
+
+msgid "{1} record conflicts, {2} asset overrides, {3} dependency issues"
+msgstr "{1} conflits d'enregistrements, {2} remplacements de fichiers, {3} problèmes de dépendances"
+
+msgid "{1} records"
+msgstr "{1} enregistrements"
+
+msgid "Add category"
+msgstr "Ajouter une catégorie"
+
+msgid "Add starter categories"
+msgstr "Ajouter les catégories par défaut"
+
+msgid "Affected mods"
+msgstr "Mods concernés"
+
+msgid "All header dependencies are met in load order."
+msgstr "Toutes les dépendances d'en-tête sont respectées dans l'ordre de chargement."
+
+msgid "Animations"
+msgstr "Animations"
+
+msgid "Asset overrides"
+msgstr "Remplacements de fichiers"
+
+msgid "Category"
+msgstr "Catégorie"
+
+msgid "Category '{1}' added."
+msgstr "Catégorie '{1}' ajoutée."
+
+msgid "Category '{1}' already exists."
+msgstr "La catégorie '{1}' existe déjà."
+
+msgid "Category name"
+msgstr "Nom de la catégorie"
+
+msgid "Category options"
+msgstr "Options de la catégorie"
+
+msgid "Click to pick another random color"
+msgstr "Cliquer pour choisir une autre couleur aléatoire"
+
+msgid "Click to randomize category color"
+msgstr "Cliquer pour changer aléatoirement la couleur de la catégorie"
+
+msgid "Code"
+msgstr "Code"
+
+msgid "Conflict report copied to the clipboard."
+msgstr "Rapport de conflits copié dans le presse-papiers."
+
+msgid "Conflicting records"
+msgstr "Enregistrements en conflit"
+
+msgid "Conflicts"
+msgstr "Conflits"
+
+msgid "Conflicts ({1})"
+msgstr "Conflits ({1})"
+
+msgid "Copied {1} enabled mods to the clipboard."
+msgstr "{1} mods activés copiés dans le presse-papiers."
+
+msgid "Copied preset '{1}' ({2} enabled mods) to the clipboard."
+msgstr "Préréglage '{1}' ({2} mods activés) copié dans le presse-papiers."
+
+msgid "Copy enabled mod list (for feedback)"
+msgstr "Copier la liste des mods activés (pour les retours)"
+
+msgid "Copy preset '{1}' (enabled mods)"
+msgstr "Copier le préréglage '{1}' (mods activés)"
+
+msgid "Copy report"
+msgstr "Copier le rapport"
+
+msgid "Copy shareable list (for Paste)"
+msgstr "Copier la liste partageable (pour Coller)"
+
+msgid "Copy the active mod list or selected preset to the clipboard"
+msgstr "Copier la liste de mods active ou le préréglage sélectionné dans le presse-papiers"
+
+msgid "Delete category"
+msgstr "Supprimer la catégorie"
+
+msgid "Delete category '{1}'? Its {2} mods will move to Uncategorized."
+msgstr "Supprimer la catégorie '{1}' ? Ses {2} mods seront déplacés dans Non classés."
+
+msgid "Dependencies ({1})"
+msgstr "Dépendances ({1})"
+
+msgid "Dependency issues"
+msgstr "Problèmes de dépendances"
+
+msgid "Dependency issues: {1}"
+msgstr "Problèmes de dépendances : {1}"
+
+msgid "Disable all in category"
+msgstr "Tout désactiver dans la catégorie"
+
+msgid "Disabled ({1})"
+msgstr "Désactivés ({1})"
+
+msgid "Drop mods here"
+msgstr "Déposez des mods ici"
+
+msgid "Enable all in category"
+msgstr "Tout activer dans la catégorie"
+
+msgid "Enable at least two mods to check for conflicts."
+msgstr "Activez au moins deux mods pour vérifier les conflits."
+
+msgid "Enter a name for the new mod category:"
+msgstr "Saisissez un nom pour la nouvelle catégorie de mods :"
+
+msgid "Filter by mod, record or file"
+msgstr "Filtrer par mod, enregistrement ou fichier"
+
+msgid "Found {1} record conflicts, {2} asset overrides and {3} dependency issues."
+msgstr "{1} conflits d'enregistrements, {2} remplacements de fichiers et {3} problèmes de dépendances trouvés."
+
+msgid "Hide expected patch overrides"
+msgstr "Masquer les remplacements attendus des correctifs"
+
+msgid "Hide overrides where the later mod lists the earlier mod in its .mod header dependencies or references"
+msgstr "Masque les remplacements où le mod ultérieur cite le mod précédent dans les dépendances ou références de son en-tête .mod"
+
+msgid "Check conflicts"
+msgstr "Vérifier les conflits"
+
+msgid "Checking {1} enabled mods for conflicts..."
+msgstr "Vérification des conflits parmi {1} mods activés..."
+
+msgid "Kanban"
+msgstr "Kanban"
+
+msgid "Loads after the mod that requires it"
+msgstr "Se charge après le mod qui en dépend"
+
+msgid "Loads before required mod: {1}"
+msgstr "Se charge avant le mod requis : {1}"
+
+msgid "Missing or disabled"
+msgstr "Manquant ou désactivé"
+
+msgid "Missing or disabled dependency: {1}"
+msgstr "Dépendance manquante ou désactivée : {1}"
+
+msgid "Mod conflicts"
+msgstr "Conflits de mods"
+
+msgid "Mod conflicts ({1} enabled mods)"
+msgstr "Conflits de mods ({1} mods activés)"
+
+msgid "Move category left"
+msgstr "Déplacer la catégorie vers la gauche"
+
+msgid "Move category right"
+msgstr "Déplacer la catégorie vers la droite"
+
+msgid "Move to bottom"
+msgstr "Déplacer tout en bas"
+
+msgid "Move to top"
+msgstr "Déplacer tout en haut"
+
+msgid "New category"
+msgstr "Nouvelle catégorie"
+
+msgid "New category..."
+msgstr "Nouvelle catégorie..."
+
+msgid "No conflicts found among {1} enabled mods."
+msgstr "Aucun conflit trouvé parmi {1} mods activés."
+
+msgid "No conflicts match the filter."
+msgstr "Aucun conflit ne correspond au filtre."
+
+msgid "No dependency issues match the filter."
+msgstr "Aucun problème de dépendance ne correspond au filtre."
+
+msgid "Or start with common Kenshi load-order categories, each with its own color:"
+msgstr "Ou commencez avec les catégories d'ordre de chargement courantes de Kenshi, chacune avec sa couleur :"
+
+msgid "Organize mods into color-coded category columns"
+msgstr "Organiser les mods en colonnes de catégories colorées"
+
+msgid "Overridden asset files"
+msgstr "Fichiers de ressources remplacés"
+
+msgid "overridden by"
+msgstr "remplacé par"
+
+msgid "Overridden on {1} entries by: {2}"
+msgstr "Remplacé sur {1} entrées par : {2}"
+
+msgid "Overrides {1} entries from: {2}"
+msgstr "Remplace {1} entrées de : {2}"
+
+msgid "Patch"
+msgstr "Correctif"
+
+msgid "Patches"
+msgstr "Correctifs"
+
+msgid "Pick color"
+msgstr "Choisir une couleur"
+
+msgid "Races & Factions"
+msgstr "Races et factions"
+
+msgid "Randomize color"
+msgstr "Couleur aléatoire"
+
+msgid "Record conflicts"
+msgstr "Conflits d'enregistrements"
+
+msgid "Rename category"
+msgstr "Renommer la catégorie"
+
+msgid "Re-scan"
+msgstr "Réanalyser"
+
+msgid "Scan enabled mods for conflicting records, overridden asset files and dependency issues"
+msgstr "Analyser les mods activés pour détecter les conflits d'enregistrements, fichiers remplacés et problèmes de dépendances"
+
+msgid "Show mods as a vertical load-order list"
+msgstr "Afficher les mods sous forme de liste verticale d'ordre de chargement"
+
+msgid "Starter categories added."
+msgstr "Catégories par défaut ajoutées."
+
+msgid "There are no enabled mods to copy."
+msgstr "Il n'y a aucun mod activé à copier."
+
+msgid "UI & Graphics"
+msgstr "Interface et graphismes"
+
+msgid "Uncategorized"
+msgstr "Non classés"
+
+msgid "Warning"
+msgstr "Avertissement"
+
+msgid "Weapons & Armor"
+msgstr "Armes et armures"
+
+msgid "World & Overhauls"
+msgstr "Monde et refontes"
+
+msgid "Enter a name for the preset:"
+msgstr "Saisissez un nom pour le préréglage :"
+
+msgid "Filter which mods are shown and how new mods behave"
+msgstr "Filtrer les mods affichés et le comportement des nouveaux mods"
+
+msgid "Filters ({1})"
+msgstr "Filtres ({1})"
+
+msgid "New preset"
+msgstr "Nouveau préréglage"
+
+msgid "Save the current mod list and load order as a new preset"
+msgstr "Enregistrer la liste de mods et l'ordre de chargement actuels comme nouveau préréglage"
+
+msgid "Update the selected preset with the current mod list"
+msgstr "Mettre à jour le préréglage sélectionné avec la liste de mods actuelle"
+
+msgid "Upcoming events"
+msgstr "Événements à venir"
+
+msgid "Active"
+msgstr "Actif"
+
+msgid "Sell to townsfolk"
+msgstr "Vendre aux habitants"
+
+msgid "Townsfolk: On"
+msgstr "Habitants : Oui"
+
+msgid "Townsfolk: Off"
+msgstr "Habitants : Non"
+
+msgid "Allow NPC townsfolk to buy from this counter and its shop stock storages at your set prices (market price if unpriced)."
+msgstr "Autorise les PNJ habitants à acheter à ce comptoir et dans ses réserves de boutique aux prix fixés (prix du marché sinon)."
+
+msgid "Switch between matching this quality or higher, or only this exact quality."
+msgstr "Basculer entre cette qualité ou supérieure, ou uniquement cette qualité exacte."
+
+msgid "Minimum or exact quality for gear sale prices and buy orders (ignored for non-gear items)."
+msgstr "Qualité minimale ou exacte pour les prix de vente et ordres d'achat d'équipement (ignorée pour les autres objets)."
+
+msgid "Sell {1} ({2}) at c.{3} each from this counter's storage."
+msgstr "Vendre {1} ({2}) à c.{3} l'unité depuis le stock de ce comptoir."
+
+msgid "{1} prices"
+msgstr "{1} prix"
+
+msgid "{1,num} ending"
+msgstr "{1,num} se terminent"
+
+msgid "{1,num} overdue"
+msgstr "{1,num} en retard"
+
+msgid "+c.{1,num}/d"
+msgstr "+c.{1,num}/j"
+
+msgid "Access"
+msgstr "Accès"
+
+msgid "Auto-renews daily"
+msgstr "Renouvellement quotidien"
+
+msgid "Bed + Chests"
+msgstr "Lit + Coffres"
+
+msgid "Billing"
+msgstr "Facturation"
+
+msgid "Building type"
+msgstr "Type de bâtiment"
+
+msgid "Buy a town house, build an outpost, or rent a property from the Market tab or an inn to manage it here."
+msgstr "Achetez une maison en ville, construisez un avant-poste ou louez un bien depuis l'onglet Marché ou une auberge pour le gérer ici."
+
+msgid "Buy a town house or build an outpost to manage it here."
+msgstr "Achetez une maison en ville ou construisez un avant-poste pour les gérer ici."
+
+msgid "c.{1,num}/d"
+msgstr "c.{1,num}/j"
+
+msgid "Complete"
+msgstr "Terminé"
+
+msgid "Coordinates"
+msgstr "Coordonnées"
+
+msgid "Daily rent"
+msgstr "Loyer quotidien"
+
+msgid "Due in"
+msgstr "Échéance dans"
+
+msgid "End renting"
+msgstr "Arrêter la location"
+
+msgid "End renting {1}? It returns to its landlord immediately with everything inside. Rent already paid is not refunded."
+msgstr "Mettre fin à la location de {1} ? Le bien retourne immédiatement à son propriétaire avec tout son contenu. Le loyer déjà payé n'est pas remboursé."
+
+msgid "Ending"
+msgstr "Se termine"
+
+msgid "Ending in"
+msgstr "Se termine dans"
+
+msgid "Ending in {1,num} h on your notice."
+msgstr "Se termine dans {1,num} h suite à votre préavis."
+
+msgid "Enter a new name for this outpost."
+msgstr "Saisissez un nouveau nom pour cet avant-poste."
+
+msgid "Furniture"
+msgstr "Mobilier"
+
+msgid "Income / day"
+msgstr "Revenus / jour"
+
+msgid "Inn"
+msgstr "Auberge"
+
+msgid "Inn bed"
+msgstr "Lit d'auberge"
+
+msgid "Inn unit"
+msgstr "Logement d'auberge"
+
+msgid "Lease"
+msgstr "Bail"
+
+msgid "Linked chests"
+msgstr "Coffres liés"
+
+msgid "Listed"
+msgstr "En annonce"
+
+msgid "Manage your owned and rented properties from anywhere."
+msgstr "Gérez vos biens possédés et loués où que vous soyez."
+
+msgid "Manage your owned properties from anywhere."
+msgstr "Gérez vos biens où que vous soyez."
+
+msgid "Market listing"
+msgstr "Annonce marché"
+
+msgid "Next rent due"
+msgstr "Prochain loyer"
+
+msgid "No matching properties"
+msgstr "Aucun bien correspondant"
+
+msgid "No properties match your filter."
+msgstr "Aucun bien ne correspond à votre filtre."
+
+msgid "No properties yet"
+msgstr "Aucun bien pour le moment"
+
+msgid "Outpost name"
+msgstr "Nom de l'avant-poste"
+
+msgid "Outpost plot"
+msgstr "Parcelle d'avant-poste"
+
+msgid "Overdue"
+msgstr "En retard"
+
+msgid "Overdue (grace period)"
+msgstr "En retard (délai de grâce)"
+
+msgid "Plot"
+msgstr "Parcelle"
+
+msgid "Plots"
+msgstr "Parcelles"
+
+msgid "Properties"
+msgstr "Biens"
+
+msgid "Reclaimed in {1,num} h"
+msgstr "Reprise dans {1,num} h"
+
+msgid "Reclaiming"
+msgstr "Reprise"
+
+msgid "Rename outpost"
+msgstr "Renommer l'avant-poste"
+
+msgid "Rent / day"
+msgstr "Loyer / jour"
+
+msgid "Rent per day"
+msgstr "Loyer par jour"
+
+msgid "Rented from"
+msgstr "Loué à"
+
+msgid "Rented out"
+msgstr "Mis en location"
+
+msgid "Rented to"
+msgstr "Loué par"
+
+msgid "Ruined"
+msgstr "En ruines"
+
+msgid "Search property, town, or faction..."
+msgstr "Rechercher un bien, une ville ou une faction..."
+
+msgid "Search property or town..."
+msgstr "Rechercher un bien ou une ville..."
+
+msgid "Select a property to view details and manage it remotely."
+msgstr "Sélectionnez un bien pour voir ses détails et le gérer à distance."
+
+msgid "Storage chest"
+msgstr "Coffre de stockage"
+
+msgid "Sub-buildings"
+msgstr "Bâtiments"
+
+msgid "Town house"
+msgstr "Maison en ville"
+
+msgid "PLOTS"
+msgstr "PARCELLES"
+msgid "Search settings across every Graphics tab"
+msgstr "Rechercher des paramètres dans tous les onglets Graphismes"
+
+msgid "Showing {1} matching settings across all tabs"
+msgstr "{1} paramètres correspondants affichés dans tous les onglets"
+
+msgid "{1} modified"
+msgstr "{1} modifiés"
+
+msgid "Copy share code"
+msgstr "Copier le code de partage"
+
+msgid "Delete '{1}'"
+msgstr "Supprimer '{1}'"
+
+msgid "Delete saved visual style '{1}'?"
+msgstr "Supprimer le style visuel enregistré '{1}' ?"
+
+msgid "Delete visual style"
+msgstr "Supprimer le style visuel"
+
+msgid "Import share code from clipboard"
+msgstr "Importer le code depuis le presse-papiers"
+
+msgid "Manage"
+msgstr "Gérer"
+
+msgid "Restore all visual settings to the selected style"
+msgstr "Rétablir tous les paramètres visuels du style sélectionné"
+
+msgid "Revert"
+msgstr "Rétablir"
+
+msgid "Revert changes to '{1}'"
+msgstr "Rétablir les changements vers '{1}'"
+
+msgid "Save as new visual style..."
+msgstr "Enregistrer comme nouveau style visuel..."
+
+msgid "Save custom visual styles, copy or import share codes, or delete saved styles"
+msgstr "Enregistrer des styles visuels personnalisés, copier/importer des codes ou supprimer des styles"
+
+msgid "Save changes to '{1}'"
+msgstr "Enregistrer les changements dans '{1}'"
+
+msgid "Save visual style"
+msgstr "Enregistrer le style visuel"
+
+msgid "Save your current visual settings as a reusable style:"
+msgstr "Enregistrez vos paramètres visuels actuels comme style réutilisable :"
+
+msgid "Visual aesthetic preset (Faithful, Meitou, or your own). Separate from performance Quality."
+msgstr "Préréglage esthétique (Fidèle, Meitou ou le vôtre). Indépendant de la Qualité de performance."
+
+msgid "Visual settings tweaked from this style. Changes are already saved to meitou.user.json."
+msgstr "Paramètres visuels modifiés par rapport à ce style. Les changements sont déjà enregistrés dans meitou.user.json."
+
+msgid "Visual style"
+msgstr "Style visuel"
+
+msgid "Town Placement"
+msgstr "Placement des villes"
+
+msgid "Base-game Kenshi look: shows only original game settings and Faithful presets"
+msgstr "Rendu Kenshi d'origine : affiche uniquement les paramètres du jeu de base et les préréglages Fidèles"
+
+msgid "Enhanced Meitou look: shows all settings, effects and Meitou presets"
+msgstr "Rendu Meitou amélioré : affiche tous les paramètres, effets et préréglages Meitou"
+
+msgid "Preset"
+msgstr "Préréglage"
+
+msgid "Item placement group '{1}' has no valid items."
+msgstr "Le groupe d'objets « {1} » n'a aucun objet valide."
+
+msgid "Save Layout"
+msgstr "Enregistrer l'aménagement"
+
+msgid "Interior editor"
+msgstr "Éditeur d'intérieurs"
+
+msgid "This will remove this interior for all buildings of this type that reference it.\nAre you sure you want to delete it?"
+msgstr "Cet intérieur sera retiré de tous les bâtiments de ce type qui l'utilisent.\nVoulez-vous vraiment le supprimer ?"
+
+msgid "This will remove this exterior for all buildings of this type that reference it.\nAre you sure you want to delete it?"
+msgstr "Cet extérieur sera retiré de tous les bâtiments de ce type qui l'utilisent.\nVoulez-vous vraiment le supprimer ?"
+
+msgid "Warning: Automatic building replacements are active. You may lose data editing existing interiors in this town"
+msgstr "Attention : le remplacement automatique des bâtiments est actif. Vous pouvez perdre des données en modifiant les intérieurs existants de cette ville"
+
+msgid "Skipped {1} duplicated buildings and {2} duplicated nodes saving this layout"
+msgstr "{1} bâtiments en double et {2} nœuds en double ignorés lors de l'enregistrement de cet aménagement"
+
+msgid "No navmesh loaded."
+msgstr "Aucun navmesh chargé."
+
+msgid "Sector rebuild already in progress."
+msgstr "La reconstruction du secteur est déjà en cours."
+
+msgid "Rebuilding navmesh sector {1}.{2}..."
+msgstr "Reconstruction du secteur navmesh {1}.{2}..."
+
+msgid "Rebuilt sector {1}.{2} ({3} ms)."
+msgstr "Secteur {1}.{2} reconstruit ({3} ms)."
+
+msgid "Sector rebuild failed: {1}"
+msgstr "Échec de la reconstruction du secteur : {1}"
+
+msgid "Projected {1} roads."
+msgstr "{1} routes projetées."
+
+msgid "No roads needed projecting."
+msgstr "Aucune route n'avait besoin d'être projetée."
+
+msgid "Road overlay update already running."
+msgstr "Mise à jour de la couche des routes déjà en cours."
+
+msgid "Nothing selected to render."
+msgstr "Rien n'est sélectionné pour le rendu."
+
+msgid "Erasing road overlay..."
+msgstr "Effacement de la couche des routes..."
+
+msgid "Rendering road overlay..."
+msgstr "Rendu de la couche des routes..."
+
+msgid "Erased overlay ({1} blocks)."
+msgstr "Couche effacée ({1} blocs)."
+
+msgid "Rendered overlay ({1} blocks)."
+msgstr "Couche rendue ({1} blocs)."
+
+msgid "No overlay pixels changed."
+msgstr "Aucun pixel de la couche n'a changé."
+
+msgid "Overlay update failed: {1}"
+msgstr "Échec de la mise à jour de la couche : {1}"
+
+msgid "Validate Roads"
+msgstr "Valider les routes"
+
+msgid "Release outside locked jails"
+msgstr "Libération devant les prisons verrouillées"
+
+msgid "When guards release you or someone pays your bail, you leave a locked jail outside its door to avoid a trespassing charge."
+msgstr "Si la prison est verrouillée, les gardes vous libèrent devant la porte, même en cas de libération sous caution. Vous évitez ainsi une accusation d’intrusion."
+
+msgid "active: {1}"
+msgstr "actif : {1}"
+
+msgid "{1} unavailable (see the log), using {2}"
+msgstr "{1} indisponible (voir le journal), utilisation de {2}"
+
+msgid "{1} ({2})"
+msgstr "{1} ({2})"
+msgid "Voice"
+msgstr "Voix"
+
+msgid "Toggle Chat"
+msgstr "Afficher/masquer le chat"
+
+msgid "On a server: show or hide the chat panel."
+msgstr "Sur un serveur : afficher ou masquer le panneau de chat."
+
+msgid "Hide chat"
+msgstr "Masquer le chat"
+
+msgid "Show chat"
+msgstr "Afficher le chat"
+
+msgid "Show town limits"
+msgstr "Afficher les limites de ville"
+
+msgid "Draws town limits as a white circle with a fading wall in build mode and when hovering the town panel."
+msgstr "Affiche les limites de ville en cercle blanc avec un mur en dégradé en mode construction et au survol du panneau de ville."
+
+msgid "Limits"
+msgstr "Limites"
+
+
+msgid "Weapons"
+msgstr "Armes"
+
+msgid "Crossbows"
+msgstr "Arbalètes"
+
+msgid "Bags"
+msgstr "Sacs"
+
+msgid "Limbs"
+msgstr "Prothèses"
+
+msgid "Food"
+msgstr "Nourriture"
+
+msgid "Medical"
+msgstr "Médical"
+
+msgid "Maps"
+msgstr "Cartes"
+
+msgid "{1} listed"
+msgstr "{1} annonces"
+
+msgid "No orders"
+msgstr "Aucun ordre"
+
+msgid "{1} sell"
+msgstr "{1} vente"
+
+msgid "{1} buy"
+msgstr "{1} achat"
+
+msgid "Show only listed"
+msgstr "Afficher seulement les annonces"
+
+msgid "Select an item or Houses on the left to inspect market orders."
+msgstr "Sélectionnez un objet ou Maisons à gauche pour voir les ordres du marché."
+
+msgid "Filter shop, town, owner, or quality..."
+msgstr "Filtrer boutique, ville, propriétaire ou qualité..."
+
+msgid "Qty"
+msgstr "Qté"
+
+msgid "Distance"
+msgstr "Distance"
+
+msgid "No active orders for this item."
+msgstr "Aucun ordre actif pour cet objet."
+
+msgid "No orders match your filter."
+msgstr "Aucun ordre ne correspond à votre filtre."
+
+msgid "No houses match your filter."
+msgstr "Aucune maison ne correspond à votre filtre."
+
+msgid "Filter house, town, or owner..."
+msgstr "Filtrer maison, ville ou propriétaire..."
+
+
+msgid "Average price"
+msgstr "Prix moyen"
+
+msgid "Finances today"
+msgstr "Finances du jour"
+
+msgid "Assessed value"
+msgstr "Valeur estimée"
+
+msgid "Est. daily upkeep"
+msgstr "Entretien estimé / jour"
+
+msgid "Outposts are exempt. Landlords pay for rented houses."
+msgstr "Les avant-postes sont exonérés. Le propriétaire paie pour les maisons louées."
+
+msgid "Value or tier"
+msgstr "Valeur ou niveau"
+
+msgid "No properties subject to upkeep"
+msgstr "Aucun bien soumis aux frais d’entretien"
+
+msgid "Outposts per day (tiers 0-3)  {1,num} / {2,num} / {3,num} / {4,num} cats"
+msgstr "Avant-postes par jour (niveaux 0-3)  {1,num} / {2,num} / {3,num} / {4,num} cats"
+
+msgid "Transactions"
+msgstr "Transactions"
+
+msgid "Total"
+msgstr "Total"
+
+msgid "Property upkeep"
+msgstr "Entretien foncier"
+
+msgid "Building upkeep"
+msgstr "Entretien des bâtiments"
+
+msgid "Gross sales"
+msgstr "Ventes brutes"
+
+msgid "Shop fees"
+msgstr "Frais de boutique"
+
+msgid "Sales tax paid"
+msgstr "Taxe de vente versée"
+
+msgid "Shop proceeds"
+msgstr "Recettes nettes"
+
+msgid "Tax income"
+msgstr "Taxes perçues"
+
+msgid "Paid c.{1,num} in upkeep."
+msgstr "Frais d’entretien payés : c.{1,num}."
+
+msgid "Paid c.{1,num} in rent."
+msgstr "Loyer payé : c.{1,num}."
+
+msgid "Received c.{1,num} in rent."
+msgstr "Loyer perçu : c.{1,num}."
+
+msgid "Fee ledger"
+msgstr "Livre de comptes"
+
+msgid "No transactions yet"
+msgstr "Aucune transaction"
+
+msgid "Rent refund"
+msgstr "Remboursement de loyer"
+
+msgid "House purchase"
+msgstr "Achat de maison"
+
+msgid "House sale"
+msgstr "Vente de maison"
+
+msgid "Income"
+msgstr "Recettes"
+
+msgid "Expenses"
+msgstr "Dépenses"
+
+msgid "Net"
+msgstr "Solde"
+
+msgid "+c.{1,num}"
+msgstr "+c.{1,num}"
+
+msgid "-c.{1,num}"
+msgstr "-c.{1,num}"
+
+msgid "Sell back to city"
+msgstr "Revendre à la ville"
+
+msgid "Return to owner"
+msgstr "Rendre au propriétaire"
+
+msgid "Sell {1} back to the city for c.{2,num}? Furniture and stored items go with the house."
+msgstr "Revendre {1} à la ville pour c.{2,num} ? Les meubles et les objets entreposés sont compris dans la vente."
+
+msgid "Are you sure you want to return {1} to the owner of {2} for free? Furniture and stored items go with it."
+msgstr "Voulez-vous vraiment rendre {1} gratuitement au propriétaire de {2} ? Les meubles et les objets entreposés lui seront aussi remis."
+
+msgid "This property can no longer be returned on those terms."
+msgstr "Ce bien ne peut plus être rendu à ces conditions."
+
+msgid "Returned {1} to the outpost owner."
+msgstr "Vous avez rendu {1} au propriétaire de l’avant-poste."
+
+msgid "Sold {1} back to the city for c.{2,num}."
+msgstr "Vous avez revendu {1} à la ville pour c.{2,num}."
+
+msgid "Houses in NPC towns cost {1,num}% of their assessed value per game day in upkeep while online."
+msgstr "Dans les villes des PNJ, l’entretien des maisons coûte {1,num} % de leur valeur estimée par jour de jeu lorsque vous êtes en ligne."
+
+msgid "In Properties, sell a house back to the city for {1,num}% of its current city price."
+msgstr "Dans Biens, vous pouvez revendre une maison à la ville pour {1,num} % du prix qu’elle demande actuellement."
+
+msgid "Hide robot replies from organics"
+msgstr "Masquer les réponses de robot aux organiques"
+
+msgid "Hides player replies to robot-only lines when the talker is neither a robot nor fitted with a robot limb. In the game, an organic talker whose squad includes a skeleton can say robot repair lines."
+msgstr "Masque les réponses du joueur aux répliques réservées aux robots lorsque l'interlocuteur n'est ni un robot ni équipé d'un membre robotique. Dans le jeu, un personnage organique dont l'escouade comprend un squelette peut prononcer des répliques de réparation de robot."
+
+
+msgid "{1} is offline."
+msgstr "{1} est hors ligne."
+
+msgid "No NPC break-ins when offline"
+msgstr "Pas d'effractions de PNJ hors ligne"
+
+msgid "NPCs do not bash doors, gates or walls, or pick locks, to enter an offline clan's base."
+msgstr "Les PNJ ne défoncent pas les portes, portails ou murs et ne crochètent pas les serrures pour entrer dans la base d'un clan hors ligne."
+
+msgid "No war on offline clans"
+msgstr "Pas de guerre contre les clans hors ligne"
+
+msgid "Wars cannot be declared on a clan with no player online."
+msgstr "Impossible de déclarer la guerre à un clan sans joueur en ligne."
+
+msgid "Simulation downshift"
+msgstr "Ralentissement de la simulation"
+
+msgid "Drops the simulation to 15 ticks per game second under heavy load: smoother frame rates at high speeds in crowds, but coarser physics, combat and AI steps while active."
+msgstr "Abaisse la simulation à 15 ticks par seconde de jeu sous forte charge : fréquence d'images plus fluide à grande vitesse dans la foule, mais pas de physique, de combat et d'IA plus grossiers tant qu'elle est active."
+
+msgid "Camera leash"
+msgstr "Laisse de caméra"
+
+msgid "{1,num}% / day"
+msgstr "{1,num} % / jour"
+
+msgid "Clans & Squads"
+msgstr "Clans et escouades"
+
+msgid "Each player leads their own faction ({1} characters per player on this server). Use the Clan tab to invite players, promote leaders, or split off with selected characters; delegate per-squad control in Squads."
+msgstr "Chaque joueur dirige sa propre faction ({1} personnages par joueur sur ce serveur). Utilisez l'onglet Clan pour inviter des joueurs, promouvoir des chefs ou fonder un nouveau clan avec les personnages sélectionnés ; déléguez le contrôle par escouade dans Escouades."
+
+msgid "Trade, Shops & Market"
+msgstr "Échange, boutiques et marché"
+
+msgid "Right-click another player to barter Cats and items directly. Build a Shop Counter with linked Shop Stock and a Shop Sign to sell or post Buy Orders, and browse worldwide shops, orders, and listings in the Market tab. Servers may expire idle orders, hide unfunded ones, or cap NPC prices."
+msgstr "Faites un clic droit sur un autre joueur pour troquer directement des Cats et des objets. Construisez un comptoir avec stock lié et enseigne pour vendre ou publier des ordres d'achat, et parcourez les boutiques, ordres et annonces du monde dans l'onglet Marché. Les serveurs peuvent faire expirer les ordres inactifs, masquer ceux sans fonds ou plafonner les prix PNJ."
+
+msgid "Renting & Property"
+msgstr "Location et propriétés"
+
+msgid "List town houses, outpost plots, or inn beds and chests for daily rent, set four-tier building access, or click Give to transfer property. Inactive city houses and empty outposts can be reclaimed, and servers may cap houses per town or block road building."
+msgstr "Mettez en location journalière maisons de ville, terrains d'avant-poste ou lits et coffres d'auberge, réglez l'accès des bâtiments sur quatre niveaux ou cliquez sur Donner pour céder un bien. Les maisons inactives et avant-postes vides peuvent être repris, et les serveurs peuvent limiter le nombre de maisons par ville ou interdire la construction sur les routes."
+
+msgid "Coalitions & PvP"
+msgstr "Coalitions et JcJ"
+
+msgid "Form Coalitions on the Faction tab to share allies, building repairs, Coalition chat, map pins, and boss loot claims; hold Alt and drag to drop world pings. Declare war or peace in Factions (Mutual War needs both sides; PvP zones allow open combat), or right-click a friendly player to spar or offer a consensual pick-up."
+msgstr "Formez des coalitions dans l'onglet Faction pour partager alliés, réparations de bâtiments, chat de coalition, repères de carte et droits de butin de boss ; maintenez Alt et glissez pour placer des pings. Déclarez la guerre ou la paix dans Factions (la guerre mutuelle exige les deux camps ; les zones JcJ autorisent le combat libre), ou faites un clic droit sur un allié pour vous entraîner ou proposer un portage consenti."
+
+msgid "By default, one fighter at a time attacks a boss in melee and bosses leash at 500 m from home. Deal over half the damage as a faction or Coalition for temporary exclusive loot and carry rights. Servers can adjust slots, leash, guards, respawns, re-gearing, and stealth-KO protection."
+msgstr "Par défaut, un seul combattant à la fois attaque un boss au corps à corps et les boss font demi-tour au-delà de 500 m de chez eux. Infligez plus de la moitié des dégâts en faction ou coalition pour obtenir l'exclusivité temporaire du butin et du portage. Les serveurs peuvent ajuster emplacements, portée, gardes, réapparitions, rééquipement et protection contre l'assommage furtif."
+
+msgid "Switch between Global, Faction, Coalition, Local, and custom channels, mention players with @name, or share map pins; servers can allow Global opt-out and highlight Meitou-weapon carriers. Proximity voice carries nearby speech with distance falloff; use /players to mute anyone."
+msgstr "Basculez entre les canaux Global, Faction, Coalition, Local et personnalisés, mentionnez avec @nom ou partagez des repères de carte ; les serveurs peuvent permettre de quitter Global et mettre en évidence les porteurs d'armes Meitou. La voix de proximité porte les voix proches avec atténuation ; utilisez /players pour rendre quelqu'un muet."
+
+msgid "Offline & World Rules"
+msgstr "Hors ligne et règles du monde"
+
+msgid "On logout, characters leave at once in towns or your base, or after a combat timer elsewhere; servers can freeze offline factions, block offline raids and wars, and open offline cages. Game speed is voted, cameras default to faction leash, and servers can enable town recovery, daily restock, per-player vendor Cats, learn-in-place blueprints, and loot or nest respawns."
+msgstr "À la déconnexion, vos personnages quittent le monde aussitôt en ville ou dans votre base, ou après un délai de combat ailleurs ; les serveurs peuvent geler les factions hors ligne, bloquer raids et guerres hors ligne et ouvrir les cages hors ligne. La vitesse est votée, la caméra reste attachée à votre faction par défaut, et les serveurs peuvent activer reprise des villes, réassort quotidien, Cats de marchand par joueur, plans lus sur place et réapparition du butin ou des nids."
+
+msgid "Type /unstuck in chat to move selected characters out of terrain or another player's outpost to the nearest safe spot. If wiped out or starting over, use Restart Clan in the pause menu to found a fresh faction."
+msgstr "Tapez /unstuck dans le chat pour déplacer les personnages sélectionnés hors du terrain ou d'un avant-poste étranger vers le lieu sûr le plus proche. En cas d'anéantissement ou pour repartir à zéro, utilisez Redémarrer le clan dans le menu pause."
+
+msgid "Faction tag"
+msgstr "Sigle de faction"
+
+msgid "Always"
+msgstr "Toujours"
+
+msgid "Player tag dots"
+msgstr "Points d'étiquette de joueur"
+
+msgid "Replace overlapping overhead player name tags with small faction dots in multiplayer when more than this many player characters are on screen. Always uses dots at any count; Off never uses dots."
+msgstr "Remplace les étiquettes de nom de joueur qui se chevauchent par de petits points de faction en multijoueur lorsqu'il y a plus de ce nombre de personnages de joueurs à l'écran. Toujours utilise des points quel que soit le nombre ; Désactivé n'en utilise jamais."
+
+msgid "Blood"
+msgstr "Sang"
+
+msgid "Shows blood pools, smears, splashes and weapon/clothing blood (seeded from settings.cfg; the game: on)."
+msgstr "Affiche les flaques, traînées et éclaboussures de sang ainsi que le sang sur les armes et vêtements (repris de settings.cfg ; jeu : activé)."
+
+msgid "Debug menu"
+msgstr "Menu de débogage"
+
+msgid "Enable the F10 (Ctrl+F10 on macOS) debug menu shortcut for developer tools and world repair. On by default."
+msgstr "Active le raccourci F10 (Ctrl+F10 sur macOS) du menu de débogage pour les outils développeur et la réparation du monde. Activé par défaut."
+
+msgid "Toggle Console"
+msgstr "Afficher/masquer la console"
+
+msgid "Open or close the developer console (Delete or Backspace unbinds it)."
+msgstr "Ouvre ou ferme la console développeur (Suppr ou Retour arrière supprime le raccourci)."
+
+msgid "The FEEDBACK button during play (movable in HUD layout edit). Off, it still shows on the title screen and in the Esc menu."
+msgstr "Le bouton FEEDBACK en jeu (déplaçable dans l'éditeur de HUD). Désactivé, il reste affiché sur l'écran titre et dans le menu Échap."
+
+msgid "Faithful shows only the game's loading screen pictures and replaces tips with the last mod's tips.txt. Meitou also shows mod pictures and merges tips from every enabled mod's tips.txt."
+msgstr "Fidèle affiche uniquement les images de chargement du jeu et remplace les astuces par le tips.txt du dernier mod. Meitou affiche aussi les images des mods et fusionne les astuces du tips.txt de chaque mod activé."
+
+msgid "Storage size:"
+msgstr "Taille du stockage :"
+
+msgid "Max capacity:"
+msgstr "Capacité maximale :"
+
+msgid "{1,num} x {2,num}"
+msgstr "{1,num} x {2,num}"
+
+msgid "Ignore"
+msgstr "Ignorer"
+
+msgid "Unignore"
+msgstr "Ne plus ignorer"
+
+msgid "ignored"
+msgstr "ignoré"
+
+msgid "{1} · ignored"
+msgstr "{1} · ignoré"
+
+msgid "Removed buildings"
+msgstr "Bâtiments retirés"
+
+msgid "Take all"
+msgstr "Tout prendre"
+
+msgid "Take 1"
+msgstr "Prendre 1"
+
+msgid "Dismiss"
+msgstr "Fermer"
+
+msgid "No items left to claim."
+msgstr "Aucun objet à récupérer."
+
+msgid "Select a character first."
+msgstr "Sélectionnez d'abord un personnage."
+
+msgid "No room in inventory."
+msgstr "Plus de place dans l'inventaire."
+
+msgid "{1,num} building removed"
+msgid_plural "{1,num} buildings removed"
+msgstr[0] "{1,num} bâtiment retiré"
+msgstr[1] "{1,num} bâtiments retirés"
+
+msgid "{1,num} item to claim"
+msgid_plural "{1,num} items to claim"
+msgstr[0] "{1,num} objet à récupérer"
+msgstr[1] "{1,num} objets à récupérer"
+
+msgid "{1,num} of your buildings was removed by an admin. Click the banner at the top to claim the ingredients."
+msgid_plural "{1,num} of your buildings were removed by an admin. Click the banner at the top to claim the ingredients."
+msgstr[0] "{1,num} de vos bâtiments a été retiré par un admin. Cliquez sur la bannière en haut pour récupérer les matériaux."
+msgstr[1] "{1,num} de vos bâtiments ont été retirés par un admin. Cliquez sur la bannière en haut pour récupérer les matériaux."
+
+msgid "{1,num} of your buildings was removed by an admin."
+msgid_plural "{1,num} of your buildings were removed by an admin."
+msgstr[0] "{1,num} de vos bâtiments a été retiré par un admin."
+msgstr[1] "{1,num} de vos bâtiments ont été retirés par un admin."
+
+msgid "Decay:"
+msgstr "Dégradation :"
+
+msgid "{1,num} game hrs"
+msgstr "{1,num} h de jeu"
+
+msgid "Decays after {1,num} in-game hours if placed outside a building or outpost."
+msgstr "Disparaît après {1,num} heures de jeu s'il est placé hors d'un bâtiment ou d'un avant-poste."
+
+msgid "Will decay in {1,num} game hrs (outside building/outpost)"
+msgstr "Disparaîtra dans {1,num} h de jeu (hors bâtiment/avant-poste)"
+
+msgid "Decays in {1} of in-game time unless inside a building or outpost."
+msgstr "Disparaît dans {1} de temps de jeu sauf s'il est dans un bâtiment ou un avant-poste."
+
+msgid "Empty build plan expires in {1} of in-game time unless materials are delivered or building starts."
+msgstr "Le plan vide expire dans {1} de temps de jeu sauf si des matériaux sont livrés ou si la construction commence."
+
+msgid "This container will decay in {1} of in-game time, along with anything inside."
+msgstr "Ce conteneur disparaîtra dans {1} de temps de jeu avec tout son contenu."
+
+msgid "Decay warning: {1} left (in-game)"
+msgstr "Alerte dégradation : {1} restant (jeu)"
+
+msgid "Decay warning: {1} left"
+msgstr "Alerte dégradation : {1} restant"
+
+msgid "Removed when the timer reaches zero."
+msgstr "Supprimé lorsque le compteur atteint zéro."
+
+msgid "Outpost upkeep"
+msgstr "Entretien d'avant-poste"
+
+msgid "{1,num}/{2,num}/{3,num}/{4,num}"
+msgstr "{1,num}/{2,num}/{3,num}/{4,num}"
+
+msgid "Outposts, Upkeep & Expiry"
+msgstr "Avant-postes, entretien et expiration"
+
+msgid "Active player outposts pay daily upkeep by tier at midnight while online (no debt; check Plots -> Fee ledger). Standalone camp items, standalone furniture outside buildings or outposts, and empty build plans expire after 72 in-game hours once vacant, including containers and their contents. Dissolved clan ruins expire after 72 real hours if unclaimed, empty outposts are removed, and servers can auto-dismantle inactive solo factions' buildings into a claimable stash."
+msgstr "Les avant-postes actifs paient un entretien quotidien selon leur niveau à minuit lorsque vous êtes en ligne (sans dette ; voir Parcelles -> Registre des frais). Les objets de campement, les meubles isolés hors bâtiment ou avant-poste et les plans vides expirent après 72 heures de jeu sans occupation, conteneurs et contenu inclus. Les ruines de clans dissous expirent après 72 heures réelles si non réclamées, les avant-postes vides sont supprimés et les serveurs peuvent démonter les bâtiments de factions solo inactives dans une réserve récupérable."
+
+msgid "Prosthetic unarmed damage bonus"
+msgstr "Bonus de dégâts à mains nues des prothèses"
+
+msgid "Fitted prosthetics add their unarmed damage bonus to martial arts attacks. In the game the stat is shown on the item tooltip but never applied."
+msgstr "Les prothèses équipées ajoutent leur bonus de dégâts à mains nues aux attaques d'arts martiaux. Dans le jeu, cette statistique apparaît dans l'infobulle de l'objet mais n'est jamais appliquée."
+
+msgid "Player dogs play near their squad and obey Hold"
+msgstr "Vos chiens jouent près de l'escouade et respectent TENIR"
+
+msgid "Your dogs run in short legs round the nearest squad mate when they play with a severed limb, and on Hold they leave limbs alone. In the game they run off far with a limb, whatever their orders."
+msgstr "Vos chiens courent sur de courtes distances autour du coéquipier le plus proche quand ils jouent avec un membre tranché, et avec l'ordre TENIR ils laissent les membres tranquilles. Dans le jeu, ils partent loin avec, quels que soient leurs ordres."
+
+msgid "Workers skip leftovers that don't fit"
+msgstr "Les ouvriers laissent les restes trop encombrants"
+
+msgid "At a full bench a worker whose pack has no room for a leftover ingredient leaves it there and takes the finished item instead, so the work goes on. In the game the worker keeps going for the leftover and the bench stands still."
+msgstr "À un établi plein, un ouvrier qui n'a pas la place pour un ingrédient restant le laisse et prend l'objet terminé, et le travail continue. Dans le jeu, il s'obstine à vouloir prendre le reste et l'établi reste à l'arrêt."
+
+msgid "Reset controls"
+msgstr "Réinitialiser les commandes"
+
+msgid "Reset controls?"
+msgstr "Réinitialiser les commandes ?"
+
+msgid "Restore all camera settings, mouse options and key bindings to their defaults?"
+msgstr "Restaurer tous les réglages de caméra, options de souris et raccourcis clavier à leurs valeurs par défaut ?"
+
+msgid "Controls restored to defaults."
+msgstr "Commandes restaurées aux valeurs par défaut."
+
+msgid "Active player outposts pay daily upkeep by tier at midnight (no debt; check Plots -> Fee ledger). Standalone camp items, standalone furniture outside buildings or outposts, and empty build plans expire after 72 in-game hours once vacant, including containers and their contents. Dissolved clan ruins expire after 72 real hours if unclaimed, empty outposts are removed, and servers can auto-dismantle inactive solo factions' buildings into a claimable stash."
+msgstr "Les avant-postes actifs paient un entretien quotidien selon leur niveau à minuit (sans dette ; voir Parcelles -> Registre des frais). Les objets de campement, les meubles isolés hors bâtiment ou avant-poste et les plans vides expirent après 72 heures de jeu sans occupation, conteneurs et contenu inclus. Les ruines de clans dissous expirent après 72 heures réelles si non réclamées, les avant-postes vides sont supprimés et les serveurs peuvent démonter les bâtiments de factions solo inactives dans une réserve récupérable."
+
+msgid "You restarted less than five minutes ago. You can restart again in {1,num} seconds."
+msgstr "Vous avez recommencé il y a moins de cinq minutes. Vous pourrez recommencer dans {1,num} secondes."
+
+msgid "Meitou needs MoltenVK"
+msgstr "Meitou a besoin de MoltenVK"
+
+msgid "To draw with Vulkan on this Mac, Meitou needs MoltenVK and the Vulkan loader, and at least one of them is not installed. Run '{1}' in a terminal, then try again. The command needs Homebrew (brew.sh)."
+msgstr "Pour dessiner avec Vulkan sur ce Mac, Meitou a besoin de MoltenVK et du chargeur Vulkan, et au moins l'un des deux n'est pas installé. Lancez '{1}' dans un terminal, puis réessayez. La commande nécessite Homebrew (brew.sh)."
+
+msgid "Copy command"
+msgstr "Copier la commande"
+
+msgid "Remove the old Intel builds of Meitou?"
+msgstr "Retirer les anciens builds Intel de Meitou ?"
+
+msgid "The launcher now uses the Apple silicon builds on this Mac and no longer starts these Intel ones. Removing them frees {1}; saves and settings stay."
+msgstr "Sur ce Mac, le lanceur utilise désormais les builds pour Apple Silicon et ne démarre plus ces builds Intel. Les retirer libère {1} ; les sauvegardes et les réglages sont conservés."
+
+msgid "Keep"
+msgstr "Garder"
+
+# Dedicated server dashboard (Meitou.Game/Administration/index.html).
+msgctxt "admin"
+msgid "Meitou · Server"
+msgstr "Meitou · Serveur"
+
+msgctxt "admin"
+msgid "Server"
+msgstr "Serveur"
+
+msgctxt "admin"
+msgid "Overview"
+msgstr "Aperçu"
+
+msgctxt "admin"
+msgid "Economy"
+msgstr "Économie"
+
+msgctxt "admin"
+msgid "Map"
+msgstr "Carte"
+
+msgctxt "admin"
+msgid "Chat"
+msgstr "Discussion"
+
+msgctxt "admin"
+msgid "Players"
+msgstr "Joueurs"
+
+msgctxt "admin"
+msgid "History"
+msgstr "Historique"
+
+msgctxt "admin"
+msgid "Language"
+msgstr "Langue"
+
+msgctxt "admin"
+msgid "Connecting…"
+msgstr "Connexion…"
+
+msgctxt "admin"
+msgid "Server load"
+msgstr "Charge du serveur"
+
+msgctxt "admin"
+msgid "Chart history"
+msgstr "Période du graphique"
+
+msgctxt "admin"
+msgid "Loop work is a running average of simulation, replication capture and other main-thread work."
+msgstr "La durée de boucle est la moyenne glissante du temps de simulation, de capture des données à répliquer et des autres tâches du fil principal."
+
+msgctxt "admin"
+msgid "Loop work / tick"
+msgstr "Durée de boucle par tick"
+
+msgctxt "admin"
+msgid "Simulation / tick"
+msgstr "Simulation par tick"
+
+msgctxt "admin"
+msgid "Effective game speed"
+msgstr "Vitesse de jeu effective"
+
+msgctxt "admin"
+msgid "Player updates / s"
+msgstr "Mises à jour des joueurs/s"
+
+msgctxt "admin"
+msgid "10 s samples"
+msgstr "Mesures toutes les 10 s"
+
+msgctxt "admin"
+msgid "Cadence threshold, 1x reference or send target"
+msgstr "Seuil de cadence, référence à 1× ou cible d’envoi"
+
+msgctxt "admin"
+msgid "Slowshift"
+msgstr "Mode ralenti"
+
+msgctxt "admin"
+msgid "Collecting live stats…"
+msgstr "Collecte des données en direct…"
+
+msgctxt "admin"
+msgid "Live stats refresh twice a second. Tick and send rates average the current 10 s interval. Process rates cover five seconds."
+msgstr "Actualisation deux fois par seconde. Les fréquences des ticks et des envois sont calculées sur les 10 s en cours, celles du processus sur 5 s."
+
+msgctxt "admin"
+msgid "Economy & reconciliation"
+msgstr "Économie et rapprochement"
+
+msgctxt "admin"
+msgid "Economy window"
+msgstr "Période économique"
+
+msgctxt "admin"
+msgid "Refresh"
+msgstr "Actualiser"
+
+msgctxt "admin"
+msgid "Loading economy statistics…"
+msgstr "Chargement des statistiques économiques…"
+
+msgctxt "admin"
+msgid "Circulating player cats"
+msgstr "Cats des joueurs en circulation"
+
+msgctxt "admin"
+msgid "Daily inflows vs outflows"
+msgstr "Entrées et sorties par jour"
+
+msgctxt "admin"
+msgid "Olive shows inflows and coral shows outflows. Data is kept for 30 real days (UTC), even after restarts."
+msgstr "Le vert olive indique les entrées et le corail les sorties. Les données sont conservées 30 jours réels (UTC), même après redémarrage."
+
+msgctxt "admin"
+msgid "Player GDP"
+msgstr "PIB des joueurs"
+
+msgctxt "admin"
+msgid "Player factions only (NPCs excluded). Fixed-price output minus inputs. Imports and exports mean player counter trade and do not count toward GDP."
+msgstr "Factions de joueurs uniquement, sans PNJ. Production moins consommations intermédiaires à prix fixes. Les importations et exportations aux comptoirs des joueurs sont exclues du PIB."
+
+msgctxt "admin"
+msgid "Loading player GDP…"
+msgstr "Chargement du PIB des joueurs…"
+
+msgctxt "admin"
+msgid "Daily player GDP trend (UTC)"
+msgstr "Évolution quotidienne du PIB des joueurs (UTC)"
+
+msgctxt "admin"
+msgid "Olive bars show gains. Coral bars show losses."
+msgstr "Le vert olive indique les gains et le corail les pertes."
+
+msgctxt "admin"
+msgid "Faction leaderboard & industry breakdown"
+msgstr "Classement des factions et détail par secteur"
+
+msgctxt "admin"
+msgid "* Player counter trade only. Excluded from GDP."
+msgstr "* Échanges aux comptoirs des joueurs uniquement. Hors PIB."
+
+msgctxt "admin"
+msgid "Flows by source"
+msgstr "Flux par source"
+
+msgctxt "admin"
+msgid "Trading volumes"
+msgstr "Volumes des échanges"
+
+msgctxt "admin"
+msgid "Mutually exclusive channels (no double counting). Buyback reversals are shown separately from fresh trades."
+msgstr "Chaque échange compte dans un seul canal. Les annulations par rachat sont séparées des nouvelles transactions."
+
+msgctxt "admin"
+msgid "Wealth distribution"
+msgstr "Répartition des richesses"
+
+msgctxt "admin"
+msgid "Active factions"
+msgstr "Factions actives"
+
+msgctxt "admin"
+msgid "Top items by net cashflow"
+msgstr "Objets par flux de trésorerie net"
+
+msgctxt "admin"
+msgid "Unusual wealth growth alerts"
+msgstr "Alertes de croissance inhabituelle du patrimoine"
+
+msgctxt "admin"
+msgid "World map"
+msgstr "Carte du monde"
+
+msgctxt "admin"
+msgid "Expand"
+msgstr "Agrandir"
+
+msgctxt "admin"
+msgid "Zoom out"
+msgstr "Zoom arrière"
+
+msgctxt "admin"
+msgid "Fit"
+msgstr "Ajuster"
+
+msgctxt "admin"
+msgid "Zoom in"
+msgstr "Zoom avant"
+
+msgctxt "admin"
+msgid "Click to centre, drag to pan, scroll to zoom. Brass markers show cameras."
+msgstr "Cliquez pour centrer, faites glisser pour déplacer et utilisez la molette pour zoomer. Les repères couleur laiton indiquent les caméras."
+
+msgctxt "admin"
+msgid "Map layers"
+msgstr "Couches de la carte"
+
+msgctxt "admin"
+msgid "Player towns"
+msgstr "Villes des joueurs"
+
+msgctxt "admin"
+msgid "Owned city buildings"
+msgstr "Bâtiments possédés en ville"
+
+msgctxt "admin"
+msgid "Filter map markers by name"
+msgstr "Filtrer les repères de la carte par nom"
+
+msgctxt "admin"
+msgid "Filter markers by name"
+msgstr "Filtrer les repères par nom"
+
+msgctxt "admin"
+msgid "Player property"
+msgstr "Propriétés des joueurs"
+
+msgctxt "admin"
+msgid "Abandoned only"
+msgstr "Propriétés abandonnées uniquement"
+
+msgctxt "admin"
+msgid "Minimum inactive days"
+msgstr "Jours d’inactivité minimum"
+
+msgctxt "admin"
+msgid "Abandoned means the clan dissolved. Unknown activity is excluded when a minimum is set."
+msgstr "Une propriété est abandonnée si le clan est dissous. Un minimum exclut les propriétés dont l’activité est inconnue."
+
+msgctxt "admin"
+msgid "Server chat"
+msgstr "Discussion du serveur"
+
+msgctxt "admin"
+msgid "Last 100 messages"
+msgstr "100 derniers messages"
+
+msgctxt "admin"
+msgid "Show chat channels"
+msgstr "Afficher les canaux de discussion"
+
+msgctxt "admin"
+msgid "Global"
+msgstr "Général"
+
+msgctxt "admin"
+msgid "Trade"
+msgstr "Commerce"
+
+msgctxt "admin"
+msgid "Faction"
+msgstr "Faction"
+
+msgctxt "admin"
+msgid "Local"
+msgstr "Local"
+
+msgctxt "admin"
+msgid "Coalition"
+msgstr "Coalition"
+
+msgctxt "admin"
+msgid "Other"
+msgstr "Autres"
+
+msgctxt "admin"
+msgid "New messages ↓"
+msgstr "Nouveaux messages ↓"
+
+msgctxt "admin"
+msgid "Announcement"
+msgstr "Annonce"
+
+msgctxt "admin"
+msgid "Announce to everyone"
+msgstr "Faire une annonce à tous"
+
+msgctxt "admin"
+msgid "Send"
+msgstr "Envoyer"
+
+msgctxt "admin"
+msgid "Online now"
+msgstr "En ligne maintenant"
+
+msgctxt "admin"
+msgid "Filter online players"
+msgstr "Filtrer les joueurs en ligne"
+
+msgctxt "admin"
+msgid "Find a player or faction"
+msgstr "Trouver un joueur ou une faction"
+
+msgctxt "admin"
+msgid "Filter players"
+msgstr "Filtrer les joueurs"
+
+msgctxt "admin"
+msgid "Search players and factions"
+msgstr "Rechercher des joueurs et factions"
+
+msgctxt "admin"
+msgid "Connection status"
+msgstr "État de connexion"
+
+msgctxt "admin"
+msgid "All players"
+msgstr "Tous les joueurs"
+
+msgctxt "admin"
+msgid "Online"
+msgstr "En ligne"
+
+msgctxt "admin"
+msgid "Away"
+msgstr "Hors ligne"
+
+msgctxt "admin"
+msgid "Bans"
+msgstr "Bannissements"
+
+msgctxt "admin"
+msgid "Warnings"
+msgstr "Avertissements"
+
+msgctxt "admin"
+msgid "Server saves"
+msgstr "Sauvegardes du serveur"
+
+msgctxt "admin"
+msgid "Save current world"
+msgstr "Enregistrer le monde actuel"
+
+msgctxt "admin"
+msgid "Save name"
+msgstr "Nom de la sauvegarde"
+
+msgctxt "admin"
+msgid "Save"
+msgstr "Enregistrer"
+
+msgctxt "admin"
+msgid "Load or import a saved world"
+msgstr "Charger ou importer un monde sauvegardé"
+
+msgctxt "admin"
+msgid "Saved worlds"
+msgstr "Mondes sauvegardés"
+
+msgctxt "admin"
+msgid "Load"
+msgstr "Charger"
+
+msgctxt "admin"
+msgid "Import..."
+msgstr "Importer…"
+
+msgctxt "admin"
+msgid "Download"
+msgstr "Télécharger"
+
+msgctxt "admin"
+msgid "Upload save (.zip)"
+msgstr "Envoyer une sauvegarde (.zip)"
+
+msgctxt "admin"
+msgid "Save archive (.zip)"
+msgstr "Archive de sauvegarde (.zip)"
+
+msgctxt "admin"
+msgid "Uploaded save name"
+msgstr "Nom de la sauvegarde envoyée"
+
+msgctxt "admin"
+msgid "Upload"
+msgstr "Envoyer"
+
+msgctxt "admin"
+msgid "Console"
+msgstr "Console"
+
+msgctxt "admin"
+msgid "Status"
+msgstr "État"
+
+msgctxt "admin"
+msgid "Saves"
+msgstr "Sauvegardes"
+
+msgctxt "admin"
+msgid "Help"
+msgstr "Aide"
+
+msgctxt "admin"
+msgid "Command"
+msgstr "Commande"
+
+msgctxt "admin"
+msgid "Enter a server command"
+msgstr "Saisir une commande serveur"
+
+msgctxt "admin"
+msgid "Run"
+msgstr "Exécuter"
+
+msgctxt "admin"
+msgid "Run “help” to list commands."
+msgstr "Exécutez « help » pour afficher les commandes."
+
+msgctxt "admin"
+msgid "Character history"
+msgstr "Historique des personnages"
+
+msgctxt "admin"
+msgid "Player characters across server sessions. Select a name to follow that character."
+msgstr "Personnages des joueurs sur l’ensemble des sessions du serveur. Sélectionnez un nom pour suivre ce personnage."
+
+msgctxt "admin"
+msgid "Name, faction, ID or event"
+msgstr "Nom, faction, ID ou événement"
+
+msgctxt "admin"
+msgid "Search history"
+msgstr "Rechercher dans l’historique"
+
+msgctxt "admin"
+msgid "Event type"
+msgstr "Type d’événement"
+
+msgctxt "admin"
+msgid "All events"
+msgstr "Tous les événements"
+
+msgctxt "admin"
+msgid "Task"
+msgstr "Tâche"
+
+msgctxt "admin"
+msgid "Combat"
+msgstr "Combat"
+
+msgctxt "admin"
+msgid "Health"
+msgstr "Santé"
+
+msgctxt "admin"
+msgid "Death"
+msgstr "Mort"
+
+msgctxt "admin"
+msgid "Name"
+msgstr "Nom"
+
+msgctxt "admin"
+msgid "Observed"
+msgstr "Première observation"
+
+msgctxt "admin"
+msgid "Search"
+msgstr "Rechercher"
+
+msgctxt "admin"
+msgid "Clear"
+msgstr "Effacer"
+
+msgctxt "admin"
+msgid "Latest"
+msgstr "Plus récents"
+
+msgctxt "admin"
+msgid "Older"
+msgstr "Plus anciens"
+
+msgctxt "admin"
+msgid "Minutes (0 permanent)"
+msgstr "Minutes (0 = définitif)"
+
+msgctxt "admin"
+msgid "Reason"
+msgstr "Motif"
+
+msgctxt "admin"
+msgid "Confirm"
+msgstr "Confirmer"
+
+msgctxt "admin"
+msgid "Cancel"
+msgstr "Annuler"
+
+msgctxt "admin"
+msgid "Are you sure?"
+msgstr "Confirmer cette action ?"
+
+msgctxt "admin"
+msgid "Import save"
+msgstr "Importer la sauvegarde"
+
+msgctxt "admin"
+msgid "Starts a fresh world for every player, keeping all player factions and the selected data. Unsaved progress will be lost."
+msgstr "Crée un nouveau monde pour tous les joueurs en conservant toutes les factions de joueurs et les données sélectionnées. La progression non enregistrée sera perdue."
+
+msgctxt "admin"
+msgid "Reset squad positions (near The Hub)"
+msgstr "Réinitialiser les positions des escouades (près du Hub)"
+
+msgctxt "admin"
+msgid "Import Buildings"
+msgstr "Importer les bâtiments"
+
+msgctxt "admin"
+msgid "Import Research"
+msgstr "Importer les recherches"
+
+msgctxt "admin"
+msgid "Import Dead NPCs"
+msgstr "Importer les PNJ morts"
+
+msgctxt "admin"
+msgid "Import Relations"
+msgstr "Importer les relations"
+
+msgctxt "admin"
+msgid "Import"
+msgstr "Importer"
+
+msgctxt "admin"
+msgid "Server unreachable."
+msgstr "Serveur inaccessible."
+
+msgctxt "admin"
+msgid "Request failed ({1})"
+msgstr "Échec de la requête ({1})"
+
+msgctxt "admin"
+msgid "No saved worlds"
+msgstr "Aucun monde sauvegardé"
+
+msgctxt "admin"
+msgid "Could not retrieve saves. Try Refresh."
+msgstr "Impossible de récupérer les sauvegardes. Actualisez la liste."
+
+msgctxt "admin"
+msgid "Saved “{1}”."
+msgstr "« {1} » enregistré."
+
+msgctxt "admin"
+msgid "Loading “{1}”…"
+msgstr "Chargement de « {1} »…"
+
+msgctxt "admin"
+msgid "Import requested."
+msgstr "Importation demandée."
+
+msgctxt "admin"
+msgid "No reply. Check server status before retrying."
+msgstr "Aucune réponse. Vérifiez l’état du serveur avant de réessayer."
+
+msgctxt "admin"
+msgid "Load “{1}”? Unsaved progress will be lost for everyone."
+msgstr "Charger « {1} » ? Tous les joueurs perdront leur progression non enregistrée."
+
+msgctxt "admin"
+msgid "Save “{1}”? An existing save with this name will be overwritten."
+msgstr "Enregistrer sous « {1} » ? Toute sauvegarde du même nom sera écrasée."
+
+msgctxt "admin"
+msgid "Requesting load..."
+msgstr "Demande de chargement…"
+
+msgctxt "admin"
+msgid "Saving..."
+msgstr "Enregistrement…"
+
+msgctxt "admin"
+msgid "Import “{1}”? Unsaved progress will be lost for everyone."
+msgstr "Importer « {1} » ? Tous les joueurs perdront leur progression non enregistrée."
+
+msgctxt "admin"
+msgid "Requesting import..."
+msgstr "Demande d’importation…"
+
+msgctxt "admin"
+msgid "Import “{1}”?"
+msgstr "Importer « {1} » ?"
+
+msgctxt "admin"
+msgid "Replace “{1}” with “{2}”? The existing save will be overwritten."
+msgstr "Remplacer « {1} » par « {2} » ? La sauvegarde existante sera écrasée."
+
+msgctxt "admin"
+msgid "Replace"
+msgstr "Remplacer"
+
+msgctxt "admin"
+msgid "Uploading..."
+msgstr "Envoi en cours…"
+
+msgctxt "admin"
+msgid "Uploading... {1}"
+msgstr "Envoi en cours… {1}"
+
+msgctxt "admin"
+msgid "{1} MB"
+msgstr "{1} Mo"
+
+msgctxt "admin"
+msgid "Upload failed ({1})."
+msgstr "Échec de l’envoi ({1})."
+
+msgctxt "admin"
+msgid "Uploaded “{1}”."
+msgstr "« {1} » envoyé."
+
+msgctxt "admin"
+msgid "Upload failed. Check connection and try again."
+msgstr "Échec de l’envoi. Vérifiez votre connexion et réessayez."
+
+msgctxt "admin"
+msgid "Working..."
+msgstr "Traitement en cours…"
+
+msgctxt "admin"
+msgid "Kick {1} for 10 minutes?"
+msgstr "Expulser {1} pendant 10 minutes ?"
+
+msgctxt "admin"
+msgid "Ban {1}?"
+msgstr "Bannir {1} ?"
+
+msgctxt "admin"
+msgid "Warn {1}?"
+msgstr "Avertir {1} ?"
+
+msgctxt "admin"
+msgid "{1} ms"
+msgstr "{1} ms"
+
+msgctxt "admin"
+msgid "Unmute"
+msgstr "Réactiver le chat"
+
+msgctxt "admin"
+msgid "Mute"
+msgstr "Couper le chat"
+
+msgctxt "admin"
+msgid "Kick"
+msgstr "Expulser"
+
+msgctxt "admin"
+msgid "Warn"
+msgstr "Avertir"
+
+msgctxt "admin"
+msgid "Ban"
+msgstr "Bannir"
+
+msgctxt "admin"
+msgid "by {1}"
+msgstr "par {1}"
+
+msgctxt "admin"
+msgid "Confirmed {1}"
+msgstr "Confirmé le {1}"
+
+msgctxt "admin"
+msgid "Not confirmed yet"
+msgstr "En attente de confirmation"
+
+msgctxt "admin"
+msgid "Warnings · {1}"
+msgstr "Avertissements · {1}"
+
+msgctxt "admin"
+msgid "No warnings for this player"
+msgstr "Aucun avertissement pour ce joueur"
+
+msgctxt "admin"
+msgid "No warnings"
+msgstr "Aucun avertissement"
+
+msgctxt "admin"
+msgid "Permanent"
+msgstr "Définitif"
+
+msgctxt "admin"
+msgid "Unban"
+msgstr "Débannir"
+
+msgctxt "admin"
+msgid "This player is an admin of this server"
+msgstr "Ce joueur est administrateur de ce serveur"
+
+msgctxt "admin"
+msgid "This player is carrying a Meitou weapon"
+msgstr "Ce joueur porte une arme Meitou"
+
+msgctxt "admin"
+msgid "No messages in the selected channels"
+msgstr "Aucun message dans les canaux sélectionnés"
+
+msgctxt "admin"
+msgid "Select a channel to see messages"
+msgstr "Sélectionnez un canal pour voir les messages"
+
+msgctxt "admin"
+msgid "Collapse"
+msgstr "Réduire"
+
+msgctxt "admin"
+msgid "Map texture unavailable"
+msgstr "Texture de la carte indisponible"
+
+msgctxt "admin"
+msgid "unknown activity"
+msgstr "activité inconnue"
+
+msgctxt "admin"
+msgid "seen just now"
+msgstr "en ligne à l’instant"
+
+msgctxt "admin"
+msgid "abandoned"
+msgstr "à l’abandon"
+
+msgctxt "admin"
+msgid "Factions: {1}"
+msgstr "Factions : {1}"
+
+msgctxt "admin"
+msgid "{1} (camera)"
+msgstr "{1} (caméra)"
+
+msgctxt "admin"
+msgid "{1} (character)"
+msgstr "{1} (personnage)"
+
+msgctxt "admin"
+msgid "No matching property."
+msgstr "Aucune propriété correspondante."
+
+msgctxt "admin"
+msgid "Property upkeep"
+msgstr "Entretien foncier"
+
+msgctxt "admin"
+msgid "Building upkeep"
+msgstr "Entretien des bâtiments"
+
+msgctxt "admin"
+msgid "Gross sales"
+msgstr "Ventes brutes"
+
+msgctxt "admin"
+msgid "Shop fees"
+msgstr "Frais de boutique"
+
+msgctxt "admin"
+msgid "Sales tax paid"
+msgstr "Taxe de vente versée"
+
+msgctxt "admin"
+msgid "Shop proceeds"
+msgstr "Recettes nettes"
+
+msgctxt "admin"
+msgid "Tax income"
+msgstr "Taxes perçues"
+
+msgctxt "admin"
+msgid "{1} (today, cats) {2}"
+msgstr "{1} (aujourd’hui, cats) {2}"
+
+msgctxt "admin"
+msgid "Player town"
+msgstr "Ville de joueur"
+
+msgctxt "admin"
+msgid "Admin"
+msgstr "Admin"
+
+msgctxt "admin"
+msgid "Idle"
+msgstr "Inactif"
+
+msgctxt "admin"
+msgid "Wander"
+msgstr "Errer"
+
+msgctxt "admin"
+msgid "Move to destination"
+msgstr "Aller à destination"
+
+msgctxt "admin"
+msgid "Follow"
+msgstr "Suivre"
+
+msgctxt "admin"
+msgid "Attack"
+msgstr "Attaquer"
+
+msgctxt "admin"
+msgid "Treat wounds"
+msgstr "Soigner les blessures"
+
+msgctxt "admin"
+msgid "Rest"
+msgstr "Se reposer"
+
+msgctxt "admin"
+msgid "Pick up"
+msgstr "Porter un personnage"
+
+msgctxt "admin"
+msgid "Put down"
+msgstr "Poser au sol"
+
+msgctxt "admin"
+msgid "Loot"
+msgstr "Piller"
+
+msgctxt "admin"
+msgid "Stealth knockout"
+msgstr "Assommer furtivement"
+
+msgctxt "admin"
+msgid "Construct building"
+msgstr "Construire un bâtiment"
+
+msgctxt "admin"
+msgid "Dismantle"
+msgstr "Démonter"
+
+msgctxt "admin"
+msgid "Deliver materials"
+msgstr "Livrer des matériaux"
+
+msgctxt "admin"
+msgid "Operate machine"
+msgstr "Utiliser une machine"
+
+msgctxt "admin"
+msgid "Haul"
+msgstr "Transporter"
+
+msgctxt "admin"
+msgid "Prospect"
+msgstr "Prospecter"
+
+msgctxt "admin"
+msgid "Fetch materials"
+msgstr "Chercher des matériaux"
+
+msgctxt "admin"
+msgid "Sleep"
+msgstr "Dormir"
+
+msgctxt "admin"
+msgid "Talk"
+msgstr "Parler"
+
+msgctxt "admin"
+msgid "Dead"
+msgstr "Mort"
+
+msgctxt "admin"
+msgid "Unconscious"
+msgstr "Inconscient"
+
+msgctxt "admin"
+msgid "In combat"
+msgstr "En combat"
+
+msgctxt "admin"
+msgid "Conscious"
+msgstr "Conscient"
+
+msgctxt "admin"
+msgid "Died"
+msgstr "Décès"
+
+msgctxt "admin"
+msgid "Lost consciousness"
+msgstr "Perte de connaissance"
+
+msgctxt "admin"
+msgid "Regained consciousness"
+msgstr "Reprise de connaissance"
+
+msgctxt "admin"
+msgid "Entered combat"
+msgstr "Début du combat"
+
+msgctxt "admin"
+msgid "Left combat"
+msgstr "Fin du combat"
+
+msgctxt "admin"
+msgid "Renamed from {1}"
+msgstr "Ancien nom : {1}"
+
+msgctxt "admin"
+msgid "day {1} {2} tick {3}"
+msgstr "jour {1}, {2}, tick {3}"
+
+msgctxt "admin"
+msgid "No matching events"
+msgstr "Aucun événement correspondant"
+
+msgctxt "admin"
+msgid "{1} shown"
+msgstr "Affichés : {1}"
+
+msgctxt "admin"
+msgid "History unavailable. Try again."
+msgstr "Historique indisponible. Réessayez."
+
+msgctxt "admin"
+msgid "No players found"
+msgstr "Aucun joueur trouvé"
+
+msgctxt "admin"
+msgid "{1} of {2}"
+msgstr "{1} sur {2}"
+
+msgctxt "admin"
+msgid "{1} online"
+msgstr "{1} en ligne"
+
+msgctxt "admin"
+msgid "No active bans"
+msgstr "Aucun bannissement en cours"
+
+msgctxt "admin"
+msgid "Disconnected · retrying"
+msgstr "Déconnecté · reconnexion"
+
+msgctxt "admin"
+msgid "Collecting the first samples"
+msgstr "Collecte des premiers échantillons"
+
+msgctxt "admin"
+msgid "{1} ms at 1x"
+msgstr "{1} ms à 1×"
+
+msgctxt "admin"
+msgid "No ticks"
+msgstr "Aucun tick"
+
+msgctxt "admin"
+msgid "{1} ms simulation per tick"
+msgstr "Simulation par tick : {1} ms"
+
+msgctxt "admin"
+msgid "{1} (slowshift)"
+msgstr "{1} (mode ralenti)"
+
+msgctxt "admin"
+msgid "{1}x effective speed"
+msgstr "Vitesse réelle : {1}×"
+
+msgctxt "admin"
+msgid "Updates per second: {1}"
+msgstr "Mises à jour par seconde : {1}"
+
+msgctxt "admin"
+msgid "Players: {1}"
+msgstr "Joueurs : {1}"
+
+msgctxt "admin"
+msgid "{1} ms loop work per tick"
+msgstr "Travail de la boucle par tick : {1} ms"
+
+msgctxt "admin"
+msgid "{1} ms cadence threshold"
+msgstr "Seuil de cadence : {1} ms"
+
+msgctxt "admin"
+msgid "Cadence threshold"
+msgstr "Seuil de cadence"
+
+msgctxt "admin"
+msgid "Smoothed loop work per tick and active threshold in milliseconds"
+msgstr "Travail lissé de la boucle par tick et seuil actif en millisecondes"
+
+msgctxt "admin"
+msgid "Budget at 1x"
+msgstr "Budget temps à 1×"
+
+msgctxt "admin"
+msgid "Simulation time per tick in milliseconds"
+msgstr "Temps de simulation par tick en millisecondes"
+
+msgctxt "admin"
+msgid "Game seconds advanced per real second"
+msgstr "Secondes de jeu par seconde réelle"
+
+msgctxt "admin"
+msgid "{1} a second"
+msgstr "{1} par seconde"
+
+msgctxt "admin"
+msgid "Updates sent to the players a second"
+msgstr "Mises à jour envoyées aux joueurs par seconde"
+
+msgctxt "admin"
+msgid "Inputs"
+msgstr "Entrées"
+
+msgctxt "admin"
+msgid "Grid"
+msgstr "Grille"
+
+msgctxt "admin"
+msgid "Sight"
+msgstr "Vision"
+
+msgctxt "admin"
+msgid "Schedule"
+msgstr "Planification"
+
+msgctxt "admin"
+msgid "Think"
+msgstr "Réflexion"
+
+msgctxt "admin"
+msgid "Move"
+msgstr "Déplacement"
+
+msgctxt "admin"
+msgid "Act"
+msgstr "Action"
+
+msgctxt "admin"
+msgid "Commit"
+msgstr "Validation"
+
+msgctxt "admin"
+msgid "Slow world"
+msgstr "Monde à basse fréquence"
+
+msgctxt "admin"
+msgid "Publish"
+msgstr "Publication"
+
+msgctxt "admin"
+msgid "{1}: {2} ms a tick, {3}% of the tick"
+msgstr "{1} : {2} ms par tick, soit {3} % du tick"
+
+msgctxt "admin"
+msgid "{1} GB"
+msgstr "{1} Go"
+
+msgctxt "admin"
+msgid "{1} d {2} h"
+msgstr "{1} j {2} h"
+
+msgctxt "admin"
+msgid "{1} h {2} min"
+msgstr "{1} h {2} min"
+
+msgctxt "admin"
+msgid "{1} min {2} s"
+msgstr "{1} min {2} s"
+
+msgctxt "admin"
+msgid "Step every {1} ticks"
+msgstr "Tous les {1} ticks"
+
+msgctxt "admin"
+msgid "Step every tick"
+msgstr "À chaque tick"
+
+msgctxt "admin"
+msgid "Active characters taking a step covering {1} ticks"
+msgstr "Personnages actifs dont chaque étape couvre {1} ticks"
+
+msgctxt "admin"
+msgid "Active characters updated every tick"
+msgstr "Personnages actifs mis à jour à chaque tick"
+
+msgctxt "admin"
+msgid "Reduced background work"
+msgstr "Activité de fond réduite"
+
+msgctxt "admin"
+msgid "Normal"
+msgstr "Normal"
+
+msgctxt "admin"
+msgid "Resume normal cadence"
+msgstr "Reprendre la cadence normale"
+
+msgctxt "admin"
+msgid "Enter Slowshift"
+msgstr "Activer le mode ralenti"
+
+msgctxt "admin"
+msgid "Restore background work"
+msgstr "Rétablir l’activité de fond"
+
+msgctxt "admin"
+msgid "Reduce background work"
+msgstr "Réduire l’activité de fond"
+
+msgctxt "admin"
+msgid "{1} below {2} ms for {3} s"
+msgstr "{1} sous {2} ms pendant {3} s"
+
+msgctxt "admin"
+msgid "{1} above {2} ms for {3} s"
+msgstr "{1} au-dessus de {2} ms pendant {3} s"
+
+msgctxt "admin"
+msgid "{1} · {2} Hz · {3}x speed"
+msgstr "{1} · {2} Hz · Vitesse {3}×"
+
+msgctxt "admin"
+msgid "{1} ({2} s left)"
+msgstr "{1} (reste {2} s)"
+
+msgctxt "admin"
+msgid "About {1}"
+msgstr "À propos de « {1} »"
+
+msgctxt "admin"
+msgid "Background NPCs"
+msgstr "PNJ en arrière-plan"
+
+msgctxt "admin"
+msgid "Routine NPC checks follow the world clock, including 15 Hz during Slowshift."
+msgstr "Les contrôles réguliers des PNJ suivent l’horloge du monde, à 15 Hz en mode ralenti."
+
+msgctxt "admin"
+msgid "Reduced"
+msgstr "Réduit"
+
+msgctxt "admin"
+msgid "With Slowshift disabled, sustained load slows routine NPC decisions and searches. Player actions and combat stay at 30 Hz."
+msgstr "Si le mode ralenti est désactivé, une charge prolongée ralentit les décisions et recherches courantes des PNJ. Les actions des joueurs et les combats restent à 30 Hz."
+
+msgctxt "admin"
+msgid "Cadence"
+msgstr "Cadence"
+
+msgctxt "admin"
+msgid "{1} Hz"
+msgstr "{1} Hz"
+
+msgctxt "admin"
+msgid "Requested speed"
+msgstr "Vitesse demandée"
+
+msgctxt "admin"
+msgid "Paused"
+msgstr "En pause"
+
+msgctxt "admin"
+msgid "Target ticks/s"
+msgstr "Ticks/s visés"
+
+msgctxt "admin"
+msgid "ms"
+msgstr "ms"
+
+msgctxt "admin"
+msgid "Worker threads"
+msgstr "Threads de travail"
+
+msgctxt "admin"
+msgid "Simulation at 1x"
+msgstr "Simulation à 1×"
+
+msgctxt "admin"
+msgid "Share of the 1x budget used by simulation alone"
+msgstr "Part du budget temps à 1× consacrée à la seule simulation"
+
+msgctxt "admin"
+msgid "Ticks a second"
+msgstr "Ticks par seconde"
+
+msgctxt "admin"
+msgid "Effective speed"
+msgstr "Vitesse réelle"
+
+msgctxt "admin"
+msgid "Mean budget at 1x"
+msgstr "Budget moyen à 1×"
+
+msgctxt "admin"
+msgid "World"
+msgstr "Monde"
+
+msgctxt "admin"
+msgid "Loading"
+msgstr "Chargement"
+
+msgctxt "admin"
+msgid "Simulated"
+msgstr "En simulation"
+
+msgctxt "admin"
+msgid "Alive in the last tick and not dormant: each steps as often as its tier"
+msgstr "En vie et hors veille au dernier tick. Chaque personnage suit le rythme de son niveau."
+
+msgctxt "admin"
+msgid "Stepped last tick"
+msgstr "Mis à jour au dernier tick"
+
+msgctxt "admin"
+msgid "Took a turn in the last tick: simulated, and its tier's turn"
+msgstr "Personnages simulés dont le niveau a été traité au dernier tick"
+
+msgctxt "admin"
+msgid "Dormant"
+msgstr "En veille"
+
+msgctxt "admin"
+msgid "In a zone that is not loaded: not updated"
+msgstr "Dans une zone non chargée, donc sans mise à jour"
+
+msgctxt "admin"
+msgid "Left out"
+msgstr "Hors simulation"
+
+msgctxt "admin"
+msgid "Of players who are away or still joining: no tick takes them"
+msgstr "Personnages de joueurs absents ou en cours de connexion. Aucun tick ne les met à jour."
+
+msgctxt "admin"
+msgid "In the world"
+msgstr "Dans le monde"
+
+msgctxt "admin"
+msgid "Everyone alive: simulated, dormant and left out"
+msgstr "Tous les personnages en vie, en simulation, en veille ou hors simulation"
+
+msgctxt "admin"
+msgid "Active zones"
+msgstr "Zones actives"
+
+msgctxt "admin"
+msgid "Loaded towns"
+msgstr "Villes chargées"
+
+msgctxt "admin"
+msgid "Squads"
+msgstr "Escouades"
+
+msgctxt "admin"
+msgid "Player buildings"
+msgstr "Bâtiments des joueurs"
+
+msgctxt "admin"
+msgid "Built by players, with what stands inside them"
+msgstr "Constructions des joueurs, aménagements intérieurs compris"
+
+msgctxt "admin"
+msgid "Items on the ground"
+msgstr "Objets au sol"
+
+msgctxt "admin"
+msgid "Data out"
+msgstr "Données émises"
+
+msgctxt "admin"
+msgid "KB/s"
+msgstr "Ko/s"
+
+msgctxt "admin"
+msgid "Per player"
+msgstr "Par joueur"
+
+msgctxt "admin"
+msgid "The average of the players"
+msgstr "Moyenne de tous les joueurs"
+
+msgctxt "admin"
+msgid "Busiest player"
+msgstr "Débit individuel maximal"
+
+msgctxt "admin"
+msgid "Capture"
+msgstr "Capture"
+
+msgctxt "admin"
+msgid "A send's capture on the tick thread, running average"
+msgstr "Temps moyen glissant de capture par envoi sur le thread des ticks"
+
+msgctxt "admin"
+msgid "Encode"
+msgstr "Encodage"
+
+msgctxt "admin"
+msgid "A send's encode on a worker, running average"
+msgstr "Temps moyen glissant d’encodage par envoi sur un thread de travail"
+
+msgctxt "admin"
+msgid "Fan-out"
+msgstr "Diffusion"
+
+msgctxt "admin"
+msgid "From a send's start to its last player, running average"
+msgstr "Durée moyenne glissante entre le début de l’envoi et le dernier joueur"
+
+msgctxt "admin"
+msgid "Messages in"
+msgstr "Messages reçus"
+
+msgctxt "admin"
+msgid "Accepting, messages in and joins on the tick thread, running average"
+msgstr "Temps moyen glissant de traitement des connexions, messages et arrivées sur le thread des ticks"
+
+msgctxt "admin"
+msgid "Sends skipped"
+msgstr "Envois ignorés"
+
+msgctxt "admin"
+msgid "Since the server started: the send before was still going out"
+msgstr "Depuis le démarrage du serveur, car l’envoi précédent était encore en cours"
+
+msgctxt "admin"
+msgid "Sends abandoned"
+msgstr "Envois abandonnés"
+
+msgctxt "admin"
+msgid "Since the server started: the world moved on before the encode ended"
+msgstr "Depuis le démarrage du serveur, car le monde a avancé avant la fin de l’encodage"
+
+msgctxt "admin"
+msgid "Frames dropped"
+msgstr "Trames perdues"
+
+msgctxt "admin"
+msgid "Since the server started: each made a player resync"
+msgstr "Depuis le démarrage du serveur. Chaque perte a imposé une resynchronisation à un joueur."
+
+msgctxt "admin"
+msgid "Collections"
+msgstr "Passages du GC"
+
+msgctxt "admin"
+msgid "Generation 0 / 1 / 2 since the server started"
+msgstr "Générations 0 / 1 / 2 depuis le démarrage du serveur"
+
+msgctxt "admin"
+msgid "Uptime"
+msgstr "Temps de fonctionnement"
+
+msgctxt "admin"
+msgid "of {1} cores"
+msgstr "sur {1} cœurs"
+
+msgctxt "admin"
+msgid "Memory"
+msgstr "Mémoire"
+
+msgctxt "admin"
+msgid "The process's working set"
+msgstr "Mémoire résidente du processus"
+
+msgctxt "admin"
+msgid "Managed heap"
+msgstr "Tas managé"
+
+msgctxt "admin"
+msgid "Allocations"
+msgstr "Allocations"
+
+msgctxt "admin"
+msgid "MB/s"
+msgstr "Mo/s"
+
+msgctxt "admin"
+msgid "GC pauses"
+msgstr "Pauses du GC"
+
+msgctxt "admin"
+msgid "% of the time"
+msgstr "% du temps"
+
+msgctxt "admin"
+msgid "By phase"
+msgstr "Par phase"
+
+msgctxt "admin"
+msgid "By system, the largest"
+msgstr "Systèmes les plus coûteux"
+
+msgctxt "admin"
+msgid "Clock now"
+msgstr "Horloge actuelle"
+
+msgctxt "admin"
+msgid "Tick profile"
+msgstr "Profil des ticks"
+
+msgctxt "admin"
+msgid "Characters"
+msgstr "Personnages"
+
+msgctxt "admin"
+msgid "Network"
+msgstr "Réseau"
+
+msgctxt "admin"
+msgid "Process"
+msgstr "Processus"
+
+msgctxt "admin"
+msgid "N/A"
+msgstr "N/D"
+
+msgctxt "admin"
+msgid "Inflows"
+msgstr "Entrées"
+
+msgctxt "admin"
+msgid "Outflows"
+msgstr "Sorties"
+
+msgctxt "admin"
+msgid "Transfer"
+msgstr "Transfert"
+
+msgctxt "admin"
+msgid "NPCs only"
+msgstr "PNJ uniquement"
+
+msgctxt "admin"
+msgid "Clan dissolution"
+msgstr "Dissolution du clan"
+
+msgctxt "admin"
+msgid "NPC → NPC"
+msgstr "PNJ → PNJ"
+
+msgctxt "admin"
+msgid "NPC → player"
+msgstr "PNJ → joueur"
+
+msgctxt "admin"
+msgid "Player → NPC"
+msgstr "Joueur → PNJ"
+
+msgctxt "admin"
+msgid "Player → player"
+msgstr "Joueur → joueur"
+
+msgctxt "admin"
+msgid "Starting cats"
+msgstr "Capital initial"
+
+msgctxt "admin"
+msgid "Trade purchase"
+msgstr "Achat en échange"
+
+msgctxt "admin"
+msgid "Trade sale"
+msgstr "Vente en échange"
+
+msgctxt "admin"
+msgid "Sale reversal"
+msgstr "Annulation de vente"
+
+msgctxt "admin"
+msgid "Purchase reversal"
+msgstr "Annulation d’achat"
+
+msgctxt "admin"
+msgid "Blueprint study"
+msgstr "Étude de plans"
+
+msgctxt "admin"
+msgid "Counter sale to NPC"
+msgstr "Vente au comptoir à un PNJ"
+
+msgctxt "admin"
+msgid "Purchase from NPC"
+msgstr "Achat auprès d’un PNJ"
+
+msgctxt "admin"
+msgid "NPC shopping"
+msgstr "Achats des PNJ"
+
+msgctxt "admin"
+msgid "Player shop counter"
+msgstr "Comptoir de joueur"
+
+msgctxt "admin"
+msgid "Barter"
+msgstr "Troc"
+
+msgctxt "admin"
+msgid "House lease"
+msgstr "Location de maison"
+
+msgctxt "admin"
+msgid "Inn rental"
+msgstr "Location à l’auberge"
+
+msgctxt "admin"
+msgid "House market"
+msgstr "Marché immobilier"
+
+msgctxt "admin"
+msgid "Reclaim compensation"
+msgstr "Indemnité d’expropriation"
+
+msgctxt "admin"
+msgid "Building purchase"
+msgstr "Achat de bâtiment"
+
+msgctxt "admin"
+msgid "Bounty"
+msgstr "Prime"
+
+msgctxt "admin"
+msgid "Bail"
+msgstr "Caution"
+
+msgctxt "admin"
+msgid "Slave sale"
+msgstr "Vente d’esclaves"
+
+msgctxt "admin"
+msgid "Slave purchase"
+msgstr "Rachat d’esclaves"
+
+msgctxt "admin"
+msgid "Animal purchase"
+msgstr "Achat d’animaux"
+
+msgctxt "admin"
+msgid "Dialogue reward"
+msgstr "Récompense de dialogue"
+
+msgctxt "admin"
+msgid "Dialogue fee"
+msgstr "Frais de dialogue"
+
+msgctxt "admin"
+msgid "Plastic surgery"
+msgstr "Chirurgie esthétique"
+
+msgctxt "admin"
+msgid "Bed rental"
+msgstr "Location de lit"
+
+msgctxt "admin"
+msgid "Cash deposit"
+msgstr "Dépôt d’espèces"
+
+msgctxt "admin"
+msgid "Admin adjustment"
+msgstr "Ajustement admin"
+
+msgctxt "admin"
+msgid "Clan merger"
+msgstr "Fusion de clans"
+
+msgctxt "admin"
+msgid "Purse merger"
+msgstr "Fusion des caisses"
+
+msgctxt "admin"
+msgid "City buyback"
+msgstr "Rachat par la ville"
+
+msgctxt "admin"
+msgid "Absolute jump (1h)"
+msgstr "Hausse absolue (1 h)"
+
+msgctxt "admin"
+msgid "Relative jump (1h)"
+msgstr "Hausse relative (1 h)"
+
+msgctxt "admin"
+msgid "From zero (1h)"
+msgstr "Depuis zéro (1 h)"
+
+msgctxt "admin"
+msgid "Unknown"
+msgstr "Inconnu"
+
+msgctxt "admin"
+msgid "Unattributed"
+msgstr "Non attribué"
+
+msgctxt "admin"
+msgid "+{1} cats in {2} min (top source: {3})"
+msgstr "+{1} cats en {2} min (source principale : {3})"
+
+msgctxt "admin"
+msgid "Collecting snapshots (every 5 minutes)"
+msgstr "Collecte des données toutes les 5 minutes"
+
+msgctxt "admin"
+msgid "Circulating player cats over time"
+msgstr "Évolution des cats des joueurs en circulation"
+
+msgctxt "admin"
+msgid "No daily records yet"
+msgstr "Aucun relevé quotidien"
+
+msgctxt "admin"
+msgid "Daily inflows and outflows"
+msgstr "Entrées et sorties quotidiennes"
+
+msgctxt "admin"
+msgid "{1} inflows: {2}"
+msgstr "{1} Entrées : {2}"
+
+msgctxt "admin"
+msgid "{1} outflows: {2}"
+msgstr "{1} Sorties : {2}"
+
+msgctxt "admin"
+msgid "No daily player GDP records for this window."
+msgstr "Aucun PIB quotidien des joueurs sur cette période."
+
+msgctxt "admin"
+msgid "Daily player GDP in cats"
+msgstr "PIB quotidien des joueurs en cats"
+
+msgctxt "admin"
+msgid "{1} UTC: {2} cats"
+msgstr "{1} UTC : {2} cats"
+
+msgctxt "admin"
+msgid "Unknown day"
+msgstr "Jour inconnu"
+
+msgctxt "admin"
+msgid "All daily player GDP values are 0 in this window."
+msgstr "Le PIB des joueurs est nul chaque jour de cette période."
+
+msgctxt "admin"
+msgid "{1}d UTC window including today so far"
+msgstr "{1} j UTC, journée en cours incluse"
+
+msgctxt "admin"
+msgid "Player GDP data is unavailable."
+msgstr "PIB des joueurs indisponible."
+
+msgctxt "admin"
+msgid "Player GDP trend is unavailable."
+msgstr "Tendance du PIB des joueurs indisponible."
+
+msgctxt "admin"
+msgid "Player GDP breakdown is unavailable."
+msgstr "Répartition du PIB des joueurs indisponible."
+
+msgctxt "admin"
+msgid "Player GDP ({1}d)"
+msgstr "PIB des joueurs ({1} j)"
+
+msgctxt "admin"
+msgid "Fixed-price player output minus inputs in cats (UTC, NPCs and reserved host excluded)."
+msgstr "Production des joueurs moins intrants à prix fixes en cats (UTC, hors PNJ et hôte réservé)."
+
+msgctxt "admin"
+msgid "Growth vs prior {1}d"
+msgstr "Évolution sur {1} j"
+
+msgctxt "admin"
+msgid "Unavailable"
+msgstr "Indisponible"
+
+msgctxt "admin"
+msgid "Prior equal UTC period is unavailable or not positive (retention is 30 days, so 30d growth is unavailable)."
+msgstr "Période UTC précédente équivalente absente ou valeur ≤ 0. Les données ne couvrent que 30 jours, sans comparaison à 30 jours."
+
+msgctxt "admin"
+msgid "Percent change in player GDP versus the prior {1}-day UTC period."
+msgstr "Variation du PIB des joueurs en pourcentage par rapport aux {1} jours précédents (UTC)."
+
+msgctxt "admin"
+msgid "Per member"
+msgstr "Par membre"
+
+msgctxt "admin"
+msgid "Player GDP divided by {1} current player faction members."
+msgstr "PIB des joueurs divisé par les {1} membres actuels des factions de joueurs."
+
+msgctxt "admin"
+msgid "No current player faction members."
+msgstr "Aucun membre dans les factions de joueurs."
+
+msgctxt "admin"
+msgid "Wealth / GDP"
+msgstr "Fortune / PIB"
+
+msgctxt "admin"
+msgid "Current total faction wealth divided by player GDP. Unavailable when GDP is 0 or negative."
+msgstr "Fortune totale des factions divisée par le PIB des joueurs. Indisponible si le PIB est nul ou négatif."
+
+msgctxt "admin"
+msgid "Current total wealth ({1} cats) divided by player GDP over this window."
+msgstr "Fortune totale actuelle ({1} cats) divisée par le PIB des joueurs sur la période."
+
+msgctxt "admin"
+msgid "Mining"
+msgstr "Extraction"
+
+msgctxt "admin"
+msgid "Net output from player mining and resource nodes (finished item value minus recipe inputs)."
+msgstr "Production nette des mines et gisements des joueurs (valeur du produit fini moins ingrédients)."
+
+msgctxt "admin"
+msgid "Agriculture"
+msgstr "Agriculture"
+
+msgctxt "admin"
+msgid "Net output from player farming (harvested crops minus physical irrigation supplies drawn)."
+msgstr "Production agricole nette des joueurs (récolte moins fournitures d’irrigation consommées)."
+
+msgctxt "admin"
+msgid "Manufacturing"
+msgstr "Fabrication"
+
+msgctxt "admin"
+msgid "Net output from player crafting and smelting (finished item value minus consumed inputs)."
+msgstr "Production nette de l’artisanat et de la fonte des joueurs (valeur finale moins intrants consommés)."
+
+msgctxt "admin"
+msgid "Construction"
+msgstr "Construction"
+
+msgctxt "admin"
+msgid "House assessment minus required materials for new player builds (excludes upgrades, repairs, and free builds)."
+msgstr "Valeur estimée des nouvelles constructions des joueurs moins matériaux requis, hors améliorations, réparations et constructions gratuites."
+
+msgctxt "admin"
+msgid "Members"
+msgstr "Membres"
+
+msgctxt "admin"
+msgid "GDP"
+msgstr "PIB"
+
+msgctxt "admin"
+msgid "Share"
+msgstr "Part"
+
+msgctxt "admin"
+msgid "Growth"
+msgstr "Croissance"
+
+msgctxt "admin"
+msgid "Imports*"
+msgstr "Importations*"
+
+msgctxt "admin"
+msgid "Exports*"
+msgstr "Exportations*"
+
+msgctxt "admin"
+msgid "Trade balance*"
+msgstr "Balance commerciale*"
+
+msgctxt "admin"
+msgid "Prior equal period unavailable"
+msgstr "Période précédente équivalente indisponible"
+
+msgctxt "admin"
+msgid "Growth vs prior {1}-day UTC period"
+msgstr "Croissance par rapport aux {1} jours précédents (UTC)"
+
+msgctxt "admin"
+msgid "Unavailable when GDP is 0 or negative (wealth: {1} cats)"
+msgstr "Indisponible si PIB ≤ 0 (fortune : {1} cats)"
+
+msgctxt "admin"
+msgid "Wealth: {1} cats"
+msgstr "Fortune : {1} cats"
+
+msgctxt "admin"
+msgid "No player GDP activity recorded in this window."
+msgstr "Aucune activité liée au PIB des joueurs sur cette période."
+
+msgctxt "admin"
+msgid "Circulating cats"
+msgstr "Cats en circulation"
+
+msgctxt "admin"
+msgid "Active factions + own-purse shops + reserved host. Excludes dissolved factions."
+msgstr "Factions actives + boutiques à caisse propre + hôte réservé. Hors factions dissoutes."
+
+msgctxt "admin"
+msgid "Total cats in active player faction purses. The number in parentheses is the count of active factions."
+msgstr "Total des cats en caisse des factions de joueurs actives. Leur nombre est entre parenthèses."
+
+msgctxt "admin"
+msgid "Own-purse shops"
+msgstr "Boutiques à caisse propre"
+
+msgctxt "admin"
+msgid "Cats held separately on code-mod squads with OwnPurse enabled, instead of sharing the faction purse. Excludes dissolved factions."
+msgstr "Cats des escouades de mods avec OwnPurse, séparés de la caisse de faction. Hors factions dissoutes."
+
+msgctxt "admin"
+msgid "Reserved host"
+msgstr "Hôte réservé"
+
+msgctxt "admin"
+msgid "Cats in the empty host faction slot (ordinal 0) when unplayed in Clans mode. Excluded from active factions and GDP."
+msgstr "Cats de l’emplacement d’hôte vacant (0) en mode Clans. Exclus des factions actives et du PIB."
+
+msgctxt "admin"
+msgid "Dissolved (inactive)"
+msgstr "Dissoutes (inactives)"
+
+msgctxt "admin"
+msgid "Cats left on dissolved factions, including any squad own-purse balances. Excluded from circulating cats."
+msgstr "Solde des factions dissoutes, y compris les caisses propres des escouades. Hors circulation."
+
+msgctxt "admin"
+msgid "Inflows ({1}d)"
+msgstr "Entrées ({1} j)"
+
+msgctxt "admin"
+msgid "Cats created into player circulation during this window (UTC)."
+msgstr "Cats créés et mis en circulation chez les joueurs sur la période (UTC)."
+
+msgctxt "admin"
+msgid "Outflows ({1}d)"
+msgstr "Sorties ({1} j)"
+
+msgctxt "admin"
+msgid "Cats destroyed or paid out to NPC sinks during this window (UTC)."
+msgstr "Cats détruits ou versés aux PNJ sur la période (UTC)."
+
+msgctxt "admin"
+msgid "Transfers ({1}d)"
+msgstr "Transferts ({1} j)"
+
+msgctxt "admin"
+msgid "Internal player-to-player cat moves during this window (zero net creation)."
+msgstr "Transferts entre joueurs sur la période (création nette nulle)."
+
+msgctxt "admin"
+msgid "Actual balance change minus inflows, outflows, and dissolved exits inside loaded worlds. 0 means all changes are accounted for."
+msgstr "Variation réelle moins flux nets, dissolutions incluses, dans les mondes chargés. 0 indique que tout est expliqué."
+
+msgctxt "admin"
+msgid "Baseline resets"
+msgstr "Réinitialisations de base"
+
+msgctxt "admin"
+msgid "Starting balance resets from save loads, imports, or restarts with a different circulating balance (summed across UTC days)."
+msgstr "Réinitialisations du solde initial après chargement, import ou redémarrage avec un montant en circulation différent, cumulées par jour UTC."
+
+msgctxt "admin"
+msgid "Window: {1} to {2} UTC."
+msgstr "Période : du {1} au {2} UTC."
+
+msgctxt "admin"
+msgid "Kind"
+msgstr "Type"
+
+msgctxt "admin"
+msgid "Source"
+msgstr "Source"
+
+msgctxt "admin"
+msgid "Cats"
+msgstr "Cats"
+
+msgctxt "admin"
+msgid "Transactions"
+msgstr "Transactions"
+
+msgctxt "admin"
+msgid "Units"
+msgstr "Unités"
+
+msgctxt "admin"
+msgid "No flows recorded in this window."
+msgstr "Aucun flux sur cette période."
+
+msgctxt "admin"
+msgid "Channel"
+msgstr "Canal"
+
+msgctxt "admin"
+msgid "Deals"
+msgstr "Échanges"
+
+msgctxt "admin"
+msgid "Delivered"
+msgstr "Livrées"
+
+msgctxt "admin"
+msgid "Consumed"
+msgstr "Consommées"
+
+msgctxt "admin"
+msgid "Buyback cats"
+msgstr "Rachat (cats)"
+
+msgctxt "admin"
+msgid "No trades recorded in this window."
+msgstr "Aucun échange sur cette période."
+
+msgctxt "admin"
+msgid "Factions"
+msgstr "Factions"
+
+msgctxt "admin"
+msgid "Active player factions included in the wealth distribution."
+msgstr "Factions de joueurs actives incluses dans la répartition de la fortune."
+
+msgctxt "admin"
+msgid "Gini"
+msgstr "Indice de Gini"
+
+msgctxt "admin"
+msgid "Wealth inequality index from 0 (equal) to 1 (all wealth held by one faction)."
+msgstr "Inégalité de 0 (égalité) à 1 (une faction détient tout)."
+
+msgctxt "admin"
+msgid "Median (p50)"
+msgstr "Médiane (p50)"
+
+msgctxt "admin"
+msgid "Middle active faction wealth (purse plus own-purse shops)."
+msgstr "Fortune médiane des factions actives (caisse de faction et caisses des boutiques)."
+
+msgctxt "admin"
+msgid "90th percentile wealth: 90% of active factions hold this amount or less."
+msgstr "90e centile : 90 % des factions actives possèdent au plus cette somme."
+
+msgctxt "admin"
+msgid "Mean"
+msgstr "Moyenne"
+
+msgctxt "admin"
+msgid "Average total wealth per active faction."
+msgstr "Fortune totale moyenne par faction active."
+
+msgctxt "admin"
+msgid "Top 1 share"
+msgstr "Part de la plus riche"
+
+msgctxt "admin"
+msgid "Share of active faction wealth held by the richest faction."
+msgstr "Part de la fortune des factions actives détenue par la plus riche."
+
+msgctxt "admin"
+msgid "Top 10% share"
+msgstr "Part du top 10 %"
+
+msgctxt "admin"
+msgid "Share of active faction wealth held by the richest 10% of factions (at least 1)."
+msgstr "Part de la fortune des factions actives détenue par les 10 % les plus riches (au moins une faction)."
+
+msgctxt "admin"
+msgid "Own purse"
+msgstr "Caisse propre"
+
+msgctxt "admin"
+msgid "Total"
+msgstr "Total"
+
+msgctxt "admin"
+msgid "In today"
+msgstr "Entrées du jour"
+
+msgctxt "admin"
+msgid "Out today"
+msgstr "Sorties du jour"
+
+msgctxt "admin"
+msgid "No active player factions."
+msgstr "Aucune faction de joueurs active."
+
+msgctxt "admin"
+msgid "Item"
+msgstr "Objet"
+
+msgctxt "admin"
+msgid "Net cashflow"
+msgstr "Flux net"
+
+msgctxt "admin"
+msgid "Sell rev"
+msgstr "Recettes"
+
+msgctxt "admin"
+msgid "Sell units"
+msgstr "Unités vendues"
+
+msgctxt "admin"
+msgid "Sold to NPCs"
+msgstr "Ventes aux PNJ"
+
+msgctxt "admin"
+msgid "Sold to players"
+msgstr "Ventes aux joueurs"
+
+msgctxt "admin"
+msgid "Buy spend"
+msgstr "Dépenses d’achat"
+
+msgctxt "admin"
+msgid "Buy units"
+msgstr "Unités achetées"
+
+msgctxt "admin"
+msgid "Reversals"
+msgstr "Annulations"
+
+msgctxt "admin"
+msgid "Avg sell"
+msgstr "Vente moy."
+
+msgctxt "admin"
+msgid "Avg buy"
+msgstr "Achat moy."
+
+msgctxt "admin"
+msgid "Other items"
+msgstr "Autres objets"
+
+msgctxt "admin"
+msgid "No player item trades recorded in this window."
+msgstr "Aucun échange d’objets par les joueurs sur cette période."
+
+msgctxt "admin"
+msgid "Triggers in {1} min: ≥ {2} cats gained, ≥ {3} cats and ≥ {4} growth, or ≥ {5} cats from zero. Cooldown: {6} min unless the gain doubles."
+msgstr "Sur {1} min : gain ≥ {2} cats, ≥ {3} cats avec hausse ≥ {4}, ou ≥ {5} cats en partant de zéro. Délai : {6} min sauf si le gain double."
+
+msgctxt "admin"
+msgid "Time (UTC)"
+msgstr "Heure (UTC)"
+
+msgctxt "admin"
+msgid "Delta"
+msgstr "Écart"
+
+msgctxt "admin"
+msgid "From"
+msgstr "De"
+
+msgctxt "admin"
+msgid "To"
+msgstr "À"
+
+msgctxt "admin"
+msgid "Top source"
+msgstr "Source principale"
+
+msgctxt "admin"
+msgid "Net transfers"
+msgstr "Transferts nets"
+
+msgctxt "admin"
+msgid "Detail"
+msgstr "Détail"
+
+msgctxt "admin"
+msgid "No unusual wealth growth alerts recorded in the last 30 days."
+msgstr "Aucune alerte de hausse inhabituelle de fortune ces 30 derniers jours."
+
+msgctxt "admin"
+msgid "Economy monitoring is unavailable."
+msgstr "Suivi économique indisponible."
+
+msgctxt "admin"
+msgid "Expected change = inflows - outflows - dissolvedExits. Unattributed = (endCats - startCats) - expected change, measured continuously per loaded world. Server restarts, save loads, and imports reset the live baseline (counted in baselineResets)."
+msgstr "Variation prévue = entrées − sorties − retraits pour dissolution. Non attribué = solde final − solde initial − variation prévue, mesuré en continu par monde chargé. Les redémarrages, chargements et imports réinitialisent la base et sont comptés comme tels."
+
+msgctxt "admin"
+msgid "Gross player sales revenue minus gross player purchase spend per item record over the selected window, with same-window trade buybacks subtracted as reversals. Does not include crafting, looting, or prior inventory cost basis."
+msgstr "Par objet, recettes brutes des ventes des joueurs moins dépenses brutes d’achat sur la période. Les rachats sur la même période sont déduits comme annulations. Hors fabrication, pillage et coût du stock antérieur."
+
+msgctxt "admin"
+msgid "Missing X-Meitou header."
+msgstr "L’en-tête X-Meitou est absent."
+
+msgctxt "admin"
+msgid "Upload exceeds the 512 MB limit."
+msgstr "Le fichier dépasse la limite d’envoi de 512 Mo."
+
+msgctxt "admin"
+msgid "Another save upload is already in progress."
+msgstr "Un autre envoi de sauvegarde est en cours."
+
+msgctxt "admin"
+msgid "Upload was cancelled."
+msgstr "Envoi annulé."
+
+msgctxt "admin"
+msgid "That folder already exists and is not a save slot."
+msgstr "Ce dossier existe déjà et n’est pas un emplacement de sauvegarde."
+
+msgctxt "admin"
+msgid "A save with that name already exists."
+msgstr "Une sauvegarde porte déjà ce nom."
+
+msgctxt "admin"
+msgid "A save or load is in progress. Try again in a moment."
+msgstr "Sauvegarde ou chargement en cours. Réessayez dans un instant."
+
+msgctxt "admin"
+msgid "Zip archive must contain quick.save at the root or inside a single top-level folder."
+msgstr "Le fichier quick.save doit se trouver à la racine du ZIP ou dans son unique dossier de premier niveau."
+
+msgctxt "admin"
+msgid "Zip archive contains a reserved file name."
+msgstr "Le ZIP contient un nom de fichier réservé."
+
+msgctxt "admin"
+msgid "Zip archive contains an invalid path."
+msgstr "Le ZIP contient un chemin non valide."
+
+msgctxt "admin"
+msgid "Zip archive must contain quick.save."
+msgstr "Le ZIP doit contenir quick.save."
+
+msgctxt "admin"
+msgid "Zip archive must not contain symbolic links."
+msgstr "Le ZIP ne doit contenir aucun lien symbolique."
+
+msgctxt "admin"
+msgid "Zip archive contains more than 50000 files."
+msgstr "Le ZIP contient plus de 50 000 fichiers."
+
+msgctxt "admin"
+msgid "Zip archive is empty."
+msgstr "Le ZIP est vide."
+
+msgctxt "admin"
+msgid "Extracted save exceeds the 2 GB limit."
+msgstr "La sauvegarde décompressée dépasse la limite de 2 Go."
+
+msgctxt "admin"
+msgid "Save name cannot be empty."
+msgstr "Le nom de la sauvegarde ne peut pas être vide."
+
+msgctxt "admin"
+msgid "Save name is invalid or nested too deeply."
+msgstr "Nom de sauvegarde non valide ou trop de sous-dossiers imbriqués."
+
+msgctxt "admin"
+msgid "Save name cannot start with a dot or use a temporary folder name."
+msgstr "Le nom de la sauvegarde ne peut pas commencer par un point ni reprendre le nom d’un dossier temporaire."
+
+msgctxt "admin"
+msgid "Save name cannot be placed inside another save slot."
+msgstr "Impossible de placer une sauvegarde dans une autre."
+
+msgctxt "admin"
+msgid "Central Directory corrupt."
+msgstr "Le répertoire central du ZIP est endommagé."
+
+msgctxt "admin"
+msgid "End of Central Directory record could not be found."
+msgstr "Enregistrement de fin du répertoire central du ZIP introuvable."
+
+msgctxt "admin"
+msgid "error: save or stop already in progress"
+msgstr "Le serveur est déjà en cours de sauvegarde ou d’arrêt."
+
+msgctxt "admin"
+msgid "error: save or stop in progress"
+msgstr "Sauvegarde ou arrêt du serveur en cours."
+
+msgctxt "admin"
+msgid "error: save timed out"
+msgstr "Délai de sauvegarde dépassé."
+
+msgctxt "admin"
+msgid "error: server hub is not running"
+msgstr "Le concentrateur du serveur ne fonctionne pas."
+
+msgctxt "admin"
+msgid "error: Busy"
+msgstr "Le serveur n’est pas disponible pour le moment."
+
+msgctxt "admin"
+msgid "error: BadText"
+msgstr "Nom ou texte non valide."
+
+msgctxt "admin"
+msgid "error: NoSuchSave"
+msgstr "Sauvegarde introuvable."
+
+msgctxt "admin"
+msgid "error: NoSuchPlayer"
+msgstr "Joueur introuvable."
+
+msgctxt "admin"
+msgid "error: Protected"
+msgstr "Ce joueur est protégé."
+
+msgctxt "admin"
+msgid "error: NoModerationFile"
+msgstr "Impossible de lire ou d’écrire le fichier de modération. Aucune modification effectuée."
+
+msgctxt "admin"
+msgid "announced"
+msgstr "Annonce envoyée."
+
+msgctxt "admin"
+msgid "error: Failed"
+msgstr "Échec de l’opération. Consultez le journal du serveur."
+
+msgctxt "admin"
+msgid "Muted {1}."
+msgstr "{1} ne peut plus parler."
+
+msgctxt "admin"
+msgid "Unmuted {1}."
+msgstr "{1} peut à nouveau parler."
+
+msgctxt "admin"
+msgid "Kicked {1}."
+msgstr "{1} a été expulsé du serveur."
+
+msgctxt "admin"
+msgid "Warned {1}."
+msgstr "{1} a reçu un avertissement."
+
+msgctxt "admin"
+msgid "Banned {1}."
+msgstr "{1} a été banni."
+
+msgctxt "admin"
+msgid "Unbanned {1}."
+msgstr "Le bannissement de {1} a été levé."
+
+msgctxt "admin"
+msgid "Zip archive contains a duplicate entry: {1}."
+msgstr "L’archive ZIP contient une entrée en double : {1}."
+
+msgctxt "admin"
+msgid "Zip archive contains an invalid path: {1}."
+msgstr "L’archive ZIP contient un chemin incorrect : {1}."
+
+msgctxt "admin"
+msgid "Invalid quick.save: {1}"
+msgstr "Fichier quick.save incorrect : {1}"
+
+msgctxt "admin"
+msgid "Could not install save: {1}"
+msgstr "Installation de la sauvegarde impossible : {1}"
+
+msgctxt "admin"
+msgid "Chat characters / sample"
+msgstr "Caractères de discussion / relevé"
+
+msgctxt "admin"
+msgid "Players' chat in the shown history; each character a Unicode code point, spaces included"
+msgstr "Discussion des joueurs sur la période affichée ; chaque caractère est un point de code Unicode, espaces compris"
+
+msgctxt "admin"
+msgid "Characters of players' chat lines a sample"
+msgstr "Caractères des messages des joueurs par relevé"
+
+msgctxt "admin"
+msgid "{1} lines, {2} characters"
+msgstr "{1} messages, {2} caractères"
+
+msgid "In login queue: position {1} of {2} (server full)"
+msgstr "En file de connexion : position {1} sur {2} (serveur plein)"
+
+msgid "In login queue: position {1} of {2} (server busy)"
+msgstr "En file de connexion : position {1} sur {2} (serveur chargé)"
+
+msgid "In login queue: position {1} of {2}"
+msgstr "En file de connexion : position {1} sur {2}"
+
+msgid "This service needs a key."
+msgstr "Ce service a besoin d'une clé."
+
+msgid "The game's language"
+msgstr "Langue du jeu"
+
+
+msgid "Translate into"
+msgstr "Traduire en"
+
+msgid "The language texts are translated into. A text already in it stays as it is."
+msgstr "La langue dans laquelle les textes sont traduits. Un texte déjà dans cette langue reste tel quel."
+
+msgid "Translation service address"
+msgstr "Adresse du service de traduction"
+
+msgid "Translation service key"
+msgstr "Clé du service de traduction"
+
+msgid "The service's key. Google and Azure need one; a LibreTranslate server may. Kept only in Meitou's settings file."
+msgstr "La clé du service. Google et Azure en exigent une ; un serveur LibreTranslate peut en demander une. Elle n'est gardée que dans le fichier de réglages de Meitou."
+
+msgid "Azure region"
+msgstr "Région Azure"
+
+msgid "The region of the Azure Translator resource, such as westeurope. Empty for a global resource."
+msgstr "La région de la ressource Azure Translator, par exemple westeurope. Vide pour une ressource globale."
+
+
+msgid "Translations by Google Translate."
+msgstr "Traductions par Google Traduction."
+
+
+msgid "Last error: {1}"
+msgstr "Dernière erreur : {1}"
+
+msgid "The LibreTranslate server's address. Empty for one on this computer ({1})."
+msgstr "L'adresse du serveur LibreTranslate. Vide pour un serveur sur cet ordinateur ({1})."
+
+msgid "The service's address. Empty for its own."
+msgstr "L'adresse du service. Vide pour la sienne."
+
+msgid "{1} (translated): "
+msgstr "{1} (traduit) : "
+
+msgid "Translated by Google Translate. Original: {1}"
+msgstr "Traduit par Google Traduction. Original : {1}"
+
+msgid "Machine translated. Original: {1}"
+msgstr "Traduction automatique. Original : {1}"
+
+msgid "This server machine-translates chat between languages. To keep your messages from being sent to its translation service, turn off Translate my chat messages in the Interface settings."
+msgstr "Ce serveur traduit automatiquement le chat entre les langues. Pour que tes messages ne soient pas envoyés à son service de traduction, désactive Traduire mes messages de chat dans les réglages de l'interface."
+
+msgid "Translate my chat messages"
+msgstr "Traduire mes messages de chat"
+
+msgid "On a server that translates chat, your messages may be sent to its translation service so players of other languages can read them. Off, they are never sent and others read them as you wrote them."
+msgstr "Sur un serveur qui traduit le chat, tes messages peuvent être envoyés à son service de traduction pour que les joueurs d'autres langues puissent les lire. Désactivé, ils ne sont jamais envoyés et les autres les lisent tels que tu les as écrits."
+
+msgid "Show chat translations"
+msgstr "Afficher les traductions du chat"
+
+msgid "On a server that translates chat, other players' messages in another language are shown translated into the game's language. Point at the sender's name to read the original."
+msgstr "Sur un serveur qui traduit le chat, les messages des autres joueurs dans une autre langue s'affichent traduits dans la langue du jeu. Survole le nom de l'expéditeur pour lire l'original."
+
+msgid "Daily character limit"
+msgstr "Limite quotidienne de caractères"
+
+msgid "The most characters sent to the service in a day (UTC), for every language together. Once it is reached, texts show as they are until the next day. Google and Azure bill by the character; Google's free tier is 500,000 characters a month."
+msgstr "Le nombre maximal de caractères envoyés au service en un jour (UTC), toutes langues confondues. Une fois atteinte, les textes s'affichent tels quels jusqu'au lendemain. Google et Azure facturent au caractère ; l'offre gratuite de Google est de 500 000 caractères par mois."
+
+msgid "{1} of {2} characters sent today."
+msgstr "{1} caractères sur {2} envoyés aujourd'hui."
+
+msgid "The daily limit is reached: texts show as they are until the next day (UTC)."
+msgstr "La limite quotidienne est atteinte : les textes s'affichent tels quels jusqu'au lendemain (UTC)."
+
+
+msgid "My translation service"
+msgstr "Mon service de traduction"
+
+msgid "Also translate game text"
+msgstr "Traduire aussi le texte du jeu"
+
+msgid "Translates the interface's untranslated texts, item names and descriptions and dialogue too, for mods not translated into your language and for testing. A text shows as it is until its translation arrives. This sends far more text than chat."
+msgstr "Traduit aussi les textes non traduits de l'interface, les noms et descriptions d'objets et les dialogues, pour les mods non traduits dans votre langue et pour les tests. Un texte s'affiche tel quel jusqu'à l'arrivée de sa traduction. Cela envoie bien plus de texte que le chat."
+
+msgid "Translates other players' chat messages with a translation service of your own, for a server that does not translate chat. If the server does, yours replaces it for what you read. Google and Azure need a key and may charge for each character sent; LibreTranslate is free on your own computer. Click How to set it up for a guide."
+msgstr "Traduit les messages de chat des autres joueurs avec votre propre service de traduction, pour un serveur qui ne traduit pas le chat. Si le serveur le fait, le vôtre le remplace pour ce que vous lisez. Google et Azure demandent une clé et peuvent facturer chaque caractère envoyé ; LibreTranslate est gratuit sur votre propre ordinateur. Cliquez sur Comment le configurer pour un guide."
+
+msgid "{1} characters sent."
+msgstr "{1} caractères envoyés."
+
+msgid "How to set it up"
+msgstr "Comment le configurer"
+
+msgid "No matching rules."
+msgstr "Aucune règle correspondante."
+
+msgid "World"
+msgstr "Monde"
+
+msgid "Economy"
+msgstr "Économie"
+
+msgid "Town guard respawn"
+msgstr "Réapparition des gardes"
+
+msgid "Missing town guards are replaced after this many game hours (0: never)."
+msgstr "Les gardes de ville manquants sont remplacés après ce nombre d'heures de jeu (0 : jamais)."
+
+msgid "Police respawn"
+msgstr "Réapparition de la police"
+
+msgid "Missing police chiefs and bounty collectors are replaced after this many game hours (0: never)."
+msgstr "Les chefs de police et chasseurs de primes manquants sont remplacés après ce nombre d'heures de jeu (0 : jamais)."
+
+msgid "Civilian respawn"
+msgstr "Réapparition des civils"
+
+msgid "Missing civilian town residents are replenished after this many game hours (0: never)."
+msgstr "Les habitants civils manquants sont remplacés après ce nombre d'heures de jeu (0 : jamais)."
+
+msgid "NPC gate repair"
+msgstr "Réparation des portails PNJ"
+
+msgid "Broken NPC town gates are repaired after this many game hours (0: never)."
+msgstr "Les portails de ville PNJ détruits sont réparés après ce nombre d'heures de jeu (0 : jamais)."
+
+msgid "NPC door repair"
+msgstr "Réparation des portes PNJ"
+
+msgid "Repair destroyed or damaged NPC doors overnight."
+msgstr "Répare pendant la nuit les portes PNJ détruites ou endommagées."
+
+msgid "NPC building repair"
+msgstr "Réparation des bâtiments PNJ"
+
+msgid "Damaged NPC buildings gradually repair out of combat over this many game hours (0: never)."
+msgstr "Les bâtiments PNJ endommagés se réparent hors combat en ce nombre d'heures de jeu (0 : jamais)."
+
+msgid "NPC turret repair"
+msgstr "Réparation des tourelles PNJ"
+
+msgid "Broken NPC turret sites are repaired after this many game hours (0: never)."
+msgstr "Les emplacements de tourelles PNJ détruits sont réparés après ce nombre d'heures de jeu (0 : jamais)."
+
+msgid "Town property upkeep (%)"
+msgstr "Entretien des maisons en ville (%)"
+
+msgid "Daily percentage upkeep charged on player-owned NPC-town houses (0: none)."
+msgstr "Pourcentage quotidien d'entretien prélevé sur les maisons de joueurs en ville PNJ (0 : aucun)."
+
+msgid "Abandoned house reclaim (days)"
+msgstr "Reprise des maisons abandonnées (jours)"
+
+msgid "Reclaim player-owned city houses after this many real days of inactivity (0: never)."
+msgstr "Reprend les maisons en ville des joueurs après ce nombre de jours réels d'inactivité (0 : jamais)."
+
+msgid "Abandoned building dismantle (days)"
+msgstr "Démontage des bâtiments abandonnés (jours)"
+
+msgid "Dismantle buildings of inactive solo unallied factions after this many real days (0: never)."
+msgstr "Démonte les bâtiments des factions solo non alliées inactives après ce nombre de jours réels (0 : jamais)."
+
+msgid "Password required"
+msgstr "Mot de passe requis"
+
+msgid "Kick, ban and mute players, or give one a faction."
+msgstr "Expulsez, bannissez et rendez muets des joueurs, ou attribuez une faction."
+
+msgid "Server password"
+msgstr "Mot de passe du serveur"
+
+msgid "Server password is required to join. Admin password unlocks F10 cheats (you are admin as host)."
+msgstr "Le mot de passe du serveur est requis pour rejoindre. Le mot de passe admin débloque les codes F10 (vous êtes admin en tant qu'hôte)."
+
+msgid "Wrong server password. Try again."
+msgstr "Mot de passe du serveur incorrect. Réessayez."
+
+msgid "Enter the password for {1}."
+msgstr "Entrez le mot de passe pour {1}."
+
+msgid "[Password] {1}"
+msgstr "[Mot de passe] {1}"
+
+msgid "Translation stopped"
+msgstr "Traduction arrêtée"
+
+msgid "Chat translation failed ({1} of {2}): {3}"
+msgstr "Échec de la traduction du chat ({1} sur {2}) : {3}"
+
+msgid "Game text translation failed ({1} of {2}): {3}"
+msgstr "Échec de la traduction du texte du jeu ({1} sur {2}) : {3}"
+
+msgid "Chat and game text translation stopped after {1} failures in a row."
+msgstr "La traduction du chat et du texte du jeu s'est arrêtée après {1} échecs d'affilée."
+
+msgid "Chat translation stopped after {1} failures in a row."
+msgstr "La traduction du chat s'est arrêtée après {1} échecs d'affilée."
+
+msgid "Game text translation stopped after {1} failures in a row."
+msgstr "La traduction du texte du jeu s'est arrêtée après {1} échecs d'affilée."
+
+msgid "It won't try again until you change a translation setting or restart the game."
+msgstr "Elle ne réessaiera pas tant que vous ne modifierez pas un réglage de traduction ou ne redémarrerez pas le jeu."
+
+msgid "Target {1,num}"
+msgstr "Objectif : {1,num}"
+
+msgid "Bill name"
+msgstr "Nom de l’ordre"
+
+msgid "Added by"
+msgstr "Ajouté par"
+
+msgid "Base game"
+msgstr "Jeu de base"
+
+msgid "In stock: {1,num}"
+msgstr "En stock : {1,num}"
+
+msgid "Required tech level"
+msgstr "Niveau technologique requis"
+
+msgid "Item research"
+msgstr "Recherche de l’objet"
+
+msgid "Model research"
+msgstr "Recherche du modèle"
+
+msgid "Craft a fixed amount"
+msgstr "Fabriquer une quantité fixe"
+
+msgid "Craft until in stock"
+msgstr "Fabriquer jusqu’au stock cible"
+
+msgid "Unpause at"
+msgstr "Reprendre à"
+
+msgid "Bill total ({1,num})"
+msgstr "Total de l’ordre ({1,num})"
+
+
+msgid "Other stations"
+msgstr "Autres postes"
+
+msgid "Queue: {1,num}"
+msgstr "File : {1,num}"
+
+msgid "Whisper"
+msgstr "Chuchoter"
+
+msgid "That player is not online."
+msgstr "Ce joueur n'est pas en ligne."
+
+msgid "You cannot whisper yourself."
+msgstr "Vous ne pouvez pas vous chuchoter à vous-même."
+
+msgid "To {1}: "
+msgstr "À {1} : "
+
+msgid "From {1}: "
+msgstr "De {1} : "
+
+msgid "From {1} (translated): "
+msgstr "De {1} (traduit) : "
+
+msgid "Usage: /w player message"
+msgstr "Utilisation : /w joueur message"
+
+msgid "No one has whispered you yet."
+msgstr "Personne ne vous a encore chuchoté."
+
+msgid "Usage: /r message"
+msgstr "Utilisation : /r message"
+
+msgid "Faction chat requires another player in your faction."
+msgstr "Le chat de faction nécessite un autre joueur dans votre faction."
+
+msgid "/g (/a), /t, /l, /f, /c switch to Global, Trade, Local, Faction, or Coalition chat (add text to send directly)."
+msgstr "/g (/a), /t, /l, /f, /c passent au chat Global, Commerce, Local, Faction ou Coalition (ajoutez un texte pour envoyer directement)."
+
+msgid "/w player message whispers a player privately; /r message replies to the last whisper."
+msgstr "/w joueur message chuchote en privé à un joueur ; /r message répond au dernier chuchotement."
+
+msgid "Base game: {1}"
+msgstr "Jeu de base : {1}"
+
+msgid "Blank"
+msgstr "Vide"
+
+msgid "Maximum number of melee attackers who can attack a boss at once (0: as in the game)."
+msgstr "Nombre maximal d'attaquants en mêlée pouvant attaquer un boss à la fois (0 : comme dans le jeu)."
+
+msgid "Toggle map layers and pin categories (own, custom pins, pings, roads)."
+msgstr "Afficher ou masquer les calques de la carte et les catégories de repères (personnages, repères personnalisés, pings, routes)."
+
+
+msgid "Server queue"
+msgstr "File d'attente du serveur"
+
+msgid "Position {1} of {2}"
+msgstr "Position {1} sur {2}"
+
+msgid "Server is full"
+msgstr "Le serveur est plein"
+
+msgid "The server is full. Waiting for a slot to open..."
+msgstr "Le serveur est plein. En attente d'une place libre..."
+
+msgid "The server is busy. Waiting to join..."
+msgstr "Le serveur est occupé. En attente de connexion..."
+
+msgid "Waiting in the login queue..."
+msgstr "En attente dans la file de connexion..."
+
+msgid "Waiting for a slot (retrying in {1}s)..."
+msgstr "En attente d'une place (nouvel essai dans {1}s)..."
+
+msgid "Checking for an open slot..."
+msgstr "Recherche d'une place libre..."
+
+msgid "Time in queue: {1}"
+msgstr "Temps d'attente : {1}"
+
+
+msgid "Are you really sure?"
+msgstr "Êtes-vous vraiment sûr ?"
+
+msgid "Are you really sure you want to restart your clan? This cannot be undone."
+msgstr "Êtes-vous vraiment sûr de vouloir recommencer votre clan ? Cette action est irréversible."
+
+msgid "This is a multiplayer Clans game. Loading it here plays its first faction, not your own, which stays in the save. To go on with your faction, host it from the main menu."
+msgstr "Ceci est une partie multijoueur en Clans. Si vous la chargez ici, vous jouez sa première faction et non la vôtre, qui reste dans la sauvegarde. Pour continuer avec votre faction, hébergez-la depuis le menu principal."
+
+msgid "The hosted game could not be saved when its server stopped."
+msgstr "La partie hébergée n'a pas pu être sauvegardée à l'arrêt de son serveur."
+
+msgid "The hosted game could not be saved when its server stopped. Its last save is {1}."
+msgstr "La partie hébergée n'a pas pu être sauvegardée à l'arrêt de son serveur. Sa dernière sauvegarde est {1}."

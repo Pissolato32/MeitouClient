@@ -73,6 +73,17 @@ public sealed record BuildingSnapshot(
     public bool Hibernated { get; init; }
 
     /// <summary>
+    /// Server real-time deadline for dissolved clan ruins, in Unix seconds. Zero when none.
+    /// </summary>
+    public long ExpiryUnixSeconds { get; init; }
+
+    /// <summary>
+    /// Server in-game deadline for standalone camp items, one-off furniture and unstarted build plans, in <see cref="World.GameHours"/>. Zero when
+    /// none.
+    /// </summary>
+    public double ExpiryGameHours { get; init; }
+
+    /// <summary>
     /// A camp building's town (<see cref="Population.NestBuildings"/>: the nest or town that stood it up), for the owner its name bar shows; none
     /// for any other.
     /// </summary>

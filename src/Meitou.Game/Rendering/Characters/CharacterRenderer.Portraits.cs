@@ -15,6 +15,11 @@ public readonly record struct PortraitRequest(long Key, int Cell, uint Serial)
     /// Optional vertical camera target offset in model units (negative lowers the camera, e.g. for beard previews).
     /// </summary>
     public float VerticalOffset { get; init; }
+
+    /// <summary>
+    /// A front-facing crop centred and sized in fractions of the body's height.
+    /// </summary>
+    public (float Centre, float Height)? BodyFraming { get; init; }
 }
 
 /// <summary>
@@ -40,6 +45,16 @@ internal sealed unsafe partial class CharacterRenderer
     /// cells after them show CHARACTER records for code mods (docs/character-renderer.md "Portraits"), from hidden instances the host lists.
     /// </summary>
     public const int LivePortraitCells = PortraitColumns * 17;
+
+    /// <summary>
+    /// The atlas's last cell, kept for the crafting Details mannequin (<see cref="Host.CraftItemPreviews"/>).
+    /// </summary>
+    public const int CraftPreviewCell = PortraitColumns * PortraitRows - 1;
+
+    /// <summary>
+    /// Whether the crafting cell shows the outfit <paramref name="key"/> asked for.
+    /// </summary>
+    public bool HasCraftPreview(long key) => _portraitShown.TryGetValue(CraftPreviewCell, out var shown) && shown.Key == key;
     /// <summary>
     /// How much of its cell a portrait fills under <paramref name="look"/> (<see cref="PortraitCell"/>).
     /// </summary>
@@ -172,11 +187,21 @@ internal sealed unsafe partial class CharacterRenderer
     }
 
     /// <summary>
-    /// What a cell last showed: the character's key, the serial and vertical offset of its camera, its asset, its radius and its textures' images, so
-    /// an unchanged cell is not drawn again.
+    /// What a cell last showed: the character's key, the serial and vertical offset of its camera, its asset, its radius, the body regions the code
+    /// mods' live layers hid and showed and its textures' images, so an unchanged cell is not drawn again.
     /// </summary>
-    sealed record ShownPortrait(long Key, uint Serial, float VerticalOffset, CharacterAsset Asset, float Radius,
-        (GpuTexture? Image, bool Swizzled)[] Textures);
+    internal sealed record ShownPortrait(long Key, uint Serial, float VerticalOffset, CharacterAsset Asset, float Radius, BodyRegions HiddenRegions,
+        BodyRegions ShownRegions, (GpuTexture? Image, bool Swizzled)[] Textures)
+    {
+        /// <summary>
+        /// Whether this is <paramref name="request"/>'s character as it is now (<paramref name="asset"/>, <paramref name="radius"/>, the live
+        /// layers' <paramref name="hidden"/> and <paramref name="shown"/> regions), but for its texture images: the same key, camera serial and
+        /// offset, asset, radius and live regions.
+        /// </summary>
+        internal bool Shows(PortraitRequest request, CharacterAsset asset, float radius, BodyRegions hidden, BodyRegions shown) =>
+            Key == request.Key && Serial == request.Serial && VerticalOffset == request.VerticalOffset && Asset == asset && Radius == radius
+            && HiddenRegions == hidden && ShownRegions == shown;
+    }
     /// <summary>
     /// The character, appearance and streamed texture images each cell last showed.
     /// </summary>
@@ -393,7 +418,7 @@ internal sealed unsafe partial class CharacterRenderer
 
         foreach (var (request, index) in _portraitsNow)
         {
-            bool studio = StudioOn && StudioMapsReady(PortraitStudioShadowSize, PortraitStudioSkyDirections, PortraitStudioSkyTile);
+            bool studio = request.BodyFraming is null && StudioOn && StudioMapsReady(PortraitStudioShadowSize, PortraitStudioSkyDirections, PortraitStudioSkyTile);
             var pose = BeginPortraitPose(request, index);
             try
             {
@@ -508,8 +533,8 @@ internal sealed unsafe partial class CharacterRenderer
     {
         ref var l = ref _live[index];
         var head = PosePortrait(in l);
-        _portraitShown[request.Cell] = new ShownPortrait(request.Key, request.Serial, request.VerticalOffset, l.Asset, l.Radius,
-            l.Asset.Parts.SelectMany(p => p.Material.Tex).Select(t => (t?.Native, t?.Swizzled ?? false)).ToArray());
+        _portraitShown[request.Cell] = new ShownPortrait(request.Key, request.Serial, request.VerticalOffset, l.Asset, l.Radius, l.HiddenRegions,
+            l.ShownRegions, l.Asset.Parts.SelectMany(p => p.Material.Tex).Select(t => (t?.Native, t?.Swizzled ?? false)).ToArray());
         _cellPictures[request.Cell] = request.Key;
         _portraitRefreshPending.Remove(request.Cell);
 
@@ -518,7 +543,9 @@ internal sealed unsafe partial class CharacterRenderer
         float scale = l.World.ScaleLength();
         var portraitWorld = Matrix4x4.CreateScale(scale);
         float distScale = request.Cell < LivePortraitCells - 2 ? _squadPortraitDistanceScale : 1f;
-        var (eye, target) = PortraitCamera(in l, portraitWorld, head, request.Serial, distScale, request.VerticalOffset);
+        var (eye, target) = request.BodyFraming is { } framing
+            ? BodyPreviewCamera(l.Asset.Height * l.World.ScaleLength(), framing)
+            : PortraitCamera(in l, portraitWorld, head, request.Serial, distScale, request.VerticalOffset);
         var view = Matrix4x4.CreateLookAt(eye, target, Vector3.UnitY);
         var projection = Matrix4x4.CreatePerspectiveFieldOfView(PortraitFieldOfView, 1, 0.5f, 400);
 
@@ -595,8 +622,9 @@ internal sealed unsafe partial class CharacterRenderer
 
     /// <summary>
     /// Whether <paramref name="request"/>'s cell needs drawing: its character is in the list and the cell shows someone else or another
-    /// appearance, size, camera serial or sharper streamed texture images (<see cref="Sharper"/>); <paramref name="refresh"/> is true when only
-    /// the texture images are the reason (debounced by <see cref="PortraitRefreshDebounceMs"/> in play).
+    /// appearance, size, camera serial, live hidden or shown body regions, or sharper streamed texture images (<see cref="Sharper"/>);
+    /// <paramref name="refresh"/> is true when only the texture images are the reason (debounced by <see cref="PortraitRefreshDebounceMs"/> in
+    /// play).
     /// </summary>
     bool Due(PortraitRequest request, out int index, out bool refresh, long now)
     {
@@ -608,8 +636,7 @@ internal sealed unsafe partial class CharacterRenderer
         if (index < 0) return false;
 
         ref var l = ref _live[index];
-        if (!_portraitShown.TryGetValue(request.Cell, out var shown) || shown.Key != request.Key ||
-            shown.Serial != request.Serial || shown.VerticalOffset != request.VerticalOffset || shown.Asset != l.Asset || shown.Radius != l.Radius)
+        if (!_portraitShown.TryGetValue(request.Cell, out var shown) || !shown.Shows(request, l.Asset, l.Radius, l.HiddenRegions, l.ShownRegions))
         {
             _portraitRefreshPending.Remove(request.Cell);
             return true;
@@ -746,6 +773,17 @@ internal sealed unsafe partial class CharacterRenderer
             yaw) * Quaternion.CreateFromAxisAngle(Vector3.UnitX, pitch));
         var direction = Vector3.TransformNormal(local, world) / Math.Max(scale, 1e-3f);
         return (target + direction, target);
+    }
+
+    /// <summary>
+    /// Uses a fixed front view of the armour-wearing body.
+    /// </summary>
+    static (Vector3 Eye, Vector3 Target) BodyPreviewCamera(float bodyHeight, (float Centre, float Height) framing)
+    {
+        float height = MathF.Max(bodyHeight, 1f);
+        var target = new Vector3(0, height * framing.Centre, 0);
+        float distance = height * framing.Height / (2 * MathF.Tan(PortraitFieldOfView * 0.5f));
+        return (target + new Vector3(0, 0, distance), target);
     }
 
     /// <summary>

@@ -33,6 +33,16 @@ public sealed class WorldLevelData
     public const string BuildingListId = "0-buildinglist";
 
     /// <summary>
+    /// Record holding the placed roads of <see cref="LevelFileName"/> (a cleared entry removes the road).
+    /// </summary>
+    public const string RoadListId = "4-roadlist";
+
+    /// <summary>
+    /// Record holding the road foliage removal discs of <see cref="LevelFileName"/>.
+    /// </summary>
+    public const string RoadFoliageId = "5-roadfoliage";
+
+    /// <summary>
     /// Layers in the order they were applied.
     /// </summary>
     public List<WorldLevelLayer> Layers { get; } = [];
@@ -43,19 +53,31 @@ public sealed class WorldLevelData
     public bool ResidentRuinsApplied { get; internal set; }
 
     /// <summary>
-    /// The factions' building swaps and each placement's owner faction by key, once <see cref="BuildingSwapPass.ApplyBuildingSwaps"/> has run: every
+    /// The factions' building swaps and the faction whose swaps each placement's furniture takes by key (its town's, a home's its residents' own once
+    /// <see cref="ResidentRuins.Apply"/> has housed them), once <see cref="BuildingSwapPass.ApplyBuildingSwaps"/> has run: every
     /// <see cref="BuildingLayouts"/> read from these levels swaps its furniture with them (<see cref="BuildingLayouts.UseSwaps(WorldLevelData)"/>),
     /// so the drawn world, the town buildings and the navmesh have the same pieces. Null: not applied, or the data has no swaps.
     /// </summary>
     public (Gameplay.BuildingSwaps Swaps, IReadOnlyDictionary<string, string> Owners)? FurnitureSwaps { get; internal set; }
 
     /// <summary>
-    /// The keys of the buildings <see cref="ResidentRuins.Apply"/> ruined (their level files have them standing).
+    /// The owners of <see cref="FurnitureSwaps"/>, open to <see cref="ResidentRuins.Apply"/>.
+    /// </summary>
+    internal Dictionary<string, string>? FurnitureOwners { get; set; }
+
+    /// <summary>
+    /// The BUILDING the level files place at each placement <see cref="BuildingSwapPass.ApplyBuildingSwaps"/> changed or cleared, by building key:
+    /// what a building of a zone never loaded is swapped from when its town was replaced (<see cref="TownSwaps"/>).
+    /// </summary>
+    internal Dictionary<string, string> SwappedFrom { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The keys of the buildings <see cref="ResidentRuins.Apply"/> ruined by their residents.
     /// </summary>
     public HashSet<string> ResidentRuined { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// The keys of the buildings <see cref="ResidentRuins.Apply"/> stood up (their level files have them destroyed).
+    /// The keys of the buildings <see cref="ResidentRuins.Apply"/> left standing though their level files have them destroyed.
     /// </summary>
     public HashSet<string> ResidentRestored { get; } = new(StringComparer.Ordinal);
 
@@ -66,7 +88,7 @@ public sealed class WorldLevelData
 
     /// <summary>
     /// The name and squad template the buildings <see cref="ResidentRuins.Apply"/> named otherwise had before housing, by building key: the level
-    /// files', the name already their record's for a building the player's faction does not own (<c>ResidentRuins.NameByRecords</c>).
+    /// files', the name already their record's for a building the player's faction does not own (<c>ResidentRuins.ReadAsNotThePlayers</c>).
     /// </summary>
     public Dictionary<string, BuildingNaming> LevelNames { get; } = new(StringComparer.Ordinal);
 
@@ -91,6 +113,12 @@ public sealed class WorldLevelData
     /// layer's slot list (the trailer) and the highest <c>nextId</c> of the layers.
     /// </summary>
     public Dictionary<ZoneCoordinate, ZoneLevelInfo> ZoneInfo { get; } = [];
+
+    /// <summary>
+    /// The same of the <c>leveldata.level</c> files, whose list holds the container numbers in use, the towns' <c>handC</c> among them
+    /// (docs/formats/zones.md "Level data").
+    /// </summary>
+    public ZoneLevelInfo LevelInfo { get; } = new();
 
     /// <summary>
     /// Merge problems over all files (records defined twice, ...), tagged with the layer file.
@@ -121,6 +149,35 @@ public sealed class WorldLevelData
         info.NextId = Math.Max(info.NextId, data.NextId);
         EditRevision++;
     }
+
+    /// <summary>
+    /// <see cref="ApplyEdit"/> for the level file's records (<see cref="Level"/>): the level editor's towns.
+    /// </summary>
+    public void ApplyLevelEdit(FcsFile data, string name)
+    {
+        Level.Apply(data, name);
+        LevelInfo.NextId = Math.Max(LevelInfo.NextId, data.NextId);
+        EditRevision++;
+    }
+
+    /// <summary>
+    /// The level editor's edits of the building layouts (<see cref="Interiors"/> stays as the files have it); every <see cref="BuildingLayouts"/> of
+    /// these levels shows them. Replaced as a whole, so a reader on another thread meets either the old or the new.
+    /// </summary>
+    public EditedLayouts LayoutEdits
+    {
+        get => Volatile.Read(ref _layoutEdits);
+        set
+        {
+            Volatile.Write(ref _layoutEdits, value);
+            EditRevision++;
+        }
+    }
+
+    /// <summary>
+    /// The value behind <see cref="LayoutEdits"/>.
+    /// </summary>
+    EditedLayouts _layoutEdits = EditedLayouts.None;
 
     /// <summary>
     /// The height the original stands each outdoor level building at, by <see cref="BuildingKey"/> (docs/formats/zones.md "Placement height"); filled
@@ -205,6 +262,16 @@ public sealed class WorldLevelData
     {
         if (worldY is { } y) _groundHeights[key] = y;
         else _groundHeights.Remove(key);
+        EditRevision++;
+    }
+
+    /// <summary>
+    /// The building a level building is taken to stand in or on, and the floor (the level editor repaired its state); null for none.
+    /// </summary>
+    public void StandIn(string key, (string Key, int Floor)? house)
+    {
+        if (house is { } on) _mounts[key] = on;
+        else _mounts.Remove(key);
         EditRevision++;
     }
 
@@ -328,9 +395,8 @@ public sealed class WorldLevelData
             return;
         }
 
-        if (zone is { } z)
+        if (InfoOf(db, zone) is { } info)
         {
-            if (!ZoneInfo.TryGetValue(z, out var info)) ZoneInfo[z] = info = new ZoneLevelInfo();
             // A later layer's slot list replaces an earlier one's, as in the game's container (Observed: a save's list extends the last layer's,
             // not the union).
             info.Slots = file.Trailer is { } slots && file.TrailerEntryInts == 1 ? slots : [];
@@ -340,6 +406,16 @@ public sealed class WorldLevelData
         db.Apply(file.Data, name);
         Issues.AddRange(db.Issues.Skip(before));
         layer.FileCount++;
+    }
+
+    /// <summary>
+    /// What is kept of a file besides its records: a zone's, or the level file's; null for the interiors.
+    /// </summary>
+    ZoneLevelInfo? InfoOf(GameDatabase db, ZoneCoordinate? zone)
+    {
+        if (zone is not { } z) return ReferenceEquals(db, Level) ? LevelInfo : null;
+        if (!ZoneInfo.TryGetValue(z, out var info)) ZoneInfo[z] = info = new ZoneLevelInfo();
+        return info;
     }
 
     #endregion
@@ -368,19 +444,55 @@ public sealed class WorldLevelData
                 if (instance.IsCleared) continue; // emptied by a later layer
                 if (instance.Position.Y < UnderGround) continue; // the original deletes it on load
 
-                string? stateId = instance.States.Count > 0 ? instance.States[0] : null;
-                float? worldY = WorldYOf(zone, db, instance, stateId);
-                bool mounted = _mounts.TryGetValue(BuildingKey.Of(zone, instance.Id), out var mount);
-
-                yield return new BuildingPlacement(zone, instance.Id, instance.Target, instance.Position, instance.Rotation, stateId, worldY)
-                {
-                    TargetsZoneRecord = db.Find(instance.Target) is not null,
-                    ContainerId = mount.Key,
-                    OwnFloor = mounted ? mount.Floor : null,
-                };
+                yield return PlacementOf(zone, db, instance, instance.Target);
             }
         }
     }
+
+    /// <summary>
+    /// The placement of a building list entry with <paramref name="target"/> as its BUILDING.
+    /// </summary>
+    BuildingPlacement PlacementOf(ZoneCoordinate zone, GameDatabase db, GameInstance instance, string target)
+    {
+        string? stateId = instance.States.Count > 0 ? instance.States[0] : null;
+        float? worldY = WorldYOf(zone, db, instance, stateId);
+        bool mounted = _mounts.TryGetValue(BuildingKey.Of(zone, instance.Id), out var mount);
+
+        return new BuildingPlacement(zone, instance.Id, target, instance.Position, instance.Rotation, stateId, worldY)
+        {
+            TargetsZoneRecord = db.Find(target) is not null,
+            ContainerId = mount.Key,
+            OwnFloor = mounted ? mount.Floor : null,
+        };
+    }
+
+    /// <summary>
+    /// The placements <see cref="BuildingSwapPass.ApplyBuildingSwaps"/> cleared (their town's faction does not have them made), as the level files
+    /// have them.
+    /// </summary>
+    internal IEnumerable<BuildingPlacement> SkippedBuildings()
+    {
+        foreach (var (zone, db) in Zones)
+        {
+            if (db.Find(BuildingListId) is not { } list) continue;
+
+            foreach (var instance in list.Instances.Values)
+            {
+                if (!instance.IsCleared || instance.Position.Y < UnderGround) continue;
+                if (SwappedFrom.TryGetValue(BuildingKey.Of(zone, instance.Id), out string? target))
+                    yield return PlacementOf(zone, db, instance, target);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The BUILDING of the building list entry <paramref name="instanceId"/> of <paramref name="zone"/> now, after the boot's swaps; "" for a
+    /// cleared or unknown one.
+    /// </summary>
+    internal string TargetOf(ZoneCoordinate zone, string instanceId) =>
+        Zones.TryGetValue(zone, out var db) && db.Find(BuildingListId) is { } list && list.Instances.TryGetValue(instanceId, out var instance)
+            ? instance.Target
+            : "";
 
     /// <summary>
     /// The layers whose zone file lists <paramref name="instanceId"/> in the zone's building list, in load order (indices into
@@ -453,7 +565,8 @@ public sealed class WorldLevelData
 
     /// <summary>
     /// Zones listed by <see cref="FcsRecordType.GamestateTown"/> records (<c>zones_count</c>, <c>zone_x_i</c>,
-    /// <c>zone_y_i</c>), keyed by their <c>instance</c> field: the id of the town's placement.
+    /// <c>zone_y_i</c>), keyed by their <c>instance</c> field: the id of the town's placement. A town whose list entry names a state has that one's
+    /// (the same in every base town, <b>Verified</b>); any other those of all its states.
     /// </summary>
     public Dictionary<string, List<ZoneCoordinate>> TownZones()
     {
@@ -463,21 +576,49 @@ public sealed class WorldLevelData
             var instance = town.GetString("instance");
             if (instance.Length == 0) continue;
 
-            var zones = Enumerable.Range(0, Math.Max(0, town.GetInt("zones_count")))
-                .Where(i => town.Ints.ContainsKey($"zone_x_{i}") && town.Ints.ContainsKey($"zone_y_{i}"))
-                .Select(i => new ZoneCoordinate(town.GetInt($"zone_x_{i}"), town.GetInt($"zone_y_{i}")));
             if (!result.TryGetValue(instance, out var list)) result[instance] = list = [];
-            list.AddRange(zones.Where(z => !list.Contains(z)));
+            list.AddRange(ZonesOf(town).Where(z => !list.Contains(z)));
+        }
+
+        foreach (var placed in Towns())
+        {
+            if (placed.StateId is { } id && Level.Find(id) is { } state) result[placed.InstanceId] = [.. ZonesOf(state)];
         }
 
         return result;
     }
 
     /// <summary>
-    /// Road segments: <see cref="FcsRecordType.Road"/> records whose instances are the path's points.
+    /// The zones a town's state lists.
     /// </summary>
-    public IEnumerable<RoadPath> Roads() =>
-        Level.OfType(FcsRecordType.Road).Select(RoadOf);
+    static IEnumerable<ZoneCoordinate> ZonesOf(GameRecord town) =>
+        Enumerable.Range(0, Math.Max(0, town.GetInt("zones_count")))
+            .Where(i => town.Ints.ContainsKey($"zone_x_{i}") && town.Ints.ContainsKey($"zone_y_{i}"))
+            .Select(i => new ZoneCoordinate(town.GetInt($"zone_x_{i}"), town.GetInt($"zone_y_{i}")))
+            .Distinct();
+
+    /// <summary>
+    /// The handle a town's level state holds (docs/formats/save.md "Object handles"); null for no such state or one without a handle.
+    /// </summary>
+    public Save.Hand? TownHandle(string? stateId) =>
+        stateId is not null && Level.Find(stateId) is { } state && state.Ints.ContainsKey("handI")
+            ? new Save.Hand(state.GetInt("handTYPE"), state.GetInt("handC"), state.GetInt("handCS"), state.GetInt("handI"), state.GetInt("handS"))
+            : null;
+
+    /// <summary>
+    /// Road segments: <see cref="FcsRecordType.Road"/> records whose instances are the path's points, leaving out any road whose
+    /// <see cref="RoadListId"/> entry was cleared by a later layer.
+    /// </summary>
+    public IEnumerable<RoadPath> Roads()
+    {
+        var list = Level.Find(RoadListId);
+        foreach (var road in Level.OfType(FcsRecordType.Road))
+        {
+            if (list is not null && list.Instances.TryGetValue(road.StringId, out var entry) && entry.IsCleared) continue;
+
+            yield return RoadOf(road);
+        }
+    }
 
     /// <summary>
     /// The road of a <see cref="FcsRecordType.Road"/> record.
@@ -609,6 +750,12 @@ public sealed record BuildingPlacement(
     /// See <see cref="InteriorLayout"/>.
     /// </summary>
     public string? ExteriorLayout { get; init; }
+
+    /// <summary>
+    /// The faction whose building swaps its furniture takes (<see cref="BuildingLayouts.Items(GameRecord, BuildingPlacement)"/>) when not the one
+    /// of the boot's (<see cref="WorldLevelData.FurnitureSwaps"/>): the owner of a replaced town (<see cref="TownSwaps"/>).
+    /// </summary>
+    public string? FurnitureOwner { get; init; }
 
     /// <summary>
     /// The name of its interior or exterior layout: its own (<see cref="InteriorLayout"/>), else its state's; "" for none.

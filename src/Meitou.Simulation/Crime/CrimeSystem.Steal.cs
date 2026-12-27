@@ -109,11 +109,15 @@ public sealed partial class CrimeSystem
     /// The stolen mark of goods or loose items in <paramref name="building"/>: the resident squad's (<see cref="ResidentSquad"/>) leader, whatever
     /// its faction; <see cref="StolenMark.None"/> when nobody lives there.
     /// </summary>
-    internal static StolenMark ResidentMark(World world, string building)
+    internal static StolenMark ResidentMark(World world, string building) => ResidentMark(world, ResidentSquad(world, building));
+
+    /// <summary>
+    /// The stolen mark of goods or loose items where <paramref name="resident"/> is the resident squad (null: nobody lives there).
+    /// </summary>
+    internal static StolenMark ResidentMark(World world, Factions.Squad? resident)
     {
         var table = world.Characters;
-        if (ResidentSquad(world, building) is not { } squad || !table.TryResolveNext(squad.Leader, out int s))
-            return StolenMark.None;
+        if (resident is not { } squad || !table.TryResolveNext(squad.Leader, out int s)) return StolenMark.None;
 
         return table.Cold(s) is { } leader ? StolenMark.Of(leader, squad.Leader) : StolenMark.None;
     }
@@ -324,6 +328,22 @@ public sealed partial class CrimeSystem
         }
 
         return resident;
+    }
+
+    /// <summary>
+    /// The <see cref="ResidentSquad"/> of every building of town <paramref name="site"/> somebody lives in, by building key, from one walk over the
+    /// squads.
+    /// </summary>
+    internal static Dictionary<string, Factions.Squad> ResidentSquadsOf(World world, Meitou.Simulation.Population.TownSite site)
+    {
+        var keys = site.Buildings.Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
+        var residents = new Dictionary<string, Factions.Squad>(StringComparer.Ordinal);
+        foreach (var squad in world.Squads.All)
+        {
+            if (squad.HomeBuilding is { } home && keys.Contains(home.Key) && ResidentHome(world, squad) is not null) residents[home.Key] = squad;
+        }
+
+        return residents;
     }
 
     /// <summary>
@@ -567,13 +587,20 @@ public sealed partial class CrimeSystem
     /// stolen from them; with <see cref="World.PickUpTheftFix"/> (Meitou) against <paramref name="owner"/> with the item's owner character
     /// <paramref name="ownerCharacter"/> as the victim. Thievery XP 20; no steal roll.
     /// </summary>
-    public void StolePickUp(World world, int thief, int owner, CharacterId ownerCharacter, string building)
+    public void StolePickUp(World world, int thief, int owner, CharacterId ownerCharacter, string building) =>
+        StolePickUp(world, thief, owner, ownerCharacter, building, newTheft: true);
+
+    /// <summary>
+    /// Taking goods already marked stolen from this owner still risks a witness, but earns no further Thievery XP.
+    /// </summary>
+    internal void StolePickUp(World world, int thief, int owner, CharacterId ownerCharacter, string building, bool newTheft)
     {
         if (world.Characters.Cold(thief) is not { } c || owner < 0 || owner == c.Faction) return;
 
         var (faction, victim) = world.PickUpTheftFix ? (owner, ownerCharacter) : (world.Fixtures.OwnerOf(building), ResidentVictim(world, building));
         SetPending(world, thief, CrimeCode.Theft, faction, victim, MinTimer);
-        if (c.Stats is { } stats && c.Race is { } race)
+
+        if (newTheft && c.Stats is { } stats && c.Race is { } race)
             Xp?.Continuous(stats, race, StatsEnumerated.Thieving, 1, PickUpXp, ExperienceSource.Thievery);
     }
 }

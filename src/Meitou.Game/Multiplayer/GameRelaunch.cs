@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Meitou.Game.Rendering.Frame;
 
 namespace Meitou.Game.Multiplayer;
 
@@ -16,11 +17,13 @@ static class GameRelaunch
     [
         "--load", "--connect", "--player-id", "--title-notice", "--listen", "--player-mode", "--motd", "--exec", "--setup", "--quit-after",
         "--screenshot", "--screenshot-after", "--screenshot-out", "--send-rate", "--bots", "--bot-order", "--transport", "--max-players",
-        "--interaction-time", "--bed-heal-rate", "--bedroll-heal-rate", "--boss-attack-slots",
+        "--interaction-time", "--boss-attack-slots", "--raid-scaling", "--sparring-xp",
         "--admin-pause-key", "--boss-respawn", "--boss-leash",
         "--boss-guards", "--boss-guard-respawn", "--nest-respawn", "--loot-respawn", "--unique-respawn", "--reclaim-notice",
-        "--blueprint-recovery", "--pvp-zone", "--release-normal-speed", "--dye-all-gear", "--max-houses-per-town", "--chat-local-radius", "--server-name", "--public-port",
-        "--world-setting", "--adaptive-send-rate",
+        "--blueprint-recovery", "--pvp-zone", "--release-normal-speed", "--dye-all-gear", "--max-houses-per-town", "--chat-local-radius",
+        "--chat-translation", "--chat-translation-url", "--chat-translation-region",
+        "--chat-translation-daily-chars", "--chat-translation-channels", "--server-name", "--public-port",
+        "--spawn-towns", "--world-setting", "--adaptive-send-rate",
         Meitou.Join.JoinParser.ConnectSwitch, Meitou.Join.JoinParser.ConnectLobbySwitch,
     ];
 
@@ -29,8 +32,8 @@ static class GameRelaunch
     /// </summary>
     static readonly HashSet<string> Dropped =
         ["--continue", "--server", "--stop-with-host", "--title-preview", "--pause-when-empty", "--public",
-            "--allow-non-latin-names",
-            "--freeze-offline", "--no-offline-raids", "--offline-cages-open", "--force-camera-leash", "--mutual-war", "--no-sparring", "--learn-in-place",
+            "--allow-non-latin-names", "--relocate-nests",
+            "--freeze-offline", "--no-offline-raids", "--no-offline-war", "--offline-cages-open", "--force-camera-leash", "--mutual-war", "--no-sparring", "--learn-in-place",
             "--vendor-respawn", "--daily-restock", "--per-player-vendor-cats", "--no-takeovers", "--npc-relations-change", "--no-boss-assassination", "--no-landlords", "--no-road-building", "--no-meitou-chat-highlight",
             "--free-building-moves", "--local-hidden-slots", "--shared-hidden-slots"];
 
@@ -53,26 +56,35 @@ static class GameRelaunch
     public const string ReturnToTitleVariable = "MEITOU_RETURN_TO_TITLE";
 
     /// <summary>
-    /// The exit of a game that could not connect: <paramref name="exitCode"/>, or, in a game the Multiplayer window started, 0 after starting the
-    /// title with <paramref name="reason"/>.
+    /// Whether the run started on a server as <paramref name="game"/> says is a player's, who has no console to read why it ended: it was started with
+    /// <see cref="ReturnToTitleVariable"/>, or by a join the launcher, Steam or an invite link gave (<see cref="Host.GameOptions.Join"/>) in a run
+    /// that <paramref name="world"/> gives a window. A plain <c>--connect</c> run, a join without a window (<c>--headless</c>, which <c>--no-gpu</c>
+    /// implies) and one for a picture (<c>--screenshot</c>) are a script's and end with their exit code.
     /// </summary>
-    public static int ReturnToTitle(int exitCode, string? reason) =>
-        ReturnToTitleWith(exitCode, Loc.Tr("Could not join the game: {1}", reason ?? "?"));
+    internal static bool ReturnsToTitle(Host.GameOptions game, WorldOptions world) =>
+        game.Join is not null && world is { Headless: false, Screenshot: null } || Environment.GetEnvironmentVariable(ReturnToTitleVariable) is "1";
+
+    /// <summary>
+    /// The exit of a game that could not connect: <paramref name="exitCode"/>, or, in one that returns to its title (<see cref="ReturnsToTitle"/>), 0
+    /// after starting the title with <paramref name="reason"/>.
+    /// </summary>
+    internal static int ReturnToTitle(Host.GameOptions game, WorldOptions world, int exitCode, string? reason) =>
+        ReturnToTitleWith(game, world, exitCode, Loc.Tr("Could not join the game: {1}", reason ?? "?"));
 
     /// <summary>
     /// The exit of a game whose server connection ended while it played (a kick, the server stopped, the network lost): as
     /// <see cref="ReturnToTitle"/>, with <paramref name="reason"/>.
     /// </summary>
-    public static int ReturnToTitleAfterPlay(int exitCode, string reason) =>
-        ReturnToTitleWith(exitCode, Loc.Tr("The connection to the server ended: {1}", reason));
+    internal static int ReturnToTitleAfterPlay(Host.GameOptions game, WorldOptions world, int exitCode, string reason) =>
+        ReturnToTitleWith(game, world, exitCode, Loc.Tr("The connection to the server ended: {1}", reason));
 
     /// <summary>
-    /// <paramref name="exitCode"/>, or, in a game the Multiplayer window started, 0 after starting the title with the message box
-    /// <paramref name="notice"/>.
+    /// <paramref name="exitCode"/>, or, in a game that returns to its title (<see cref="ReturnsToTitle"/>), 0 after starting the title with the message
+    /// box <paramref name="notice"/>.
     /// </summary>
-    static int ReturnToTitleWith(int exitCode, string notice)
+    static int ReturnToTitleWith(Host.GameOptions game, WorldOptions world, int exitCode, string notice)
     {
-        if (Environment.GetEnvironmentVariable(ReturnToTitleVariable) is not "1") return exitCode;
+        if (!ReturnsToTitle(game, world)) return exitCode;
 
         return StartTitle(["--title-notice", notice]) ? 0 : exitCode;
     }
@@ -112,8 +124,11 @@ static class GameRelaunch
         {
             string arg = args[i];
             if (DroppedWithValue.Contains(arg)) i++;
-            else if (arg == "--new-game" && i + 1 < args.Length && !args[i + 1].StartsWith('-')) i++;
-            else if (arg != "--new-game" && !Dropped.Contains(arg) && !Meitou.Join.JoinParser.IsLink(arg)) yield return arg;
+            else if (arg is "--new-game" or "--local-raid-spawns" or "--no-offline-break-ins")
+            {
+                if (Host.GameOptions.HasOptionalValue(args, i)) i++;
+            }
+            else if (!Dropped.Contains(arg) && !Meitou.Join.JoinParser.IsLink(arg)) yield return arg;
         }
     }
 

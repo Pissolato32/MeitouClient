@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Meitou.Simulation.Player;
+using Meitou.Simulation.Replication.Protocol;
 using Meitou.Simulation.Replication.Transport;
 
 namespace Meitou.Simulation.Replication.Hub;
@@ -20,6 +21,11 @@ enum ClientPhase
     AwaitProof,
 
     /// <summary>
+    /// The player proved its identity and is waiting in the login queue for admission.
+    /// </summary>
+    Queued,
+
+    /// <summary>
     /// The player proved its identity; the seat is being made or looked up.
     /// </summary>
     Joining,
@@ -28,6 +34,32 @@ enum ClientPhase
     /// Seated: commands are taken and frames sent.
     /// </summary>
     Active,
+}
+
+/// <summary>
+/// Outcome of a connection's <see cref="ClientMessage.PasswordAuth"/> before <see cref="ClientMessage.Proof"/>.
+/// </summary>
+enum PasswordCheck : byte
+{
+    /// <summary>
+    /// No join password proof was sent.
+    /// </summary>
+    None,
+
+    /// <summary>
+    /// The join password proof matched the server's password.
+    /// </summary>
+    Ok,
+
+    /// <summary>
+    /// The join password proof was wrong.
+    /// </summary>
+    Wrong,
+
+    /// <summary>
+    /// Too many wrong join passwords came from this address.
+    /// </summary>
+    LockedOut,
 }
 
 /// <summary>
@@ -49,9 +81,29 @@ sealed class HubClient(IConnection connection)
     int _factionIndex = -1;
 
     /// <summary>
+    /// Where the client's voice frames go, written atomically.
+    /// </summary>
+    VoiceRoute? _voiceRoute;
+
+    /// <summary>
+    /// Where the client's voice frames go while it speaks (<see cref="HubVoice"/>; null: not speaking, or not to be heard); set on the tick thread,
+    /// read by the transport's.
+    /// </summary>
+    public VoiceRoute? VoiceRoute
+    {
+        get => Volatile.Read(ref _voiceRoute);
+        set => Volatile.Write(ref _voiceRoute, value);
+    }
+
+    /// <summary>
     /// The link.
     /// </summary>
     public IConnection Connection { get; } = connection;
+
+    /// <summary>
+    /// The world settings the client was last sent (<see cref="HubHost.SendWorldSettings"/>, tick thread); null: none yet.
+    /// </summary>
+    public string? WorldSettingsSent { get; set; }
 
     /// <summary>
     /// Where the client is in joining (tick thread).
@@ -87,6 +139,11 @@ sealed class HubClient(IConnection connection)
     /// The challenge the connection was given; null before its hello was taken.
     /// </summary>
     public byte[]? Nonce { get; set; }
+
+    /// <summary>
+    /// Whether this connection proved the server's join password before <see cref="ClientMessage.Proof"/>.
+    /// </summary>
+    public PasswordCheck PasswordState { get; set; }
 
     /// <summary>
     /// Who the client is in the server's log: its name, the short form of its identity and its address.
@@ -133,10 +190,20 @@ sealed class HubClient(IConnection connection)
     }
 
     /// <summary>
-    /// The clock (<see cref="Stopwatch.GetTimestamp"/>) when the connection was made, or when it last started joining (a new world sends every client
-    /// back to joining): joining times out from it.
+    /// The clock (<see cref="Stopwatch.GetTimestamp"/>) when the connection was made, or when it last started joining (its proof was taken, or a new
+    /// world sent every client back to joining): joining times out from it.
     /// </summary>
     public long JoiningSince { get; set; } = Stopwatch.GetTimestamp();
+
+    /// <summary>
+    /// The clock when the client last received a <see cref="Protocol.ServerMessage.QueueStatus"/> update (0: none sent yet).
+    /// </summary>
+    public long LastQueueSentAt { get; set; }
+
+    /// <summary>
+    /// The last <see cref="Protocol.QueueStatus"/> sent to this client while queued (null: none sent yet).
+    /// </summary>
+    public Protocol.QueueStatus? LastQueueSent { get; set; }
 
     /// <summary>
     /// The clock when a message last came.
@@ -182,6 +249,16 @@ sealed class HubClient(IConnection connection)
     public bool IsAdmin { get; set; }
 
     /// <summary>
+    /// The language the client reads chat in (a locale code such as <c>de_DE</c>; "" not told), for chat translation (tick thread).
+    /// </summary>
+    public string ChatLanguage { get; set; } = "";
+
+    /// <summary>
+    /// The player's chat translation choices (tick thread); both until told otherwise, so a player opts out.
+    /// </summary>
+    public ChatTranslationChoice ChatTranslation { get; set; } = ChatTranslationChoice.Both;
+
+    /// <summary>
     /// The round trip to the client in milliseconds, as the client measured it with its pings (smoothed); -1 until it reports one.
     /// </summary>
     public int PingMs { get; set; } = -1;
@@ -209,6 +286,11 @@ sealed class HubClient(IConnection connection)
     /// The zones the client holds a baseline of (fan-out thread).
     /// </summary>
     public HashSet<int> Zones { get; } = [];
+
+    /// <summary>
+    /// Building streams in range at the last send, including those without a baseline because they were empty.
+    /// </summary>
+    public HashSet<int> BuildingView { get; } = [];
 
     /// <summary>
     /// Whether the zones in <see cref="Zones"/> are to be sent whole again in the next frame (fan-out thread).
@@ -242,25 +324,30 @@ sealed class HubClient(IConnection connection)
     public List<WorldEventSend> HeldEvents { get; } = [];
 
     /// <summary>
+    /// Per-seat send diagnostics, owned by the fan-out worker serving this connection.
+    /// </summary>
+    public SendLag Lag { get; } = new();
+
+    /// <summary>
     /// How often the client is sent a frame (fan-out thread).
     /// </summary>
     public SendPacer Pacer { get; } = new();
 
     /// <summary>
-    /// The size of the last frame that sent the whole view again (the first, a reset or a new world; fan-out thread).
+    /// The size of the last large frame (<see cref="FanOut"/>: most often one that sent the whole view; fan-out thread).
     /// </summary>
-    public int WholeFrameBytes { get; set; }
+    public int LargeFrameBytes { get; set; }
 
     /// <summary>
     /// The connection's <see cref="IConnection.BytesSent"/> once that frame has gone through (fan-out thread).
     /// </summary>
-    public long WholeFrameEnd { get; set; }
+    public long LargeFrameEnd { get; set; }
 
     /// <summary>
-    /// The bytes of the last whole frame still queued: the back-pressure does not count them, since that one frame can be larger than the limit and
+    /// The bytes of the last large frame still queued: the back-pressure does not count them, since that one frame can be larger than the limit and
     /// would otherwise have every frame after it dropped and the whole view sent again, over and over, on a slow link.
     /// </summary>
-    public int WholeFrameQueued => (int)Math.Clamp(WholeFrameEnd - Connection.BytesSent, 0, WholeFrameBytes);
+    public int LargeFrameQueued => (int)Math.Clamp(LargeFrameEnd - Connection.BytesSent, 0, LargeFrameBytes);
 
     /// <summary>
     /// Takes the resync request: true once per request.
@@ -287,6 +374,7 @@ sealed class HubClient(IConnection connection)
         Base = null;
         HeldEvents.Clear();
         Zones.Clear();
+        BuildingView.Clear();
         ForgetStreams();
         ZonesStale = false;
     }

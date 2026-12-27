@@ -59,11 +59,15 @@ sealed class GroundItemSync(GameHost host)
         Rendering.Objects.WorldObjectRenderer.GroundKeyPrefix + id.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>
+    /// Hides ground item <paramref name="id"/> using its already-cached pose key when present to avoid per-frame string allocations.
+    /// </summary>
+    internal void HideGroundKey(int id) => HiddenGroundKeys.Add(_groundPoses.TryGetValue(id, out var pose) ? pose.Key : GroundId(id));
+
+    /// <summary>
     /// Once a frame with <see cref="BuildingSync.UpdateBuildings"/>, after a new world's runtime placements were cleared.
     /// </summary>
     internal void UpdateGroundItems(WorldSnapshot snapshot)
     {
-        host.Session.GroundItemLimit = host.Config.GroundItemLimit;   // the setting, applied at the next drop
         if (snapshot.GroundItemsRevision == _groundRevision) return;
         _groundRevision = snapshot.GroundItemsRevision;
         var headless = host.ObjectSpace as Rendering.Objects.HeadlessObjects;
@@ -498,7 +502,7 @@ sealed class GroundItemSync(GameHost host)
     /// </summary>
     internal (IReadOnlyList<(Vector3[] Vertices, int[] Indices)> Mesh, Vector3 At, Quaternion Rotation)? GroundShape(GroundItemSnapshot g)
     {
-        if (host.Config.ChristmasMask != 0 && Rendering.Overlays.ChristmasScene.Wrapped(g, host.Session.CurrentSnapshot))
+        if (Rendering.Overlays.ChristmasScene.Wrapped(g, host.Session))
             return (GiftBox, g.Position, Rendering.Overlays.ChristmasScene.GiftRotation(g.Id));
 
         if (!_groundPoses.TryGetValue(g.Id, out var pose) || GroundCollisionOf(g.Record) is not { } collision) return null;

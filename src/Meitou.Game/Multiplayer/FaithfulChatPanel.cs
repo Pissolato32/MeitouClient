@@ -1,4 +1,5 @@
-using System.Text;
+using System.Globalization;
+using System.Numerics;
 using Meitou.Data.Ui;
 using Meitou.Simulation.Replication.Protocol;
 
@@ -6,155 +7,706 @@ namespace Meitou.Game.Multiplayer;
 
 /// <summary>
 /// The chat in the Faithful UI (docs/replication.md "Chat"): <see cref="MultiplayerLayouts.Chat"/> in the game's own panel and text skins, added to the
-/// frame's controls each frame while <see cref="ChatBox.Shown"/>. It shows channel filter buttons along the top (<c>All</c> by default, plus each
-/// channel) and the newest lines, which never fade; while typing it shows the scrollback over the message being typed with its channel. Only the
-/// channel buttons take the mouse; the text is plain (a <c>#</c> never starts a colour). A ping (<see cref="ChatPings"/>) tints the panel, stars a
-/// channel button whose lines the view hides (in the mention colour) until it or All is picked, and each mention is
-/// drawn in its colour (<see cref="ChatInk.Of"/>; MyGUI text has no bold or underline). Under the panel a second one lists the <c>@</c> name drop-down
-/// (<see cref="ChatBox.Suggestions"/>), the selected name in the mention colour.
+/// frame's controls each frame while <see cref="ChatBox.Shown"/>. It shows channel filter buttons along the top (<c>All</c>, built-in channels,
+/// joined custom channels that fit, a <c>+</c> button opening the public channels popup, optional voice mute, and a collapse toggle button), the lines,
+/// while typing the message being typed, and a bottom-right drag grip to resize the panel.
 /// </summary>
 sealed class FaithfulChatPanel(PlayerInterface player)
 {
+    #region Constants and state
+
     /// <summary>
-    /// The panel's, the lines', the typing line's and the channel tab buttons' widget names.
+    /// The panel's, the lines', the typing line's, the channel tab buttons', the toggle/resize controls', and the channels popup's widget names.
     /// </summary>
     internal const string RootName = "ChatPanel", LinesBox = "ChatLines", InputBox = "ChatInput",
-        TabAll = "ChatTabAll", TabGlobal = "ChatTabGlobal", TabLocal = "ChatTabLocal", TabFaction = "ChatTabFaction",
-        TabCoalition = "ChatTabCoalition", MuteVoiceToggle = "ChatMuteVoice",
-        SuggestionsRoot = "ChatSuggestions", SuggestionsBox = "ChatSuggestionsText";
+        TabAll = "ChatTabAll", TabGlobal = "ChatTabGlobal", TabTrade = "ChatTabTrade", TabLocal = "ChatTabLocal", TabFaction = "ChatTabFaction",
+        TabCoalition = "ChatTabCoalition", CustomTabPrefix = "ChatTabCustom", ChannelsButton = "ChatChannelsButton",
+        MuteVoiceToggle = "ChatMuteVoice", ToggleButton = "ChatToggleButton", ResizeGrip = "ChatResizeGrip",
+        SuggestionsRoot = "ChatSuggestions", SuggestionsBox = "ChatSuggestionsText",
+        PopupRoot = "ChatChannelsPopup", PopupTitle = "ChatPopupTitle", PopupClose = "ChatPopupClose",
+        PopupRowPrefix = "ChatPopupRow", PopupActPrefix = "ChatPopupAct", PopupPrev = "ChatPopupPrev", PopupNext = "ChatPopupNext";
 
     /// <summary>
-    /// The drop-down panel's place on screen as fractions of it (its left, top and width), the height of its frame and of a name in it (the skin's
-    /// standard text, 17 pixels at 1080) and its text's inset from the frame's sides as a fraction of its width.
+    /// Maximum visible custom channel tabs and popup rows per page.
     /// </summary>
-    const float DropX = 0.015f, DropY = 0.292f, DropWidth = 0.14f, DropFrame = 0.02f, DropLine = 0.016f, DropInset = 0.06f;
+    internal const int MaxCustomTabs = 6, PopupPageSize = 8;
 
     /// <summary>
-    /// The chat panel's root dimensions as fractions of the screen (<see cref="MultiplayerLayouts.Chat"/>), and the tab strip's inset, top, height
-    /// and gap as fractions of the panel.
+    /// Top-left anchor and default dimensions of the panel as fractions of the screen.
     /// </summary>
-    const float PanelWidth = 0.30f, PanelHeight = 0.28f, TabLeft = 0.02f, TabTop = 0.03f, TabHeight = 0.11f, TabGap = 0.01f;
+    const float RootX = 0.006f, RootY = 0.010f, DefaultWidth = 0.22f, DefaultHeight = 0.18f;
 
     /// <summary>
-    /// The channel tab buttons in display order, with each button's width as a fraction of the panel.
+    /// Resize limits: minimum dimensions in pixels and maximum dimensions as fractions of the screen.
     /// </summary>
-    static readonly (string Name, ChatChannel? Channel, float Width)[] Tabs =
+    const float MinWidthPx = 220f, MinHeightPx = 96f, MaxWidthFrac = 0.65f, MaxHeightFrac = 0.60f;
+
+    /// <summary>
+    /// Compact collapsed toggle button dimensions in pixels (scaled lightly with viewport height).
+    /// </summary>
+    const float CollapsedWidth = 76f, CollapsedHeight = 26f;
+
+    /// <summary>
+    /// The drop-down panel's width and line metrics as fractions of the screen.
+    /// </summary>
+    const float DropWidth = 0.16f, DropFrame = 0.02f, DropLine = 0.016f, DropInset = 0.06f, PopupGapPx = 4f;
+
+    /// <summary>
+    /// The built-in channel tab buttons in display order.
+    /// </summary>
+    static readonly (string Name, ChatTopic? Topic)[] BuiltInTabs =
     [
-        (TabAll, null, 0.11f),
-        (TabGlobal, ChatChannel.Global, 0.14f),
-        (TabLocal, ChatChannel.Local, 0.13f),
-        (TabFaction, ChatChannel.Faction, 0.15f),
-        (TabCoalition, ChatChannel.Coalition, 0.17f),
+        (TabAll, null),
+        (TabGlobal, ChatTopic.Global),
+        (TabTrade, ChatTopic.Trade),
+        (TabLocal, ChatTopic.Local),
+        (TabFaction, ChatTopic.Faction),
+        (TabCoalition, ChatTopic.Coalition),
     ];
 
     /// <summary>
-    /// The layout with its templates expanded (made on the first frame that shows it).
+    /// Reads the saved width and height fractions from <c>meitou.user.json</c>.
     /// </summary>
-    MyGuiLayout? _layout;
+    public Func<(float? Width, float? Height)>? SavedSize { get; set; }
 
     /// <summary>
-    /// Adds the panel's controls when there is something to show.
+    /// Writes the resized width and height fractions to <c>meitou.user.json</c>.
+    /// </summary>
+    public Action<float, float>? SaveSize { get; set; }
+
+    /// <summary>
+    /// The panel's screen-space bounds from the last frame (empty when hidden), used to anchor the voice HUD and popups.
+    /// </summary>
+    internal UiRect LastBounds { get; private set; }
+
+    /// <summary>
+    /// Cached expanded chat and popup layouts.
+    /// </summary>
+    MyGuiLayout? _layout, _popupLayout;
+
+    /// <summary>
+    /// Scratch collections reused each frame when arranging tabs and popup rows.
+    /// </summary>
+    readonly List<ChatTopic> _customTabTopics = [];
+    readonly List<(bool IsGlobal, ChatChannelView? Channel)> _popupRows = [];
+    readonly List<(string Name, ChatTopic? Topic)> _visibleBuiltIn = [];
+    readonly List<ChatChannelView> _joinedCustom = [];
+    readonly List<ChatChannelView> _orderedCustom = [];
+    readonly List<(bool IsGlobal, ChatChannelView? Channel)> _popupItems = [];
+    readonly string[] _builtInLabels = new string[BuiltInTabs.Length];
+    readonly float[] _builtInWidths = new float[BuiltInTabs.Length];
+    readonly float[] _customWidths = new float[MaxCustomTabs];
+    readonly ChatTopic?[] _shownTopics = new ChatTopic?[BuiltInTabs.Length + MaxCustomTabs];
+
+    /// <summary>
+    /// Current popup page index and whether the popup was open last frame.
+    /// </summary>
+    int _popupPage;
+    bool _wasPopupOpen;
+
+    /// <summary>
+    /// Last arranged rects for the popup anchor button, popup window, and resize grip.
+    /// </summary>
+    UiRect _lastPlusRect, _lastPopupRect;
+
+    /// <summary>
+    /// Active resize drag state and live pixel dimensions while dragging.
+    /// </summary>
+    bool _resizing;
+    Vector2 _dragStart;
+    float _startWidthPx, _startHeightPx, _liveWidthPx, _liveHeightPx;
+
+    #endregion
+
+    #region Entry points
+
+    /// <summary>
+    /// Adds the panel's controls when there is something to show (or only the compact toggle pill while collapsed).
     /// </summary>
     public void Add(List<UiControl> controls)
     {
         var chat = player.Chat;
-        if (!chat.Shown) return;
-        if (chat.Log.Lines.Count == 0 && chat.ViewChannel is null && !chat.Typing && !player.Voice.ServerEnabled) return;
+        if (!chat.Shown)
+        {
+            LastBounds = default;
+            _resizing = false;
+            return;
+        }
+
+        bool collapsed = chat.Collapsed && !chat.Typing && !chat.ChannelsPopupOpen;
+        bool hasContent = chat.Log.Lines.Count > 0 || chat.ViewTopic is not null || chat.Typing || chat.ChannelsPopupOpen
+            || player.Voice.ServerEnabled || chat.Roster.Channels.Count > 0 || chat.AllowGlobalOptOut;
+        if (!collapsed && !hasContent)
+        {
+            LastBounds = default;
+            return;
+        }
 
         var entries = chat.ShownEntries;
         _layout ??= MyGuiTemplates.Expand(MultiplayerLayouts.Chat(), player.UiResources);
-        var arranged = MyGuiPresentation.Arrange(_layout, player.Width, player.Height, Bind(chat, entries), player.UiResources.Layers);
-        controls.AddRange(arranged.Select(c => c with { Pickable = IsTab(c.Name) || c.Name == MuteVoiceToggle }));
+        var b = collapsed ? BindCollapsed(chat) : Bind(chat, entries);
+        var arranged = MyGuiPresentation.Arrange(_layout, player.Width, player.Height, b, player.UiResources.Layers);
+        foreach (var c in arranged)
+        {
+            if (c.Name == RootName) LastBounds = c.Bounds;
+            if (c.Name == ChannelsButton) _lastPlusRect = c.Bounds;
+            controls.Add(c with { Pickable = IsInteractive(c.Name) });
+        }
     }
 
     /// <summary>
-    /// Handles a click on one of the Faithful chat panel's channel filter buttons; returns true when consumed.
+    /// Adds the public channels popup above the HUD and banners (whether typing or not).
+    /// </summary>
+    public void AddPopup(List<UiControl> controls)
+    {
+        var chat = player.Chat;
+        if (!chat.Shown || !chat.ChannelsPopupOpen)
+        {
+            _wasPopupOpen = false;
+            _lastPopupRect = default;
+            return;
+        }
+
+        if (!_wasPopupOpen)
+        {
+            _wasPopupOpen = true;
+            _popupPage = 0;
+        }
+
+        if (chat.Suggestions.Names.Count > 0)
+        {
+            _lastPopupRect = default;
+            return;
+        }
+
+        _popupLayout ??= MyGuiTemplates.Expand(MultiplayerLayouts.ChatPopup(), player.UiResources);
+        var b = new UiBindings();
+        BindPopup(b, chat);
+        var arranged = MyGuiPresentation.Arrange(_popupLayout, player.Width, player.Height, b, player.UiResources.Layers);
+        foreach (var c in arranged)
+        {
+            if (c.Name == PopupRoot) _lastPopupRect = c.Bounds;
+            controls.Add(c with { Pickable = IsPopupInteractive(c.Name) });
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="p"/> lies over the open popup or its toggle button.
+    /// </summary>
+    public bool ContainsPopup(Vector2 p) =>
+        _lastPopupRect.Contains(p.X, p.Y) || _lastPlusRect.Contains(p.X, p.Y);
+
+    /// <summary>
+    /// Starts dragging the resize grip when pressed; returns true when consumed.
+    /// </summary>
+    public bool TryPointerDown(UiControl c, Vector2 p)
+    {
+        if (c.Name != ResizeGrip) return false;
+
+        var panel = CurrentPanelRect();
+        _resizing = true;
+        _dragStart = p;
+        _startWidthPx = _liveWidthPx = panel.Width;
+        _startHeightPx = _liveHeightPx = panel.Height;
+        return true;
+    }
+
+    /// <summary>
+    /// Updates the panel size while dragging the resize grip; returns true when consumed.
+    /// </summary>
+    public bool PointerMove(Vector2 p)
+    {
+        if (!_resizing) return false;
+
+        var delta = p - _dragStart;
+        var (maxW, maxH) = MaxPanelSize();
+        _liveWidthPx = Math.Clamp(_startWidthPx + delta.X, MinWidthPx, maxW);
+        _liveHeightPx = Math.Clamp(_startHeightPx + delta.Y, MinHeightPx, maxH);
+        return true;
+    }
+
+    /// <summary>
+    /// Finishes dragging the resize grip and persists the new size fractions; returns true when consumed.
+    /// </summary>
+    public bool PointerUp(Vector2 p)
+    {
+        if (!_resizing) return false;
+
+        PointerMove(p);
+        _resizing = false;
+        if (player.Width > 0 && player.Height > 0)
+            SaveSize?.Invoke(_liveWidthPx / player.Width, _liveHeightPx / player.Height);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Handles a click on the Faithful chat panel's tabs, toggle button, channels popup button, or popup rows; returns true when consumed.
     /// </summary>
     public bool TryClick(UiControl c)
     {
+        var chat = player.Chat;
+        if (c.Name == ResizeGrip) return true;
+
+        if (c.Name == ToggleButton)
+        {
+            chat.ToggleCollapsed();
+            return true;
+        }
+
         if (c.Name == MuteVoiceToggle)
         {
             player.Voice.ToggleEnabled();
             return true;
         }
 
-        foreach (var (name, channel, _) in Tabs)
+        if (c.Name == ChannelsButton)
         {
-            if (c.Name != name) continue;
+            chat.ChannelsPopupOpen = !chat.ChannelsPopupOpen;
+            if (chat.ChannelsPopupOpen) _popupPage = 0;
+            return true;
+        }
 
-            player.Chat.SetViewChannel(channel);
+        if (c.Name == PopupClose)
+        {
+            chat.ChannelsPopupOpen = false;
+            return true;
+        }
+
+        if (c.Name == PopupPrev)
+        {
+            if (_popupPage > 0) _popupPage--;
+            return true;
+        }
+
+        if (c.Name == PopupNext)
+        {
+            int pages = Math.Max(1, (TotalPopupItems(chat) + PopupPageSize - 1) / PopupPageSize);
+            if (_popupPage + 1 < pages) _popupPage++;
+            return true;
+        }
+
+        foreach (var (name, topic) in BuiltInTabs)
+        {
+            if (c.Name == name)
+            {
+                chat.SetViewTopic(topic);
+                return true;
+            }
+        }
+
+        if (TryClickCustomTab(chat, c.Name)) return true;
+        if (TryClickPopup(chat, c.Name)) return true;
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether a popup widget name receives pointer clicks.
+    /// </summary>
+    internal static bool IsPopupInteractive(string name) =>
+        name is PopupRoot or PopupClose or PopupPrev or PopupNext
+        || name.StartsWith(PopupRowPrefix, StringComparison.Ordinal)
+        || name.StartsWith(PopupActPrefix, StringComparison.Ordinal);
+
+    #endregion
+
+    #region Layout and binding
+
+    static bool IsInteractive(string name) =>
+        name is TabAll or TabGlobal or TabTrade or TabLocal or TabFaction or TabCoalition
+            or ChannelsButton or MuteVoiceToggle or ToggleButton or ResizeGrip
+        || name.StartsWith(CustomTabPrefix, StringComparison.Ordinal);
+
+    bool TryClickCustomTab(ChatBox chat, string name)
+    {
+        if (!name.StartsWith(CustomTabPrefix, StringComparison.Ordinal)
+            || !int.TryParse(name.AsSpan(CustomTabPrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int customIdx)
+            || customIdx < 0 || customIdx >= _customTabTopics.Count)
+            return false;
+
+        chat.SetViewTopic(_customTabTopics[customIdx]);
+        return true;
+    }
+
+    bool TryClickPopup(ChatBox chat, string name)
+    {
+        if (name.StartsWith(PopupRowPrefix, StringComparison.Ordinal)
+            && int.TryParse(name.AsSpan(PopupRowPrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int rowIdx)
+            && rowIdx >= 0 && rowIdx < _popupRows.Count)
+        {
+            var (isGlobal, ch) = _popupRows[rowIdx];
+            bool joined = isGlobal ? chat.GlobalJoined : ch!.Flags.HasFlag(ChatChannelFlags.Joined);
+            if (joined)
+            {
+                chat.SetViewTopic(isGlobal ? ChatTopic.Global : ChatTopic.Custom(ch!.Id));
+                chat.ChannelsPopupOpen = false;
+            }
+
+            return true;
+        }
+
+        if (name.StartsWith(PopupActPrefix, StringComparison.Ordinal)
+            && int.TryParse(name.AsSpan(PopupActPrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int actIdx)
+            && actIdx >= 0 && actIdx < _popupRows.Count)
+        {
+            var (isGlobal, ch) = _popupRows[actIdx];
+            bool joined = isGlobal ? chat.GlobalJoined : ch!.Flags.HasFlag(ChatChannelFlags.Joined);
+            bool locked = !isGlobal && joined && ChatBox.IsChannelLocked(ch!);
+            if (!locked) chat.JoinOrLeave(isGlobal, ch);
             return true;
         }
 
         return false;
     }
 
-    /// <summary>
-    /// Whether <paramref name="name"/> is one of the clickable channel tab buttons.
-    /// </summary>
-    static bool IsTab(string name) => name is TabAll or TabGlobal or TabLocal or TabFaction or TabCoalition;
+    (float MaxW, float MaxH) MaxPanelSize()
+    {
+        float x = RootX * player.Width;
+        float y = RootY * player.Height;
+        float maxW = Math.Clamp(player.Width * MaxWidthFrac, MinWidthPx, MathF.Max(MinWidthPx, player.Width - x - 4f));
+        float maxH = Math.Clamp(player.Height * MaxHeightFrac, MinHeightPx, MathF.Max(MinHeightPx, player.Height - y - 4f));
+        return (maxW, maxH);
+    }
+
+    UiRect CurrentPanelRect()
+    {
+        var (maxW, maxH) = MaxPanelSize();
+        var (savedW, savedH) = SavedSize?.Invoke() ?? (null, null);
+        float w = Math.Clamp(_resizing ? _liveWidthPx : (savedW ?? DefaultWidth) * player.Width, MinWidthPx, maxW);
+        float h = Math.Clamp(_resizing ? _liveHeightPx : (savedH ?? DefaultHeight) * player.Height, MinHeightPx, maxH);
+        return new UiRect(RootX * player.Width, RootY * player.Height, w, h);
+    }
 
     /// <summary>
-    /// The panel's texts, channel button states and the typing line (hidden while not typing).
+    /// Binds only the compact toggle pill while the chat panel is collapsed, pulsing gold on unread messages and showing <c>*</c> on pings.
     /// </summary>
+    UiBindings BindCollapsed(ChatBox chat)
+    {
+        var b = new UiBindings();
+        float scale = Math.Clamp(player.Height / 1080f, 0.85f, 1.35f);
+        float w = CollapsedWidth * scale, h = CollapsedHeight * scale;
+        var pill = new UiRect(RootX * player.Width, RootY * player.Height, w, h);
+        b.Positions[RootName] = pill;
+        b.LocalPositions[ToggleButton] = new UiRect(0f, 0f, w, h);
+
+        bool unreadPing = chat.Pings.HasUnreadOutside([]);
+        bool unreadMsg = chat.Pings.HasUnreadMessageOutside([]);
+        string label = Loc.Tr("Chat");
+        b.Text[ToggleButton] = unreadPing
+            ? PlayerInterface.Tag(ChatInk.Mention) + MyGuiColours.Literal(label + " *")
+            : MyGuiColours.Literal(label);
+        b.Properties[ToggleButton] = TabProperties(false, unreadMsg ? chat.Pings.UnreadPulse() : 0f, unreadPing);
+        b.Hidden.Add(LinesBox);
+        b.Hidden.Add(InputBox);
+        b.Hidden.Add(ResizeGrip);
+        b.Hidden.Add(ChannelsButton);
+        b.Hidden.Add(MuteVoiceToggle);
+        b.Hidden.Add(SuggestionsRoot);
+        foreach (var (name, _) in BuiltInTabs) b.Hidden.Add(name);
+        for (int i = 0; i < MaxCustomTabs; i++) b.Hidden.Add(CustomTabPrefix + i.ToString(CultureInfo.InvariantCulture));
+
+        _lastPlusRect = default;
+        return b;
+    }
+
     UiBindings Bind(ChatBox chat, IReadOnlyList<ChatEntry> entries)
     {
         var b = new UiBindings();
+        var panel = CurrentPanelRect();
+        b.Positions[RootName] = panel;
+
+        float pad = Math.Clamp(player.Height * 0.006f, 5f, 9f);
+        float gap = Math.Clamp(player.Height * 0.004f, 3f, 6f);
+        float tabH = Math.Clamp(player.Height * 0.023f, 20f, 26f);
+        float inputH = Math.Clamp(player.Height * 0.025f, 22f, 28f);
+        float gripSz = Math.Clamp(player.Height * 0.016f, 14f, 19f);
+
+        float linesY = pad + tabH + gap;
+        float linesH = chat.Typing
+            ? MathF.Max(16f, panel.Height - linesY - gap - inputH - pad)
+            : MathF.Max(16f, panel.Height - linesY - pad);
+        b.LocalPositions[LinesBox] = new UiRect(pad, linesY, MathF.Max(40f, panel.Width - pad * 2f), linesH);
         b.Text[LinesBox] = string.Join('\n', entries.Select(Caption));
-        if (chat.Typing) b.Text[InputBox] = TypingCaption(chat);
+
+        if (chat.Typing)
+        {
+            float inputY = panel.Height - pad - inputH;
+            b.LocalPositions[InputBox] = new UiRect(pad, inputY, MathF.Max(40f, panel.Width - pad * 2f - gripSz - gap), inputH);
+            b.Text[InputBox] = TypingCaption(chat);
+        }
         else b.Hidden.Add(InputBox);
 
-        BindSuggestions(b, chat.Suggestions, player.Width, player.Height);
-
-        float panelW = PanelWidth * player.Width, panelH = PanelHeight * player.Height;
-        float x = TabLeft;
-        foreach (var (name, channel, width) in Tabs)
+        b.LocalPositions[ResizeGrip] = new UiRect(panel.Width - gripSz - 2f, panel.Height - gripSz - 2f, gripSz, gripSz);
+        b.Text[ResizeGrip] = "//";
+        b.Properties[ResizeGrip] = new Dictionary<string, string>
         {
-            if (!chat.IsTabVisible(channel))
-            {
-                b.Hidden.Add(name);
-                continue;
-            }
+            ["TextColour"] = _resizing ? "1 0.84 0.45" : "0.62 0.59 0.54",
+            ["StateSelected"] = _resizing ? "true" : "false",
+        };
 
-            b.LocalPositions[name] = new UiRect(x * panelW, TabTop * panelH, width * panelW, TabHeight * panelH);
-            x += width + TabGap;
-            b.Text[name] = TabCaption(channel, chat.Pings.Unread(channel));
-            b.Properties[name] = new Dictionary<string, string> { ["StateSelected"] = chat.ViewChannel == channel ? "true" : "false" };
-        }
-
-        if (player.Voice.ServerEnabled)
-        {
-            bool muted = !player.Voice.Enabled;
-            b.Text[MuteVoiceToggle] = (muted ? "[x] " : "[ ] ") + Loc.Tr("Mute voice");
-            b.Properties[MuteVoiceToggle] = new Dictionary<string, string> { ["StateSelected"] = muted ? "true" : "false" };
-        }
-        else b.Hidden.Add(MuteVoiceToggle);
+        BindSuggestions(b, chat.Suggestions, panel, player.Width, player.Height);
+        BindTabs(b, chat, panel, pad, gap, tabH);
 
         foreach (string name in new[] { LinesBox, InputBox, SuggestionsBox })
             b.Properties[name] = new Dictionary<string, string> { ["NeedMouse"] = "false" };
 
         if (chat.Pings.Flash() is > 0f and float flash) b.Properties[RootName] = new Dictionary<string, string> { ["Colour"] = FlashTint(flash) };
-
         return b;
     }
 
-    /// <summary>
-    /// A channel tab's caption: its view's name, with an unread ping (<paramref name="unread"/>) in the colour of a mention of this player and
-    /// starred.
-    /// </summary>
-    static string TabCaption(ChatChannel? channel, bool unread)
+    void BindTabs(UiBindings b, ChatBox chat, UiRect panel, float pad, float gap, float tabH)
     {
-        string label = ChatLog.ViewName(channel);
-        if (!unread) return label;
+        float toggleW = Math.Clamp(tabH + 2f, 22f, 28f);
+        float rightEdge = panel.Width - pad;
+        b.LocalPositions[ToggleButton] = new UiRect(rightEdge - toggleW, pad, toggleW, tabH);
+        b.Text[ToggleButton] = "-";
+        b.Properties[ToggleButton] = new Dictionary<string, string> { ["StateSelected"] = "false" };
+        rightEdge -= toggleW + gap;
 
-        return PlayerInterface.Tag(ChatInk.Mention) + MyGuiColours.Literal(label + " *");
+        if (player.Voice.ServerEnabled)
+        {
+            bool muted = !player.Voice.Enabled;
+            string muteLabel = panel.Width >= 390f ? Loc.Tr("Mute voice") : panel.Width >= 290f ? Loc.Tr("Voice") : "V";
+            float muteW = Math.Clamp(muteLabel.Length * 7f + 34f, 44f, 118f);
+            rightEdge -= muteW;
+            b.LocalPositions[MuteVoiceToggle] = new UiRect(rightEdge, pad, muteW, tabH);
+            b.Text[MuteVoiceToggle] = (muted ? "[x] " : "[ ] ") + muteLabel;
+            b.Properties[MuteVoiceToggle] = new Dictionary<string, string> { ["StateSelected"] = muted ? "true" : "false" };
+            rightEdge -= gap;
+        }
+        else b.Hidden.Add(MuteVoiceToggle);
+
+        float plusW = Math.Clamp(tabH + 4f, 24f, 30f);
+        float plusX = rightEdge - plusW;
+        b.LocalPositions[ChannelsButton] = new UiRect(plusX, pad, plusW, tabH);
+        float availPx = MathF.Max(40f, plusX - gap - pad);
+
+        _visibleBuiltIn.Clear();
+        foreach (var item in BuiltInTabs)
+        {
+            if (item.Topic is null || chat.IsTopicAvailable(item.Topic.Value)) _visibleBuiltIn.Add(item);
+            else b.Hidden.Add(item.Name);
+        }
+
+        _customTabTopics.Clear();
+        _joinedCustom.Clear();
+        var rosterChannels = chat.Roster.Channels;
+        for (int i = 0; i < rosterChannels.Count; i++)
+        {
+            if (rosterChannels[i].Flags.HasFlag(ChatChannelFlags.Joined)) _joinedCustom.Add(rosterChannels[i]);
+        }
+
+        var activeTopic = chat.ViewTopic;
+        _orderedCustom.Clear();
+        ChatChannelView? activeView = null;
+        if (activeTopic is { IsCustom: true } activeCustom)
+        {
+            for (int i = 0; i < _joinedCustom.Count; i++)
+            {
+                if (_joinedCustom[i].Id == activeCustom.CustomId)
+                {
+                    activeView = _joinedCustom[i];
+                    break;
+                }
+            }
+        }
+
+        if (activeView is not null)
+        {
+            _orderedCustom.Add(activeView);
+            for (int i = 0; i < _joinedCustom.Count; i++)
+            {
+                if (_joinedCustom[i].Id != activeView.Id) _orderedCustom.Add(_joinedCustom[i]);
+            }
+        }
+        else _orderedCustom.AddRange(_joinedCustom);
+
+        float charPx = MathF.Max(6.5f, player.Height * 0.0080f);
+        float padPx = MathF.Max(12f, player.Height * 0.014f);
+        float builtInPx = 0f;
+        for (int i = 0; i < _visibleBuiltIn.Count; i++)
+        {
+            string label = chat.TopicLabel(_visibleBuiltIn[i].Topic);
+            _builtInLabels[i] = label;
+            _builtInWidths[i] = MathF.Max(34f, label.Length * charPx + padPx);
+            builtInPx += _builtInWidths[i] + (i > 0 ? gap : 0f);
+        }
+
+        int customShown = 0;
+        int maxCustom = Math.Min(MaxCustomTabs, _orderedCustom.Count);
+        float usedPx = builtInPx;
+        for (int i = 0; i < maxCustom; i++)
+        {
+            string label = _orderedCustom[i].Name;
+            float w = MathF.Max(42f, Math.Min(label.Length, 14) * charPx + padPx);
+            float need = w + (_visibleBuiltIn.Count + customShown > 0 ? gap : 0f);
+            if (customShown > 0 && usedPx + need > availPx) break;
+            if (customShown == 0 && usedPx + need > availPx && activeTopic is not { IsCustom: true }) break;
+
+            _customWidths[customShown++] = w;
+            usedPx += need;
+        }
+
+        int totalTabs = _visibleBuiltIn.Count + customShown;
+        float totalGapPx = gap * MathF.Max(0, totalTabs - 1);
+        float sumWidths = 0f;
+        for (int i = 0; i < _visibleBuiltIn.Count; i++) sumWidths += _builtInWidths[i];
+        for (int i = 0; i < customShown; i++) sumWidths += _customWidths[i];
+
+        float usablePx = MathF.Max(32f, availPx - totalGapPx);
+        float scaleW = sumWidths > usablePx ? usablePx / sumWidths : MathF.Min(1.18f, usablePx / MathF.Max(1f, sumWidths));
+        float xPx = pad;
+        float pulse = chat.Pings.UnreadPulse();
+        int slot = 0;
+        for (int i = 0; i < _visibleBuiltIn.Count; i++)
+        {
+            var (name, topic) = _visibleBuiltIn[i];
+            float wPx = _builtInWidths[i] * scaleW;
+            b.LocalPositions[name] = new UiRect(xPx, pad, wPx, tabH);
+            xPx += wPx + gap;
+            bool unreadPing = chat.Pings.Unread(topic);
+            bool unreadMsg = chat.Pings.UnreadMessage(topic);
+            b.Text[name] = TabCaption(_builtInLabels[i], unreadPing, wPx, charPx, padPx);
+            b.Properties[name] = TabProperties(activeTopic == topic, unreadMsg ? pulse : 0f, unreadPing);
+            _shownTopics[slot++] = topic;
+        }
+
+        for (int i = 0; i < MaxCustomTabs; i++)
+        {
+            string widget = CustomTabPrefix + i.ToString(CultureInfo.InvariantCulture);
+            if (i >= customShown)
+            {
+                b.Hidden.Add(widget);
+                continue;
+            }
+
+            var ch = _orderedCustom[i];
+            var topic = ChatTopic.Custom(ch.Id);
+            _customTabTopics.Add(topic);
+            float wPx = _customWidths[i] * scaleW;
+            b.LocalPositions[widget] = new UiRect(xPx, pad, wPx, tabH);
+            xPx += wPx + gap;
+            bool unreadPing = chat.Pings.Unread(topic);
+            bool unreadMsg = chat.Pings.UnreadMessage(topic);
+            b.Text[widget] = TabCaption(ch.Name, unreadPing, wPx, charPx, padPx);
+            b.Properties[widget] = TabProperties(activeTopic == topic, unreadMsg ? pulse : 0f, unreadPing);
+            _shownTopics[slot++] = topic;
+        }
+
+        int overflow = _joinedCustom.Count - customShown;
+        var shownSpan = _shownTopics.AsSpan(0, slot);
+        bool hiddenUnread = chat.Pings.HasUnreadOutside(shownSpan);
+        bool hiddenUnreadMsg = chat.Pings.HasUnreadMessageOutside(shownSpan);
+        string plusText = overflow > 0 ? $"+{overflow}" : "+";
+        b.Text[ChannelsButton] = hiddenUnread
+            ? PlayerInterface.Tag(ChatInk.Mention) + MyGuiColours.Literal(plusText + "*")
+            : plusText;
+        b.Properties[ChannelsButton] = TabProperties(chat.ChannelsPopupOpen, hiddenUnreadMsg && !chat.ChannelsPopupOpen ? pulse : 0f, hiddenUnread);
     }
 
-    /// <summary>
-    /// The drop-down on a <paramref name="width"/> by <paramref name="height"/> screen: hidden while closed, else a name a line, the selected one in
-    /// <see cref="ChatInk.Mention"/>, its panel as tall as its lines.
-    /// </summary>
-    static void BindSuggestions(UiBindings b, ChatSuggestions suggestions, float width, float height)
+    static int TotalPopupItems(ChatBox chat) =>
+        (chat.AllowGlobalOptOut || !chat.GlobalJoined ? 1 : 0) + chat.Roster.Channels.Count;
+
+    void BindPopup(UiBindings b, ChatBox chat)
+    {
+        _popupRows.Clear();
+        if (!chat.ChannelsPopupOpen)
+        {
+            b.Hidden.Add(PopupRoot);
+            return;
+        }
+
+        var panel = LastBounds.Width > 0f ? LastBounds : CurrentPanelRect();
+        float popW = Math.Clamp(player.Width * 0.22f, 240f, 380f);
+        float popH = Math.Clamp(player.Height * 0.30f, 220f, 360f);
+        float popX = Math.Clamp(panel.X, 4f, MathF.Max(4f, player.Width - popW - 4f));
+        float popY = panel.Y + panel.Height + PopupGapPx;
+        if (popY + popH > player.Height - 4f) popY = MathF.Max(4f, panel.Y - popH - PopupGapPx);
+        b.Positions[PopupRoot] = new UiRect(popX, popY, popW, popH);
+
+        b.Text[PopupTitle] = Loc.Tr("Channels");
+        b.Text[PopupClose] = "X";
+        b.Text[PopupPrev] = Loc.Tr("Prev");
+        b.Text[PopupNext] = Loc.Tr("Next");
+
+        _popupItems.Clear();
+        if (chat.AllowGlobalOptOut || !chat.GlobalJoined) _popupItems.Add((true, null));
+        foreach (var ch in chat.Roster.Channels) _popupItems.Add((false, ch));
+
+        int pages = Math.Max(1, (_popupItems.Count + PopupPageSize - 1) / PopupPageSize);
+        if (_popupPage >= pages) _popupPage = pages - 1;
+        int start = _popupPage * PopupPageSize;
+        if (_popupPage == 0) b.Hidden.Add(PopupPrev);
+        if (_popupPage + 1 >= pages) b.Hidden.Add(PopupNext);
+
+        if (_popupItems.Count == 0)
+        {
+            string row0 = PopupRowPrefix + "0";
+            b.Text[row0] = MyGuiColours.Literal(Loc.Tr("No custom channels are available."));
+            b.Properties[row0] = new Dictionary<string, string> { ["StateSelected"] = "false", ["TextColour"] = "0.62 0.59 0.54" };
+            b.Disabled.Add(row0);
+            b.Hidden.Add(PopupActPrefix + "0");
+            for (int i = 1; i < PopupPageSize; i++)
+            {
+                b.Hidden.Add(PopupRowPrefix + i.ToString(CultureInfo.InvariantCulture));
+                b.Hidden.Add(PopupActPrefix + i.ToString(CultureInfo.InvariantCulture));
+            }
+
+            return;
+        }
+
+        for (int i = 0; i < PopupPageSize; i++)
+        {
+            string rowName = PopupRowPrefix + i.ToString(CultureInfo.InvariantCulture);
+            string actName = PopupActPrefix + i.ToString(CultureInfo.InvariantCulture);
+            int idx = start + i;
+            if (idx >= _popupItems.Count)
+            {
+                b.Hidden.Add(rowName);
+                b.Hidden.Add(actName);
+                continue;
+            }
+
+            var (isGlobal, ch) = _popupItems[idx];
+            _popupRows.Add((isGlobal, ch));
+            bool joined = isGlobal ? chat.GlobalJoined : ch!.Flags.HasFlag(ChatChannelFlags.Joined);
+            bool locked = !isGlobal && ChatBox.IsChannelLocked(ch!);
+            string label = isGlobal ? ChatLog.ChannelName(ChatChannel.Global) : ChatBox.PopupLabel(ch!);
+            b.Text[rowName] = MyGuiColours.Literal(label);
+            var rowProps = new Dictionary<string, string> { ["StateSelected"] = joined ? "true" : "false" };
+            if (!joined)
+            {
+                rowProps["TextColour"] = "0.62 0.59 0.54";
+                b.Disabled.Add(rowName);
+            }
+            b.Properties[rowName] = rowProps;
+            if (joined && locked)
+            {
+                b.Text[actName] = Loc.Tr("Required");
+                b.Properties[actName] = new Dictionary<string, string> { ["TextColour"] = "0.62 0.59 0.54" };
+                b.Disabled.Add(actName);
+            }
+            else b.Text[actName] = joined ? (isGlobal ? Loc.Tr("Hide") : Loc.Tr("Leave")) : Loc.Tr("Join");
+        }
+    }
+
+    static string TabCaption(string label, bool unread, float widthPx, float charPx, float padPx)
+    {
+        int suffixLen = unread ? 2 : 0;
+        int maxChars = Math.Max(3, (int)((widthPx - padPx * 0.7f) / charPx) - suffixLen);
+        string shown = label;
+        if (label.Length > maxChars)
+        {
+            int cut = Math.Max(1, maxChars - 1);
+            if (char.IsHighSurrogate(label[cut - 1])) cut = Math.Max(0, cut - 1);
+            shown = label[..cut] + "~";
+        }
+
+        return unread ? PlayerInterface.Tag(ChatInk.Mention) + MyGuiColours.Literal(shown + " *") : MyGuiColours.Literal(shown);
+    }
+
+    static void BindSuggestions(UiBindings b, ChatSuggestions suggestions, UiRect panel, float width, float height)
     {
         if (suggestions.Names.Count == 0)
         {
@@ -162,52 +714,71 @@ sealed class FaithfulChatPanel(PlayerInterface player)
             return;
         }
 
-        var lines = suggestions.Names.Select((name, i) => SuggestionLine(name, i == suggestions.Selected));
+        var lines = suggestions.Names.Select((name, i) => SuggestionLine(suggestions.Prefix + name, i == suggestions.Selected));
         b.Text[SuggestionsBox] = string.Join('\n', lines);
 
-        var panel = new UiRect(DropX * width, DropY * height, DropWidth * width, (DropFrame + DropLine * suggestions.Names.Count) * height);
-        float inset = DropInset * panel.Width, frame = DropFrame * height / 2;
-        b.Positions[SuggestionsRoot] = panel;
-        b.Positions[SuggestionsBox] = new UiRect(panel.X + inset, panel.Y + frame, panel.Width - inset * 2, panel.Height - frame * 2);
+        float dropW = MathF.Min(panel.Width, MathF.Max(DropWidth * width, 160f));
+        float dropH = (DropFrame + DropLine * suggestions.Names.Count) * height;
+        float dropY = panel.Y + panel.Height + PopupGapPx;
+        if (dropY + dropH > height - 4f) dropY = MathF.Max(4f, panel.Y - dropH - PopupGapPx);
+        var drop = new UiRect(panel.X, dropY, dropW, dropH);
+        float inset = DropInset * drop.Width, frame = DropFrame * height / 2;
+        b.Positions[SuggestionsRoot] = drop;
+        b.Positions[SuggestionsBox] = new UiRect(drop.X + inset, drop.Y + frame, drop.Width - inset * 2, drop.Height - frame * 2);
+    }
+
+    static string SuggestionLine(string text, bool selected) =>
+        PlayerInterface.Tag(selected ? ChatInk.Mention : ChatInk.Name) + MyGuiColours.Literal(text);
+
+    /// <summary>
+    /// Builds the widget properties for a channel tab or overflow button, applying a warm pulsing tint while unread messages are waiting.
+    /// </summary>
+    static Dictionary<string, string> TabProperties(bool selected, float flash, bool unreadPing)
+    {
+        var props = new Dictionary<string, string> { ["StateSelected"] = selected ? "true" : "false" };
+        if (!selected && flash > 0f)
+        {
+            props["Colour"] = FlashTint(flash);
+            if (!unreadPing) props["TextColour"] = UnreadTextTint(flash);
+        }
+
+        return props;
     }
 
     /// <summary>
-    /// A line of the drop-down: <c>@</c> and <paramref name="name"/>, literal, in <see cref="ChatInk.Mention"/> when <paramref name="selected"/>.
+    /// Pulsing caption colour for an unopened tab with unread messages, blending between warm cream and mention gold.
     /// </summary>
-    static string SuggestionLine(string name, bool selected) =>
-        PlayerInterface.Tag(selected ? ChatInk.Mention : ChatInk.Name) + MyGuiColours.Literal("@" + name);
+    static string UnreadTextTint(float flash) =>
+        FormattableString.Invariant($"{0.85f + 0.15f * flash:0.###} {0.78f + 0.06f * flash:0.###} {0.68f - 0.23f * flash:0.###}");
 
-    /// <summary>
-    /// The panel's tint at a ping's <paramref name="flash"/>: from white toward a warm gold, as MyGUI "r g b".
-    /// </summary>
     static string FlashTint(float flash) =>
         FormattableString.Invariant($"1 {1f - 0.2f * flash:0.###} {1f - 0.55f * flash:0.###}");
 
-    /// <summary>
-    /// A line as a caption: a message's channel letter, the time, then a notice in its colour, else the sender's name (blue for an admin) and the
-    /// text.
-    /// </summary>
     static string Caption(ChatEntry entry)
     {
         string time = PlayerInterface.Tag(ChatInk.Time) + ChatInk.TimePrefix(entry);
-        string ink = PlayerInterface.Tag(entry.IsNotice ? ChatInk.Notice(entry) : ChatInk.Text);
+        string ink = PlayerInterface.Tag(entry.IsNotice ? ChatInk.Notice(entry) : ChatInk.TextOf(entry));
         string text = ink + ChatInk.Marked(entry.Text, entry.Mentions, ink);
-        if (entry.Channel is not { } channel) return time + text;
+        if (entry.Topic is not { } topic) return time + text;
 
-        string tag = PlayerInterface.Tag(ChatInk.Tag(channel)) + MyGuiColours.Literal(ChatInk.Letter(channel));
-        return tag + time + PlayerInterface.Tag(ChatInk.NameOf(entry)) + MyGuiColours.Literal(entry.Sender) + ": " + text;
+        string tag = PlayerInterface.Tag(ChatInk.Tag(topic)) + MyGuiColours.Literal(ChatInk.Letter(topic, entry.CustomChannelName));
+        return tag + time + PlayerInterface.Tag(ChatInk.NameOf(entry)) + MyGuiColours.Literal(ChatInk.NameLabel(entry)) + text;
     }
 
-    /// <summary>
-    /// The typing line: the channel's tag, then the draft with a bar at the caret, or the hint while it is empty.
-    /// </summary>
     static string TypingCaption(ChatBox chat)
     {
-        string tag = PlayerInterface.Tag(ChatInk.Tag(chat.Channel)) + MyGuiColours.Literal(ChatInk.Prefix(chat.Channel));
+        string label = chat.TopicLabel(chat.Topic);
+        string tag = PlayerInterface.Tag(ChatInk.Tag(chat.Topic)) + MyGuiColours.Literal(ChatInk.Prefix(chat.Topic, label));
         string draft = chat.Draft;
         if (draft.Length == 0) return tag + PlayerInterface.Tag(ChatInk.Hint) + "|" + MyGuiColours.Literal(ChatBox.Hint);
 
         string beforeCaret = MyGuiColours.Literal(draft[..chat.Caret]);
-        return tag + PlayerInterface.Tag(ChatInk.Name) + beforeCaret + "|" + MyGuiColours.Literal(draft[chat.Caret..]);
+        if (chat.DraftLinks.Count == 0) return tag + PlayerInterface.Tag(ChatInk.Name) + beforeCaret + "|" + MyGuiColours.Literal(draft[chat.Caret..]);
+
+        string ink = PlayerInterface.Tag(ChatInk.Name);
+        var spans = chat.DraftLinks.Select(l => new ChatMention(l.Start, l.Length, false, Item: l)).ToList();
+        return tag + ink + ChatInk.Marked(draft, spans, ink);
     }
+
+    #endregion
 }

@@ -88,6 +88,16 @@ public sealed class Timing
 public sealed record ClientStats(int Seat, string? PlayerId, string Remote, double BytesPerSecond, int QueuedBytes, int Resyncs)
 {
     /// <summary>
+    /// Cumulative outbound UDP loss, or -1 when unavailable.
+    /// </summary>
+    internal long Loss { get; init; }
+
+    /// <summary>
+    /// Latest round trip in milliseconds, or -1 before the first sample.
+    /// </summary>
+    internal int PingMs { get; init; }
+
+    /// <summary>
     /// How many sends a frame of the client's stands for (1: it gets every send; docs/replication.md "Pacing").
     /// </summary>
     public int Stride { get; init; } = 1;
@@ -148,6 +158,21 @@ public sealed class HubStats
     /// The largest frame queued since it was last taken.
     /// </summary>
     long _largestFrame;
+
+    /// <summary>
+    /// Players' chat lines delivered.
+    /// </summary>
+    long _chatLines;
+
+    /// <summary>
+    /// The characters of the players' chat lines delivered.
+    /// </summary>
+    long _chatCharacters;
+
+    /// <summary>
+    /// The characters sent to the chat translation service.
+    /// </summary>
+    long _chatTranslatedCharacters;
 
     /// <summary>
     /// The time the capture of a send took on the tick thread (<see cref="ReplicationCapture.Take"/>).
@@ -226,6 +251,21 @@ public sealed class HubStats
     public long CommandsRefused => Interlocked.Read(ref _commandsRefused);
 
     /// <summary>
+    /// Players' chat lines delivered since the hub started (docs/replication.md "Chat"); the server's own lines are not counted.
+    /// </summary>
+    public long ChatLines => Interlocked.Read(ref _chatLines);
+
+    /// <summary>
+    /// The characters of <see cref="ChatLines"/>, each Unicode code point one (as translation services bill them), spaces included.
+    /// </summary>
+    public long ChatCharacters => Interlocked.Read(ref _chatCharacters);
+
+    /// <summary>
+    /// The characters sent to the chat translation service, each target language counting a line again.
+    /// </summary>
+    public long ChatTranslatedCharacters => Interlocked.Read(ref _chatTranslatedCharacters);
+
+    /// <summary>
     /// Clients connected (in any phase).
     /// </summary>
     public int Clients { get; internal set; }
@@ -273,6 +313,32 @@ public sealed class HubStats
     internal void CountEventBytes(int bytes) => Interlocked.Add(ref _eventBytes, bytes);
 
     /// <summary>
+    /// Counts characters sent to the chat translation service.
+    /// </summary>
+    internal void CountTranslated(long characters) => Interlocked.Add(ref _chatTranslatedCharacters, characters);
+
+    /// <summary>
+    /// Counts a player's chat line delivered: one line and its code points.
+    /// </summary>
+    internal void CountChat(string line)
+    {
+        Interlocked.Increment(ref _chatLines);
+        Interlocked.Add(ref _chatCharacters, CodePoints(line));
+    }
+
+    /// <summary>
+    /// The Unicode code points of <paramref name="text"/>: a character outside the Basic Multilingual Plane (an emoji) is one, not two.
+    /// </summary>
+    internal static int CodePoints(string text)
+    {
+        int count = 0;
+        var runes = text.EnumerateRunes();
+        while (runes.MoveNext()) count++;
+
+        return count;
+    }
+
+    /// <summary>
     /// Counts a frame dropped.
     /// </summary>
     internal void CountFrameDropped() => Interlocked.Increment(ref _framesDropped);
@@ -304,7 +370,8 @@ public sealed class HubStats
             + $"work {FanOutWork.Mean:0.00} ms, pump {Pump.Mean:0.00} (max {Pump.TakeMax():0.0}); "
             + $"{Sends} sends, {SkippedBusy} skipped, {Abandoned} abandoned, "
             + $"{FramesSent} frames, {FramesHeld} held, {FramesDropped} dropped, strides {Strides()}, commands {CommandsAccepted} taken {CommandsRefused} refused, "
-            + $"events {EventBytes / 1024.0:0.0} KB, largest frame {TakeLargestFrame() / 1024.0:0.0} KB");
+            + $"events {EventBytes / 1024.0:0.0} KB, largest frame {TakeLargestFrame() / 1024.0:0.0} KB, "
+            + $"chat {ChatLines} lines {ChatCharacters} characters, {ChatTranslatedCharacters} translated{SeatSummary()}");
     }
 
     /// <summary>
@@ -316,6 +383,20 @@ public sealed class HubStats
         if (clients.Count == 0) return (0, 0);
 
         return (clients.Average(static c => c.BytesPerSecond), clients.Max(static c => c.BytesPerSecond));
+    }
+
+    /// <summary>
+    /// Per-seat baseline for client stalls that did not interrupt server sends. Omit identities and network addresses.
+    /// </summary>
+    string SeatSummary()
+    {
+        if (PerClient.Count == 0) return "";
+
+        var rows = PerClient
+            .Where(client => client.Seat >= 0)
+            .Select(client => $"{client.Seat}/{client.PingMs}/{client.QueuedBytes}/{client.Stride}/{client.Resyncs}/{client.Loss}");
+
+        return "; seat/pingMs/queueB/stride/resets/loss " + string.Join(' ', rows);
     }
 
     /// <summary>

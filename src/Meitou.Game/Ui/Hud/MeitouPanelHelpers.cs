@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Text;
 using Meitou.Data.Gameplay;
 using Meitou.Data.Ui;
+using Meitou.Game.Rendering.Gpu;
 using Meitou.Game.Rendering.Ui;
 using Meitou.Game.Ui.Kit;
 using Meitou.Simulation.Production;
@@ -247,7 +248,8 @@ internal static class MeitouPanelHelpers
     /// Draws a building icon for <paramref name="buildingRecord"/> aspect-fitted inside <paramref name="box"/> using the shared
     /// <see cref="UiPainter"/> icon pipeline (Vulkan and Metal); returns <see langword="true"/> when the texture was ready and drawn.
     /// </summary>
-    public static bool TryDrawBuildingIcon(KitCanvas canvas, PlayerInterface player, string buildingRecord, UiRect box, float radius = 0f)
+    public static bool TryDrawBuildingIcon(KitCanvas canvas, PlayerInterface player, string buildingRecord, UiRect box, float radius = 0f,
+        Vector4? tint = null, float grayscale = 0f)
     {
         if (string.IsNullOrEmpty(buildingRecord) || player.UiTextures is not { } textures) return false;
 
@@ -256,30 +258,47 @@ internal static class MeitouPanelHelpers
         if (textures.TryGetIconSampled(file, rendered) is not { } tex) return false;
 
         var fit = FitAspect(box, tex.Width, tex.Height);
-        canvas.Renderer.Texture(tex.Sampled, fit, new Vector4(0f, 0f, 1f, 1f), Vector4.One, radius: radius, flipV: tex.FlipV);
+        canvas.Renderer.Texture(tex.Sampled, fit, new Vector4(0f, 0f, 1f, 1f), tint ?? Vector4.One, radius: radius, flipV: tex.FlipV,
+            grayscale: grayscale);
         return true;
+    }
+
+    /// <summary>
+    /// Resolves a building or item icon for <paramref name="unlock"/> using the shared <see cref="UiPainter"/> icon pipeline (Vulkan and Metal),
+    /// returning <see langword="null"/> until the texture is ready on the GPU.
+    /// </summary>
+    public static (Rendering.Gpu.SampledTexture Sampled, int Width, int Height, bool FlipV)? TryResolveUnlockIcon(PlayerInterface player,
+        ResearchUnlockPreview unlock)
+    {
+        if (string.IsNullOrEmpty(unlock.RecordId) || player.UiTextures is not { } textures) return null;
+
+        if (unlock.Field == "enable buildings")
+        {
+            string? bFile = player.Build.Services?.IconFile(unlock.RecordId);
+            string? bRendered = bFile is null ? UiPainter.RenderedBuildingIconTexture(unlock.RecordId) : null;
+            return textures.TryGetIconSampled(bFile, bRendered);
+        }
+
+        string mat = unlock.MaterialId ?? "";
+        if (player.ItemCells.ItemIcons?.Choose(unlock.RecordId, mat) is not { } choice) return null;
+
+        string? file = choice.Source == ItemIconSource.File ? choice.File : null;
+        string? rendered = choice.Source == ItemIconSource.Render ? UiPainter.RenderedIconTexture(unlock.RecordId, mat, choice.Colour) : null;
+        return textures.TryGetIconSampled(file, rendered);
     }
 
     /// <summary>
     /// Draws a building or item icon for <paramref name="unlock"/> aspect-fitted inside <paramref name="box"/> using the shared
     /// <see cref="UiPainter"/> icon pipeline (Vulkan and Metal); returns <see langword="true"/> if the icon texture is ready and drawn.
     /// </summary>
-    public static bool TryDrawUnlockIcon(KitCanvas canvas, PlayerInterface player, ResearchUnlockPreview unlock, UiRect box, float radius = 0f)
+    public static bool TryDrawUnlockIcon(KitCanvas canvas, PlayerInterface player, ResearchUnlockPreview unlock, UiRect box, float radius = 0f,
+        Vector4? tint = null, float grayscale = 0f)
     {
-        if (string.IsNullOrEmpty(unlock.RecordId) || player.UiTextures is not { } textures) return false;
-
-        if (unlock.Field == "enable buildings")
-            return TryDrawBuildingIcon(canvas, player, unlock.RecordId, box, radius);
-
-        string mat = unlock.MaterialId ?? "";
-        if (player.ItemCells.ItemIcons?.Choose(unlock.RecordId, mat) is not { } choice) return false;
-
-        string? file = choice.Source == ItemIconSource.File ? choice.File : null;
-        string? rendered = choice.Source == ItemIconSource.Render ? UiPainter.RenderedIconTexture(unlock.RecordId, mat, choice.Colour) : null;
-        if (textures.TryGetIconSampled(file, rendered) is not { } tex) return false;
+        if (TryResolveUnlockIcon(player, unlock) is not { } tex) return false;
 
         var fit = FitAspect(box, tex.Width, tex.Height);
-        canvas.Renderer.Texture(tex.Sampled, fit, new Vector4(0f, 0f, 1f, 1f), Vector4.One, radius: radius, flipV: tex.FlipV);
+        canvas.Renderer.Texture(tex.Sampled, fit, new Vector4(0f, 0f, 1f, 1f), tint ?? Vector4.One, radius: radius, flipV: tex.FlipV,
+            grayscale: grayscale);
         return true;
     }
 
@@ -289,20 +308,65 @@ internal static class MeitouPanelHelpers
     /// </summary>
     public static bool TryDrawItemIcon(KitCanvas canvas, PlayerInterface player, string itemRecord, UiRect box, float radius = 2f)
     {
-        if (string.IsNullOrEmpty(itemRecord) || player.UiTextures is not { } textures) return false;
+        if (string.IsNullOrEmpty(itemRecord) || player.UiTextures is null) return false;
 
         canvas.Well(box, radius);
-        if (player.ItemCells.ItemIcons?.Choose(itemRecord, "") is not { } choice) return false;
-
-        string? file = choice.Source == ItemIconSource.File ? choice.File : null;
-        string? rendered = choice.Source == ItemIconSource.Render ? UiPainter.RenderedIconTexture(itemRecord, "", choice.Colour) : null;
-        if (textures.TryGetIconSampled(file, rendered) is not { } tex) return false;
-
         float inset = MathF.Min(2f, box.Width * 0.1f);
         var inner = new UiRect(box.X + inset, box.Y + inset, MathF.Max(1f, box.Width - inset * 2f), MathF.Max(1f, box.Height - inset * 2f));
-        var fit = FitAspect(inner, tex.Width, tex.Height);
-        canvas.Renderer.Texture(tex.Sampled, fit, new Vector4(0f, 0f, 1f, 1f), Vector4.One, radius: radius, flipV: tex.FlipV);
+        return TryDrawItemIcon(canvas, player, itemRecord, "", "", inner, radius);
+    }
+
+    /// <summary>
+    /// Draws the icon of item <paramref name="record"/> with its material and dye aspect-fitted inside <paramref name="box"/>, through the
+    /// inventory's texture cache (Vulkan and Metal); returns <see langword="true"/> when the texture was ready and drawn.
+    /// </summary>
+    public static bool TryDrawItemIcon(KitCanvas canvas, PlayerInterface player, string record, string material, string colour,
+        UiRect box, float radius = 0f)
+    {
+        if (ItemIconTexture(player, record, material, colour) is not { } texture) return false;
+
+        var fit = FitAspect(box, texture.Width, texture.Height);
+        canvas.Renderer.Texture(texture.Sampled, fit, new Vector4(0f, 0f, 1f, 1f), Vector4.One, radius: radius, flipV: texture.FlipV);
         return true;
+    }
+
+    /// <summary>
+    /// Draws the drawn part of item <paramref name="record"/>'s icon (its empty margin cut off) at <paramref name="box"/>'s full height; one wider
+    /// than the box (a long weapon) keeps only its right end, where a weapon's head lies in its inventory picture. Returns <see langword="true"/>
+    /// when the texture was ready and drawn.
+    /// </summary>
+    public static bool TryDrawItemIconHead(KitCanvas canvas, PlayerInterface player, string record, string material, string colour, UiRect box)
+    {
+        if (ItemIconTexture(player, record, material, colour) is not { } texture) return false;
+
+        var uv = texture.Content;
+        float width = texture.Width * (uv.Z - uv.X);
+        float height = texture.Height * (uv.W - uv.Y);
+        if (width * box.Height > height * box.Width)
+            uv.X = uv.Z - (uv.Z - uv.X) * (box.Width * height) / (box.Height * width);
+        else
+            box = FitAspect(box, (int)MathF.Ceiling(width), (int)MathF.Ceiling(height));
+
+        canvas.Renderer.Texture(texture.Sampled, box, uv, Vector4.One, flipV: texture.FlipV);
+        return true;
+    }
+
+    /// <summary>
+    /// The inventory's texture for an item's icon with its material and dye, once it is loaded or rendered, with its drawn part (a rendered
+    /// icon is taken whole).
+    /// </summary>
+    static (SampledTexture Sampled, int Width, int Height, bool FlipV, Vector4 Content)? ItemIconTexture(PlayerInterface player, string record,
+        string material, string colour)
+    {
+        if (player.UiTextures is not { } textures || player.ItemCells.ItemIcons?.Choose(record, material, colour) is not { } choice)
+            return null;
+
+        string? file = choice.Source == ItemIconSource.File ? choice.File : null;
+        string? rendered = choice.Source == ItemIconSource.Render ? UiPainter.RenderedIconTexture(record, material, choice.Colour) : null;
+        if (textures.TryGetIconSampled(file, rendered) is not { } texture) return null;
+
+        var content = file is null ? new Vector4(0f, 0f, 1f, 1f) : textures.IconContent(file);
+        return (texture.Sampled, texture.Width, texture.Height, texture.FlipV, content);
     }
 
     /// <summary>
@@ -379,10 +443,24 @@ internal static class MeitouPanelHelpers
 
         float leftInset = showSearchIcon ? 26f * s : 8f * s;
         var fieldR = new UiRect(r.X + leftInset, r.Y, MathF.Max(16f, r.Width - (leftInset + 4f * s) - (hasText ? clearSize + 6f * s : 0f)), r.Height);
+        return DrawSearchText(canvas, id, fieldR, currentQuery, placeholder, s, hoverRadius: 3f);
+    }
+
+    /// <summary>
+    /// The one way to draw and edit a search field's text: the caret placed by a click, selection by drag and double click, the selection and caret
+    /// drawn, and <paramref name="placeholder"/> while it is empty; never write it out in a window. Fills <paramref name="fieldR"/> and leaves the
+    /// frame, the icon and the clear button to the caller; returns the live query text.
+    /// </summary>
+    public static string DrawSearchText(KitCanvas canvas, ulong id, UiRect fieldR, string currentQuery, string placeholder, float s, float hoverRadius)
+    {
+        var t = canvas.Tokens;
+        bool editing = canvas.Input.EditingId == id;
+        string query = editing ? canvas.Input.EditBuffer : currentQuery;
+
         float px = 12.5f * s;
         float lh = canvas.Renderer.LineHeight(px);
         float textX = fieldR.X + 2f * s;
-        float textY = r.Y + (r.Height - lh) * 0.5f;
+        float textY = fieldR.Y + (fieldR.Height - lh) * 0.5f;
 
         var (hov, _, _, dbl, _) = canvas.Input.Interact(id, fieldR, null, focusable: true, silent: true);
         if (editing)
@@ -413,7 +491,7 @@ internal static class MeitouPanelHelpers
             query = canvas.Input.EditBuffer;
         }
 
-        if (hov && !editing) canvas.Renderer.Rect(fieldR, t.Main with { W = 0.05f }, 3f * s);
+        if (hov && !editing) canvas.Renderer.Rect(fieldR, t.Main with { W = 0.05f }, hoverRadius * s);
 
         canvas.Renderer.PushClip(fieldR);
         if (editing)
@@ -432,7 +510,7 @@ internal static class MeitouPanelHelpers
                 canvas.Renderer.Rect(new UiRect(caretX, textY, 1.5f * s, lh), t.PaperLight);
             }
         }
-        else if (hasText)
+        else if (query.Length > 0)
         {
             string fitted = canvas.Renderer.FitText(query, fieldR.Width - 4f * s, px);
             canvas.Renderer.DrawText(fitted, textX, textY, px, t.PaperLight);

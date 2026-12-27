@@ -252,6 +252,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
             Sunset = (float)clock.Sunset,
             FarTickPeriod = FarTickPeriod,
             Server = server,
+            ChatLocalRadius = host.GameOptions.ChatLocalRadius,
             ChristmasParts = host.Config.ChristmasMask,
             ChristmasSchedule = () => host.Config.ChristmasMask,
         };
@@ -263,12 +264,19 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     }
 
     /// <summary>
-    /// Applies the world switches, action log, terrain patch ground and fast speeds before the shared session setup.
+    /// Applies the world switches, ground item limit, action log, terrain patch ground and fast speeds before the shared session setup.
     /// </summary>
     internal void ConfigureWorldSession()
     {
         WorldSwitch.ApplyAll(host.Config, host.LocalSession.World);
+        host.FrameRunner.SyncAutoSlowshift();
+        host.LocalSession.GroundItemLimit = host.Config.GroundItemLimit;
         host.LocalSession.World.ActionLog = host.ActionLogs.Log;
+        if (host.ServerHub?.Economy is { } economy)
+        {
+            host.LocalSession.World.Economy = economy;
+            economy.Attach(host.LocalSession.World);
+        }
         FollowTerrainGround();
         host.Session.Simulation.SetFastSpeeds(host.Config.FastSpeed, host.Config.FastestSpeed);
         ConfigureSession();
@@ -305,7 +313,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
 
         float? rendererlessRange = host.Gpu is null ? GameplaySettings.NpcRange(host.Install) : null;
         host.Session.NearReach = () => NearReach(rendererlessRange);
-        host.Session.ChristmasEnabled = () => host.Config.ChristmasMask != 0;
+        host.Session.ChristmasMask = () => host.Config.ChristmasMask;
         host.SyncGearDyeMode();
     }
 
@@ -338,7 +346,13 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
     void KeepWorldContent(WorldBoot boot, WorldLevelData? levels)
     {
         host.Nav = boot.Nav;
-        if (host.Nav is not null) host.Nav.Walkability.StreamsZones = true;   // LoadWantedZones streams in the zones routes ask for
+        if (host.Nav is { } nav)
+        {
+            nav.Walkability.StreamsZones = true;   // LoadWantedZones streams in the zones routes ask for
+            if (host.GameOptions is { Server: true, StopWithHost: false, NavBackgroundRebuild: true })
+                nav.EnableBackgroundRebuild();
+        }
+
         host.RagdollGeometry = boot.RagdollGeometry;
         host.CharacterRigs = boot.Rigs;
         host.AnimationLengths = boot.AnimationLengths;
@@ -420,10 +434,6 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
         var bindings = host.Session.Bindings;
         UseSavedBindings(bindings, host.Install, host.Config, host.Modding.KeyActions);
 
-        // Right is the command button by default; older saved configs bound it to orbit (kept when Command has moved off it).
-        if (bindings.Get(InputAction.Command).Contains(Binding.Of(EngineButton.Right)))
-            bindings.Set(InputAction.Orbit, [.. bindings.Get(InputAction.Orbit).Where(b => !(b.IsMouse && b.Button == EngineButton.Right))]);
-
         // Left Control orbits as the middle button does (mouse_rotate, FUN_1403636c0: only code 0x1d); older saved configs had the middle
         // button alone.
         if (BoundOnlyTo(InputAction.Orbit, Binding.Of(EngineButton.Middle)))
@@ -471,8 +481,10 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
         host.Player.ItemComparison = host.Config.ItemComparison;
         host.Player.ItemComparisonDeltas = host.Config.ItemComparisonDeltas;
         host.Player.ShowWorldRoads = host.Config.ShowWorldRoads;
+        host.Player.ShowTownLimits = host.Config.ShowTownLimits;
         host.Player.WorldMap.SingleplayerMapPins = host.Config.SingleplayerMapPins;
         host.Player.PlayerTagRange = host.Config.PlayerTagRange;
+        host.Player.PlayerTagDots = host.Config.PlayerTagDots;
         host.Player.PortraitBar.HighlightIdlePortraits = host.Config.HighlightIdlePortraits;
         host.Player.Floaters = host.Config.Floaters;
         host.Player.GreyUnavailableVerbs = host.Config.GreyUnavailableVerbs;
@@ -486,6 +498,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
         host.Player.FixFloaterRange = host.Config.FixFloaterRange;
         host.Player.FixReplaceTargetWindow = host.Config.FixReplaceTargetWindow;
         host.Player.FeedbackButtonInPlay = host.Config.FeedbackButton;
+        host.Player.FeedbackCheckActivity = host.Config.FeedbackCheckActivity;
         host.Player.MemoryWarning.GuardActive = () => host.Gpu?.Guard?.Active == true;
         host.Player.MemoryWarning.Enabled = host.Config.MemoryWarning;
         host.Player.Chat.Pings.Enabled = host.Config.ChatPings;
@@ -710,6 +723,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
         host.Loader.AwaitLoading(navmesh);
         host.Transitions.SettleNewWorld();
         host.Saves.FinishLoadNotice(summary);
+        host.Saves.PauseAfterLoad();
     }
 
     #endregion

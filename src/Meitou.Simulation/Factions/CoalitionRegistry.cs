@@ -164,10 +164,30 @@ public sealed class CoalitionRegistry
     }
 
     /// <summary>
-    /// Active tactical pings visible to <paramref name="viewerFaction"/> at <paramref name="tick"/>, returning a shared empty array when none exist.
+    /// Active tactical pings visible to <paramref name="viewerFaction"/> at <paramref name="tick"/>, returning a shared empty array when none are
+    /// visible so replication skips unchanged empty overlays by reference.
     /// </summary>
-    internal IReadOnlyList<TacticalPingView> PingsVisibleToReadOnly(int viewerFaction, FactionRelations? relations, long tick) =>
-        _pings.Count == 0 ? [] : PingsVisibleTo(viewerFaction, relations, tick);
+    internal IReadOnlyList<TacticalPingView> PingsVisibleToReadOnly(int viewerFaction, FactionRelations? relations, long tick)
+    {
+        if (_pings.Count == 0) return [];
+
+        int viewerCoalition = OfFaction(viewerFaction)?.Id ?? 0;
+        List<TacticalPingView>? list = null;
+        for (int i = 0; i < _pings.Count; i++)
+        {
+            var p = _pings[i];
+            if (p.ExpiresTick <= tick) continue;
+
+            bool visible = p.SenderFaction == viewerFaction
+                || (viewerCoalition > 0 && p.CoalitionId == viewerCoalition)
+                || (relations is not null && relations.IsTacticalAlly(viewerFaction, p.SenderFaction));
+            if (!visible) continue;
+
+            (list ??= []).Add(new TacticalPingView(p.Id, p.Kind, p.X, p.Y, p.Z, p.SenderName, p.SenderFaction, p.CreatedTick, p.ExpiresTick));
+        }
+
+        return list is null ? [] : list;
+    }
 
     /// <summary>
     /// Active tactical pings visible to <paramref name="viewerFaction"/> at <paramref name="tick"/>: pings from the viewer's own faction, its
@@ -305,6 +325,31 @@ public sealed class CoalitionRegistry
                 break;
             case CoalitionDisbandCommand:
                 Disband(world, data, own);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Applies the server operator's <paramref name="command"/> to the coalition of the faction it names, whoever leads it. Kicking the leader passes
+    /// the lead on first; a coalition left empty ends.
+    /// </summary>
+    internal void Operate(World world, PopulationData data, OperatorCoalitionCommand command)
+    {
+        if (OfFaction(command.Faction) is not { } coalition) return;
+
+        switch (command.Action)
+        {
+            case OperatorCoalitionAction.Disband:
+            case OperatorCoalitionAction.Kick when coalition.Members.Count == 1:
+                Dissolve(world, data, coalition);
+                break;
+            case OperatorCoalitionAction.Lead:
+                Hand(world, data, coalition, command.Faction);
+                break;
+            case OperatorCoalitionAction.Kick:
+                if (coalition.LeadFaction == command.Faction)
+                    Hand(world, data, coalition, coalition.Members.First(member => member != command.Faction));
+                Remove(world, data, coalition, command.Faction);
                 break;
         }
     }
@@ -542,7 +587,15 @@ public sealed class CoalitionRegistry
             return;
         }
 
-        if (targetFaction == own.Index || !coalition.Members.Remove(targetFaction)) return;
+        if (targetFaction != own.Index) Remove(world, data, coalition, targetFaction);
+    }
+
+    /// <summary>
+    /// Takes <paramref name="targetFaction"/> out of <paramref name="coalition"/> and tells both.
+    /// </summary>
+    void Remove(World world, PopulationData data, Coalition coalition, int targetFaction)
+    {
+        if (!coalition.Members.Remove(targetFaction)) return;
 
         Commit(world, data);
         if (world.Players.Of(targetFaction) is { } removed)
@@ -564,8 +617,14 @@ public sealed class CoalitionRegistry
             return;
         }
 
-        if (targetFaction == own.Index || !coalition.Contains(targetFaction)) return;
+        if (targetFaction != own.Index && coalition.Contains(targetFaction)) Hand(world, data, coalition, targetFaction);
+    }
 
+    /// <summary>
+    /// Makes <paramref name="targetFaction"/> the leader of <paramref name="coalition"/> and tells its members.
+    /// </summary>
+    void Hand(World world, PopulationData data, Coalition coalition, int targetFaction)
+    {
         coalition.LeadFaction = targetFaction;
         Commit(world, data);
         if (world.Players.Of(targetFaction) is { } nextLead)
@@ -584,6 +643,14 @@ public sealed class CoalitionRegistry
             return;
         }
 
+        Dissolve(world, data, coalition);
+    }
+
+    /// <summary>
+    /// Ends <paramref name="coalition"/> and tells the factions that were in it.
+    /// </summary>
+    void Dissolve(World world, PopulationData data, Coalition coalition)
+    {
         var former = coalition.Members.ToArray();
         string name = coalition.Name;
         _coalitions.Remove(coalition);

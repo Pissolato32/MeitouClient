@@ -369,8 +369,58 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     /// </summary>
     public void Inputs(World world, IReadOnlyList<SimCommand> commands)
     {
-        foreach (var command in commands)
-            Apply(world, command);
+        foreach (var command in commands) Apply(world, command);
+    }
+
+    /// <summary>
+    /// Remove at most one abandoned ruin each second, children first. Wall removal also takes its pieces, so scan before mutating.
+    /// </summary>
+    internal void CheckExpiry(World world, long now)
+    {
+        double gameHours = world.GameHours;
+        List<BuildSite>? expired = null;
+        HashSet<string>? parents = null;
+        bool ruinSelected = false;
+        foreach (var site in world.Buildings.All)
+        {
+            var deadline = SiteLifetime.Evaluate(world, site, Data(site.Record), now, gameHours);
+            if (deadline.UnixSeconds != site.ExpiryUnixSeconds || deadline.GameHours != site.ExpiryGameHours)
+            {
+                site.ExpiryUnixSeconds = deadline.UnixSeconds;
+                site.ExpiryGameHours = deadline.GameHours;
+                world.Buildings.Touch(site);
+            }
+
+            bool dueUnix = deadline.UnixSeconds > 0 && deadline.UnixSeconds <= now;
+            bool dueHours = deadline.GameHours > 0 && deadline.GameHours <= gameHours;
+            if ((!dueUnix && !dueHours) || deadline.Abandoned && ruinSelected) continue;
+            if (site.Carried is not null || site.Hibernated) continue;
+            if (Occupied(world, site) || RentalRefusal(world, site.Id) is not null) continue;
+            parents ??= world.Buildings.All
+                .Select(child => child.Container)
+                .OfType<string>()
+                .ToHashSet(StringComparer.Ordinal);
+            if (parents.Contains(site.Id)) continue;
+
+            (expired ??= []).Add(site);
+            ruinSelected |= deadline.Abandoned;
+        }
+
+        if (expired is null) return;
+
+        foreach (var site in expired)
+            if (world.Buildings.Find(site.Id) == site) Remove(world, site);
+    }
+
+    /// <summary>
+    /// An expired bed waits for its last occupant to get up, including a sleeper held offline.
+    /// </summary>
+    static bool Occupied(World world, BuildSite site)
+    {
+        foreach (var fixture in world.Fixtures.OfBuilding(site.Id))
+            if (Locks.FixtureRegistry.HeldCount(world.Characters, fixture) > 0) return true;
+
+        return false;
     }
 
     /// <summary>
@@ -421,6 +471,9 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
                 break;
             case MoveBuilding move:
                 RelocateSite(world, move, faction);
+                break;
+            case DismantleStashCommand stash:
+                DismantleStash.Apply(world, _items, stash);
                 break;
             case DebugPlacePlayerBuildings editorPlace:
                 PlaceEditorSites(world, editorPlace, faction, seat);
@@ -522,8 +575,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     {
         if (!IsWall(site)) return;
         site.WallParent = null;
-        foreach (var c in reg.All)
-            if (c.WallParent == site.Id) c.WallParent = null;
+        foreach (var c in reg.PiecesOf(site.Id)) c.WallParent = null;
         AttachWalls(reg, Data, reg.All.ToList());
     }
 
@@ -707,14 +759,14 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
 
             if (reassessed is null)
             {
-                TownRefit.Reassess(world, town, this);
+                TownRefit.Reassess(world, town, town.Owner, this);
                 if (placed.Count == 1) break;
 
                 reassessed = [town.Number];
             }
             else if (reassessed.Add(town.Number))
             {
-                TownRefit.Reassess(world, town, this);
+                TownRefit.Reassess(world, town, town.Owner, this);
             }
         }
     }
@@ -814,29 +866,15 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
                 }
 
                 if (reg.Find(rename.Site) is { LevelPlacement: null } named && named.Owner == faction)
-                {
-                    if (RenameSite.Clean(rename.Name) is var name && named.CustomName != name)
-                    {
-                        named.CustomName = name;
-                        reg.Touch();
-                    }
-                }
+                    named.CustomName = RenameSite.Clean(rename.Name);
                 else if (reg.Find(rename.Site) is { LevelPlacement: not null } rebuild && rebuild.Owner == faction)
-                {
                     world.Fixtures.RenameOwned(world, rebuild.Id, faction, rename.Name);
-                }
-                else
-                {
-                    world.Fixtures.RenameOwned(world, rename.Site, faction, rename.Name);
-                }
+                else world.Fixtures.RenameOwned(world, rename.Site, faction, rename.Name);
 
                 break;
             case SetBuildingPublic open:
                 if (reg.Find(open.Building) is { } shown && shown.Owner == faction && shown.Public != open.Public)
-                {
                     shown.Public = open.Public;
-                    reg.Touch();
-                }
 
                 break;
 
@@ -844,10 +882,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
             case SetSitePublicUse use:
                 if (reg.Find(use.Site) is { } shared && shared.Owner == faction && shared.PublicUse != use.PublicUse
                     && world.Machines.Find(shared.Id) is not null)
-                {
                     shared.PublicUse = use.PublicUse;
-                    reg.Touch();
-                }
 
                 break;
 
@@ -858,36 +893,22 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
             // The panel enables its name box and tick only for a town of the player's faction (FUN_140722de0).
             case RenameTown rename:
                 if (reg.FindTown(rename.Town) is { } renamed && renamed.Owner == faction
-                    && RenameTown.Clean(rename.Name) is { Length: > 0 } townName && renamed.Name != townName)
-                {
+                    && RenameTown.Clean(rename.Name) is { Length: > 0 } townName)
                     renamed.Name = townName;
-                    reg.Touch();
-                }
 
                 break;
             case SetTownPublic tick:
-                if (reg.FindTown(tick.Town) is { } outpost && outpost.Owner == faction && outpost.Public != tick.Public)
-                {
-                    outpost.Public = tick.Public;
-                    reg.Touch();
-                }
+                if (reg.FindTown(tick.Town) is { } outpost && outpost.Owner == faction) outpost.Public = tick.Public;
 
                 break;
             case SetTownTradeVisibility vis:
-                if (reg.FindTown(vis.Town) is { } tradeOutpost && tradeOutpost.Owner == faction && tradeOutpost.TradeVisibility != vis.Visibility)
-                {
+                if (reg.FindTown(vis.Town) is { } tradeOutpost && tradeOutpost.Owner == faction)
                     tradeOutpost.TradeVisibility = vis.Visibility;
-                    reg.Touch();
-                }
 
                 break;
             case SetTownAllyBuildAccess build:
-                if (Enum.IsDefined(build.Access) && reg.FindTown(build.Town) is { } buildOutpost && buildOutpost.Owner == faction
-                    && buildOutpost.AllyBuildAccess != build.Access)
-                {
+                if (Enum.IsDefined(build.Access) && reg.FindTown(build.Town) is { } buildOutpost && buildOutpost.Owner == faction)
                     buildOutpost.AllyBuildAccess = build.Access;
-                    reg.Touch();
-                }
 
                 break;
         }
@@ -906,15 +927,20 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         {
             case AccessTarget.Entry when site.EntryAccess != access.Tier:
                 site.EntryAccess = access.Tier;
-                reg.Touch();
                 break;
-            case AccessTarget.Use when site.UseAccess != access.Tier && world.Machines.Find(site.Id) is not null:
+            case AccessTarget.Use when site.UseAccess != access.Tier
+                && (world.Machines.Find(site.Id) is not null || world.Fixtures.HasBed(site.Id)):
                 site.UseAccess = access.Tier;
-                reg.Touch();
+
+                if (world.Fixtures.HasBed(site.Id))
+                {
+                    InnRentals.EvictSleepers(world, site.Id,
+                        actor => !world.Players.IsHuman(actor) || world.Players.MayUseSite(actor, site));
+                }
+
                 break;
             case AccessTarget.Trade when site.TradeAccess != access.Tier && world.Machines.Find(site.Id) is not null:
                 site.TradeAccess = access.Tier;
-                reg.Touch();
                 world.Players.Exchange.TouchShops();
                 break;
         }
@@ -990,7 +1016,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
 
         if (IsWallBuilding(site))
         {
-            foreach (var piece in world.Buildings.All.Where(c => c.WallParent == site.Id).ToList())
+            foreach (var piece in world.Buildings.PiecesOf(site.Id))
             {
                 if (UpgradeTarget(world, piece) is { } pieceTarget) Swap(world, piece, pieceTarget, UpgradeProgressCap, upgrade: true);
             }
@@ -1213,6 +1239,15 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     }
 
     /// <summary>
+    /// Default <see cref="BuildSite.UseAccess"/> for a building record: <see cref="AccessTier.Ally"/> for beds and skeleton repair beds,
+    /// <see cref="AccessTier.Private"/> for everything else.
+    /// </summary>
+    internal static AccessTier DefaultUseAccess(GameDatabase? db, GameRecord? building) =>
+        db is not null && building is not null && Locks.FixtureRegistry.BedFunctionOf(db, building) is not null
+            ? AccessTier.Ally
+            : AccessTier.Private;
+
+    /// <summary>
     /// Adds the plan's site for <paramref name="faction"/>, in its town (<see cref="TownFor"/>): a ghost, or <paramref name="complete"/> built to its
     /// target with every material delivered. A record whose target is 0 is complete at once unless <paramref name="destroyed"/> is set.
     /// </summary>
@@ -1245,6 +1280,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
             Destroyed = destroyed,
             TownBuilt = townBuilt,
             TownSiteIndex = townSiteIndex,
+            UseAccess = DefaultUseAccess(_db, _db.Find(data.Id)),
         };
         site.Complete = !destroyed && (complete || site.Target <= 0);   // a total of 0 completes at once (Verified)
         if (complete && !destroyed) site.Progress = site.Target;
@@ -1586,7 +1622,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     /// Reassesses a player town the placement or dismantle touched (<c>FUN_14054d080</c>, <b>Observed</b>, <see cref="TownRefit"/>): refits it, then
     /// refits every other player-faction town (removing an empty one), then merges the first overlapping town into the larger one.
     /// </summary>
-    public static void ReassessTown(World world, PlayerTown town) => TownRefit.Reassess(world, town, world.SystemOf<ConstructionSystem>());
+    public static void ReassessTown(World world, PlayerTown town) => TownRefit.Reassess(world, town, town.Owner, world.SystemOf<ConstructionSystem>());
 
     /// <summary>
     /// The building function key of a BUILDING record as the original's constructors give it (<b>Verified</b>, <c>FUN_14055ca90</c>,
@@ -1640,9 +1676,19 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     {
         var reg = world.Buildings;
         if (IsWall(site))
-            foreach (var child in reg.All.Where(s => s.WallParent == site.Id).ToList()) reg.Remove(child);
+        {
+            foreach (var child in reg.PiecesOf(site.Id))
+            {
+                world.Players.Reclaims.ForgetDeed(child.Id);
+                world.Players.Exchange.ForgetSite(child);
+                reg.Remove(child);
+            }
+        }
+
+        world.Players.Reclaims.ForgetDeed(site.Id);
+        world.Players.Exchange.ForgetSite(site);
         reg.Remove(site);
-        if (!site.TownBuilt) TownRefit.Reassess(world, TownLookup.PlayerTownOf(world, site), this);
+        if (!site.TownBuilt) TownRefit.Reassess(world, TownLookup.PlayerTownOf(world, site), site.Owner, this);
         _sweep = true;
     }
 
@@ -1742,10 +1788,10 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     {
         if (!IsWall(parent)) return;
         var reg = world.Buildings;
-        foreach (var c in reg.All)
+        foreach (var c in reg.PiecesOf(parent.Id))
         {
-            if (c.WallParent != parent.Id) continue;
             c.Progress = Share(parent, c);
+            reg.Touch(c);
             if (c.Complete == parent.Complete) continue;
             c.Complete = parent.Complete;
             if (c.Complete) c.Destroyed = c.Ruined = false;
@@ -2084,8 +2130,8 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
             return;
         }
 
-        // On the way, or not started (a path that failed or ended short is asked for again after a wait).
-        if ((n.Flags & path) != 0) return;
+        // On the way, at a locked door on it, or not started (a path that failed or ended short is asked for again after a wait).
+        if ((n.Flags & (ushort)MoveFlags.OnItsWay) != 0) return;
         if (n.TaskTime > 0 && NoteUnreachable(world, i, cold, site)) return;
 
         n.TaskTime -= dt;
@@ -2185,7 +2231,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
             if (s.Dismantling)
             {
                 s.Dismantling = false;
-                reg.Touch();
+                reg.Touch(s);
             }
 
             // Nothing ruins a destroyed building by itself (only a builder's or a delivery's first touch, Touch). A destroyed attached piece of a
@@ -2289,7 +2335,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
             : site.Rate > 0 ? site.Progress + site.Rate * scaled
             : site.Target;
         if (site.Progress > 0) SetBroken(world, site, false);
-        world.Buildings.Touch();
+        world.Buildings.Touch(site);
         cold.UseSkill(StatsEnumerated.Engineering, world.Tick);
         if (cold.Stats is { } stats && cold.Race is { } race) _xp.Engineering(stats, race, world.FrameSeconds(dt));
 
@@ -2331,6 +2377,9 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     /// </summary>
     void Finish(World world, BuildSite site)
     {
+        if (!site.Upgrading && !site.Ruined && !site.TownBuilt && !FreeBuild(world, site) && site.Target > 0)
+            world.Economy?.Built(world, site);
+
         site.Progress = site.Target;
         site.Complete = true;
         site.Destroyed = false;
@@ -2364,14 +2413,13 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         site.Destroyed = false;
         if (site.LevelPlacement is not null) world.Fixtures.RestoreTownShell(world, site);
         SyncChildren(world, site);
-        foreach (var c in world.Buildings.All)
+        foreach (var c in world.Buildings.PiecesOf(site.Id))
         {
-            if (c.WallParent == site.Id && c.Destroyed)
-            {
-                c.Destroyed = c.Ruined = false;
-                c.Complete = site.Complete;
-                c.Progress = Share(site, c);
-            }
+            if (!c.Destroyed) continue;
+
+            c.Destroyed = c.Ruined = false;
+            c.Complete = site.Complete;
+            c.Progress = Share(site, c);
         }
     }
 
@@ -2470,7 +2518,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
             return true;
         }
 
-        if ((n.Flags & path) != 0) return true;
+        if ((n.Flags & (ushort)MoveFlags.OnItsWay) != 0) return true;
         if (n.TaskTime > 0)
         {
             IgnoreTarget(world, cold, door.Id);
@@ -2688,7 +2736,8 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         string? store = null;
         float storeGap = float.MaxValue;
         var storeRank = Items.StoragePriority.Forbidden;
-        foreach (var m in _materialStores.Near(world, world.Buildings.Revision, world.Machines.Stores, at))
+        foreach (var m in _materialStores.WithinFor(world, world.Buildings.Revision, world.Machines.Stores, at, WorkOwner(cold),
+            includeOpen: true, world.Machines.StoresRevision))
         {
             if (!m.Data.IsStorage || m.Storage is not { } inv || OwnSource(world, cold, m, at, inTown) is not { } d) continue;
 
@@ -2712,7 +2761,8 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     {
         string? machine = null;
         float machineGap = float.MaxValue;
-        foreach (var m in _materialSuppliers.Near(world, world.Buildings.Revision, world.Machines.Suppliers, at))
+        foreach (var m in _materialSuppliers.WithinFor(world, world.Buildings.Revision, world.Machines.Suppliers, at, WorkOwner(cold),
+            includeOpen: true, world.Machines.SuppliersRevision))
         {
             if (m.Data.IsStorage || m.Output is not { Count: > 0 } output || output.Recipe.Item != want) continue;
             if (OwnSource(world, cold, m, at, inTown) is not { } d) continue;
@@ -2988,7 +3038,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         foreach (var m in site.Materials)
             given += Give(world, slot, cold, site, m);
 
-        if (given > 0) world.Buildings.Touch();
+        if (given > 0) world.Buildings.Touch(site);
 
         // The task goes on while something owed is carried (Task_AddMaterialsToBuilding), so a builder hands over all it brought before building.
         if (given > 0 && Carries(cold, site)) return;
@@ -3069,14 +3119,13 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         site.Progress = site.Rate > 0 ? site.Progress - amount * site.Rate : 0;
         site.Dismantling = true;
         SetBroken(world, site, true);
-        world.Buildings.Touch();
+        world.Buildings.Touch(site);
         SyncChildren(world, site);
         cold.UseSkill(StatsEnumerated.Engineering, world.Tick);
         if (cold.Stats is { } stats && cold.Race is { } race) _xp.Engineering(stats, race, world.FrameSeconds(dt));
         if (site.Progress > 0) return;
         Refund(world, site);
-        foreach (var c in world.Buildings.All)
-            if (c.WallParent == site.Id) Refund(world, c);   // nothing unless a save from before the link gave it materials
+        foreach (var c in world.Buildings.PiecesOf(site.Id)) Refund(world, c);   // nothing unless a save from before the link gave it materials
         world.EmitSound(SoundKind.DismantleDone, slot, world.Characters.Next[slot].Position);
         DestroyMountedTurrets(world, site);
         Remove(world, site);
@@ -3170,6 +3219,144 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         children.Any(o => Data(o.Record) is not ({ IsInteriorFurniture: true } or { IsNode: true }));
 
     /// <summary>
+    /// Summary returned by <see cref="OperatorDismantleBulk"/>.
+    /// </summary>
+    internal readonly record struct BulkDismantleResult(int Buildings, int FurnitureRemoved, int ItemsStashed, int FactionsAffected,
+        int SkippedMounted, int SkippedLeased);
+
+    /// <summary>
+    /// A server operator dismantles player-built buildings matching <paramref name="ownerFilter"/> and/or within <paramref name="radius"/> of
+    /// <paramref name="centre"/> (RCON <c>dismantle --all</c> / <c>--radius</c>): puts every refunded ingredient into each owner faction's
+    /// <see cref="DismantleStash"/>, increments its removed count, and posts an immediate notice to online members.
+    /// </summary>
+    internal BulkDismantleResult OperatorDismantleBulk(World world, PlayerFaction? ownerFilter, Vector2? centre, float? radius) =>
+        DismantleBulk(world, ownerFilter, centre, radius, insideStep: false);
+
+    /// <summary>
+    /// Automatically dismantles all player-built buildings of an inactive, solo, unallied faction during <see cref="World.MaintainServer"/>
+    /// (<c>TablePhase.Inputs</c>), placing refunded ingredients into its <see cref="DismantleStash"/> for collection on login.
+    /// </summary>
+    internal BulkDismantleResult DismantleAbandoned(World world, PlayerFaction owner) =>
+        DismantleBulk(world, owner, centre: null, radius: null, insideStep: true);
+
+    /// <summary>
+    /// Shared implementation for operator and automatic abandoned-building bulk dismantles.
+    /// </summary>
+    BulkDismantleResult DismantleBulk(World world, PlayerFaction? ownerFilter, Vector2? centre, float? radius, bool insideStep)
+    {
+        var reg = world.Buildings;
+        var roots = new List<BuildSite>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var candidate in reg.All)
+        {
+            if (candidate.LevelPlacement is not null || candidate.TownBuilt) continue;
+            if (world.Players.Of(candidate.Owner) is null) continue;
+            if (ownerFilter is not null && candidate.Owner != ownerFilter.Index) continue;
+            if (centre is { } c && radius is { } r
+                && Vector2.Distance(new Vector2(candidate.Position.X, candidate.Position.Z), c) > r)
+                continue;
+
+            var site = Root(reg, candidate)!;
+            if (site.LevelPlacement is not null || site.TownBuilt || !seen.Add(site.Id)) continue;
+            if (ownerFilter is not null && site.Owner != ownerFilter.Index) continue;
+            if (world.Players.Of(site.Owner) is null) continue;
+
+            roots.Add(site);
+        }
+
+        if (roots.Count == 0) return default;
+
+        // Dismantle child structures (e.g. turrets mounted on roofs/walls) before their parents so they refund cleanly into their owners' stashes.
+        roots.Sort((a, b) => SiteDepth(reg, b).CompareTo(SiteDepth(reg, a)));
+
+        int buildings = 0, furniture = 0, skippedMounted = 0, skippedLeased = 0;
+        var byFaction = new Dictionary<int, (int Removed, Dictionary<string, int> Items)>();
+        void Run()
+        {
+            foreach (var site in roots)
+            {
+                if (reg.Find(site.Id) is not { } current) continue;
+                if (RentalRefusal(world, current.Id) is not null)
+                {
+                    skippedLeased++;
+                    continue;
+                }
+
+                var children = reg.All.Where(o => o.Container == current.Id).ToList();
+                if (HasMountedBuilding(children))
+                {
+                    skippedMounted++;
+                    continue;
+                }
+
+                if (!byFaction.TryGetValue(current.Owner, out var bucket))
+                    byFaction[current.Owner] = bucket = (0, new Dictionary<string, int>(StringComparer.Ordinal));
+
+                FinishDismantleToStash(world, current, children, bucket.Items);
+                byFaction[current.Owner] = (bucket.Removed + 1, bucket.Items);
+                buildings++;
+                furniture += children.Count;
+            }
+
+            if (buildings > 0) reg.Touch();
+        }
+
+        if (insideStep) Run();
+        else world.RunOperatorStep(Run);
+
+        int totalItems = 0;
+        foreach (var (ownerIndex, (removed, items)) in byFaction)
+        {
+            if (world.Players.Of(ownerIndex) is not { } faction || removed <= 0) continue;
+
+            foreach (var (record, qty) in items)
+            {
+                faction.DismantleStash.Add(record, qty);
+                totalItems += qty;
+            }
+
+            faction.DismantleStash.AddRemoved(removed);
+            world.Post(faction, DismantleStash.NoticeText(removed, items.Count > 0));
+        }
+
+        return new BulkDismantleResult(buildings, furniture, totalItems, byFaction.Count, skippedMounted, skippedLeased);
+    }
+
+    /// <summary>
+    /// Nesting depth of <paramref name="site"/> via <see cref="BuildSite.Container"/> so children dismantle before their parents.
+    /// </summary>
+    static int SiteDepth(BuildingRegistry reg, BuildSite site)
+    {
+        int depth = 0;
+        var cur = site;
+        for (int guard = 0; guard < 16 && cur.Container is { } parentId && reg.Find(parentId) is { } parent; guard++)
+        {
+            depth++;
+            cur = parent;
+        }
+
+        return depth;
+    }
+
+    /// <summary>
+    /// Destroys interior <paramref name="children"/>, refunds <paramref name="site"/> and attached wall pieces into <paramref name="into"/>, and
+    /// removes <paramref name="site"/>.
+    /// </summary>
+    void FinishDismantleToStash(World world, BuildSite site, List<BuildSite> children, Dictionary<string, int> into)
+    {
+        var reg = world.Buildings;
+        foreach (var child in children) Remove(world, child);
+
+        site.Complete = false;
+        site.Progress = 0;
+        site.Dismantling = true;
+        SetBroken(world, site, true);
+        RefundTo(world, site, into);
+        foreach (var c in reg.PiecesOf(site.Id)) RefundTo(world, c, into);
+        Remove(world, site);
+    }
+
+    /// <summary>
     /// Destroys interior <paramref name="children"/>, refunds <paramref name="site"/> and any attached wall pieces, removes <paramref name="site"/>,
     /// and marks the registry changed.
     /// </summary>
@@ -3182,8 +3369,7 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         site.Dismantling = true;
         SetBroken(world, site, true);
         Refund(world, site);
-        foreach (var c in reg.All)
-            if (c.WallParent == site.Id) Refund(world, c);
+        foreach (var c in reg.PiecesOf(site.Id)) Refund(world, c);
         Remove(world, site);
         reg.Touch();
     }
@@ -3193,7 +3379,13 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     /// m = CONSTANTS <c>min dismantle materials percentage</c> / 100, each a ground item of its own at a random point of the building's bounds.
     /// Engine choice: the bounds are the square of the footprint radius (at least <see cref="RefundSpread"/>) about the building's position.
     /// </summary>
-    void Refund(World world, BuildSite site)
+    void Refund(World world, BuildSite site) => RefundTo(world, site, into: null);
+
+    /// <summary>
+    /// Computes the dismantle refund for <paramref name="site"/>, dropping items onto the ground when <paramref name="into"/> is null or adding
+    /// their counts into <paramref name="into"/> for a <see cref="DismantleStash"/>.
+    /// </summary>
+    void RefundTo(World world, BuildSite site, Dictionary<string, int>? into)
     {
         float m = _constants.MinDismantleMaterialsFraction;
         float r = MathF.Max(Settings.Footprint?.Invoke(site.Record) ?? 0, RefundSpread);
@@ -3204,6 +3396,12 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
             if (material.Delivered <= 0) continue;
             float u = m + (1 - m) * Rng.Float(Rng.Hash(world.Seed, key, RngPurpose.Build, (ulong)i));
             int count = Math.Max(1, (int)(u * material.Delivered));
+            if (into is not null)
+            {
+                into[material.Item] = into.GetValueOrDefault(material.Item) + count;
+                continue;
+            }
+
             for (int k = 0; k < count; k++)
             {
                 if (_items.Create(material.Item, 1) is not { } item) break;
@@ -3312,13 +3510,13 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
                 WeighSite(world, slot, cold, site, ref sources, ref search);
             }
 
-            WeighDoors(world, cold, site.Id, ref search);
+            WeighDoors(world, cold, world.Fixtures.DoorsOf(site), ref search);
         }
 
         // The town houses the faction owns are its buildings too; one that is a site was weighed above.
         foreach (var house in world.Fixtures.OwnedPropertyKeys(owner))
         {
-            if (reg.Find(house) is null) WeighDoors(world, cold, house, ref search);
+            if (reg.Find(house) is null) WeighDoors(world, cold, world.Fixtures.OfBuilding(house), ref search);
         }
 
         // In multiplayer, tactical allies (permanent treaty allies and coalition mates) may also repair each other's gates, doors and damaged
@@ -3337,12 +3535,12 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
                         || TownLookup.MemberTown(world, site) is { } allyTown && world.Players.MayBuildInTown(world, allyTown, owner);
                     if (canBuildSite && site.NeedsWork && EngineerCandidate(world, cold, site))
                         WeighSite(world, slot, cold, site, ref sources, ref search);
-                    WeighDoors(world, cold, site.Id, ref search);
+                    WeighDoors(world, cold, world.Fixtures.DoorsOf(site), ref search);
                 }
 
                 foreach (var house in world.Fixtures.OwnedPropertyKeys(other.Index))
                 {
-                    if (reg.Find(house) is null) WeighDoors(world, cold, house, ref search);
+                    if (reg.Find(house) is null) WeighDoors(world, cold, world.Fixtures.OfBuilding(house), ref search);
                 }
             }
         }
@@ -3374,15 +3572,16 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
     }
 
     /// <summary>
-    /// Weighs a building's doors that need work (<see cref="DoorNeedsWork"/>) and are not ignored as unreachable, each at its leaf. A door is a
+    /// Weighs the doors among a building's <paramref name="fixtures"/> that need work (<see cref="DoorNeedsWork"/>) and are not ignored as unreachable, each at its leaf. A door is a
     /// candidate of its own, whatever its building's state (complete or not, paused, being dismantled): the factory puts every door in its zone's
     /// building map, which the finder walks, and the door's owner, pause and dismantle state are its own (docs/game/buildings-production.md
     /// "Builders and dismantle").
     /// </summary>
-    static void WeighDoors(World world, CharacterCold cold, string building, ref EngineerSearch search)
+    static void WeighDoors(World world, CharacterCold cold, IReadOnlyList<Locks.Fixture> fixtures, ref EngineerSearch search)
     {
-        foreach (var door in world.Fixtures.OfBuilding(building))
+        for (int i = 0; i < fixtures.Count; i++)
         {
+            var door = fixtures[i];
             if (door.Kind != Locks.FixtureKind.Door || !DoorNeedsWork(door) || IsUnreachable(world, cold, door.Id)) continue;
 
             var at = world.Fixtures.DoorSpotOf(door)?.Centre ?? door.Position;
@@ -3452,10 +3651,10 @@ public sealed class ConstructionSystem : ITickSystem, ITaskOwner, ITaskHandler, 
         void CountWorkers()
         {
             var next = table.Next;
-            for (int i = 0; i < table.HighWater; i++)
+            foreach (int i in table.Slots(ColdColumn.BuildSite))
             {
                 if (i == slot || !next[i].Alive || !IsWork(next[i].Task)) continue;
-                if (table.Cold(i)!.BuildSite is not { } site) continue;
+                if (table.Cold(i)?.BuildSite is not { } site) continue;
 
                 _workers ??= new(StringComparer.Ordinal);
                 _workers[site] = _workers.GetValueOrDefault(site) + 1;

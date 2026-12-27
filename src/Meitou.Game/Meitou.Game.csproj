@@ -27,6 +27,7 @@
 
   <ItemGroup>
     <PackageReference Include="DiscordRichPresence" Version="1.6.1.70" />
+    <PackageReference Include="SharpGLTF.Core" Version="1.0.7" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
     <PackageReference Include="Silk.NET.Input" Version="2.23.0" />
     <PackageReference Include="Silk.NET.Windowing" Version="2.23.0" />
@@ -57,7 +58,7 @@
     <PackageReference Include="Silk.NET.SPIRV.Cross.Native" Version="2.23.0" />
   </ItemGroup>
   <ItemGroup Condition="'$(MeitouMetal)' != 'true'">
-    <Compile Remove="Rendering/Metal/**" />
+    <Compile Remove="Rendering/Metal/**;Rendering/Mac/**" />
     <Compile Include="Rendering/Metal/MslTranslator.cs;Rendering/Metal/MetalShaderLayout.cs" />
     <!-- Silk.NET.SPIRV.Cross depends on its native package: kept out of a game that has no Metal backend. -->
     <PackageReference Include="Silk.NET.SPIRV.Cross.Native" Version="2.23.0" ExcludeAssets="all" />
@@ -81,22 +82,23 @@
     <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="16777216" />
     <!-- The window icon: the two moons, 256 x 256 raw RGBA (assets/branding). -->
     <EmbeddedResource Include="../../assets/branding/meitou-256.rgba" LogicalName="meitou-256.rgba" Link="Assets/meitou-256.rgba" />
+    <EmbeddedResource Include="../../assets/christmas/MenuLights.png" LogicalName="Christmas.MenuLights.png" />
     <EmbeddedResource Include="../../assets/branding/meitou-128.png" LogicalName="meitou-128.png" Link="Assets/meitou-128.png" />
     <!-- The Meitou title's wordmark (TitleLogo). -->
     <EmbeddedResource Include="../../assets/branding/kenshi-logo.png" LogicalName="kenshi-logo.png" Link="Assets/kenshi-logo.png" />
     <EmbeddedResource Include="../../assets/christmas/Sleigh*.wav" LogicalName="Christmas.%(Filename)%(Extension)" />
-    <!-- Blender bake, consumed by ChristmasModels on both graphics backends. -->
-    <EmbeddedResource Include="../../assets/christmas/Christmas.mtx.gz" LogicalName="Christmas.mtx.gz" Link="Assets/Christmas.mtx.gz" />
+    <Content Include="../../assets/christmas/kenshmas/*" Link="Assets/Kenshmas/%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../assets/christmas/Sleigh.glb;../../assets/christmas/Tree.glb;
+                      ../../assets/christmas/Workshop.glb;../../assets/christmas/Weathering.png"
+             Link="Assets/Christmas/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- The picture under the luckyren Mode setting (SettingsMenuArt). -->
     <EmbeddedResource Include="../../assets/luckyren-mode.png" LogicalName="luckyren-mode.png" Link="Assets/luckyren-mode.png" />
     <!-- Clans mode onboarding slide screenshots (ClansGuideSlides). -->
-    <EmbeddedResource Include="../../assets/clans-guide/clans-slide-factions.jpg" LogicalName="clans-slide-factions.jpg" Link="Assets/clans-guide/clans-slide-factions.jpg" />
     <EmbeddedResource Include="../../assets/clans-guide/clans-slide-clans.jpg" LogicalName="clans-slide-clans.jpg" Link="Assets/clans-guide/clans-slide-clans.jpg" />
-    <EmbeddedResource Include="../../assets/clans-guide/clans-slide-trade.jpg" LogicalName="clans-slide-trade.jpg" Link="Assets/clans-guide/clans-slide-trade.jpg" />
     <EmbeddedResource Include="../../assets/clans-guide/clans-slide-market.jpg" LogicalName="clans-slide-market.jpg" Link="Assets/clans-guide/clans-slide-market.jpg" />
     <EmbeddedResource Include="../../assets/clans-guide/clans-slide-renting.jpg" LogicalName="clans-slide-renting.jpg" Link="Assets/clans-guide/clans-slide-renting.jpg" />
     <EmbeddedResource Include="../../assets/clans-guide/clans-slide-property.jpg" LogicalName="clans-slide-property.jpg" Link="Assets/clans-guide/clans-slide-property.jpg" />
-    <EmbeddedResource Include="../../assets/clans-guide/clans-slide-coalitions.jpg" LogicalName="clans-slide-coalitions.jpg" Link="Assets/clans-guide/clans-slide-coalitions.jpg" />
     <EmbeddedResource Include="../../assets/clans-guide/clans-slide-pvp.jpg" LogicalName="clans-slide-pvp.jpg" Link="Assets/clans-guide/clans-slide-pvp.jpg" />
     <EmbeddedResource Include="../../assets/clans-guide/clans-slide-bossloot.jpg" LogicalName="clans-slide-bossloot.jpg" Link="Assets/clans-guide/clans-slide-bossloot.jpg" />
     <EmbeddedResource Include="../../assets/clans-guide/clans-slide-chat.jpg" LogicalName="clans-slide-chat.jpg" Link="Assets/clans-guide/clans-slide-chat.jpg" />
@@ -109,6 +111,13 @@
     <!-- SMAA's area and search lookup tables (SmaaLookup; MIT, assets/smaa/LICENSE.txt). -->
     <EmbeddedResource Include="../../assets/smaa/AreaTex.rg8" LogicalName="smaa-area.rg8" Link="Assets/smaa-area.rg8" />
     <EmbeddedResource Include="../../assets/smaa/SearchTex.r8" LogicalName="smaa-search.r8" Link="Assets/smaa-search.r8" />
+  </ItemGroup>
+
+  <!-- The language folders Meitou ships for languages Kenshi lacks, beside the executable as locale/<code> (GameLanguage.BuiltInLocaleRoot):
+       copied on to the projects that reference the game (the tests, the tools) and into the release. -->
+  <ItemGroup>
+    <Content Include="../../assets/locale/**/*" Link="locale/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- The build's tag and commit (BuildVersion). The tag is an assembly attribute. The commit read from git goes into a file beside the

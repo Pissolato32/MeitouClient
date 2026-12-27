@@ -116,6 +116,11 @@ public sealed class HouseMarket
     /// </summary>
     public int Count => _entries.Count;
 
+    /// <summary>
+    /// A voluntary return requires any existing market listing to be withdrawn first.
+    /// </summary>
+    internal bool Listed(string building) => _entries.ContainsKey(building) || _pendingSaved.Any(entry => entry.Building == building);
+
     #endregion
 
     #region Commands
@@ -124,7 +129,8 @@ public sealed class HouseMarket
     /// Whether <paramref name="command"/> is one of the house market's.
     /// </summary>
     internal static bool Is(SimCommand command) =>
-        command is ListHouseForSaleCommand or BuyListedHouseCommand or ListHouseForRentCommand or RentListedHouseCommand;
+        command is ListHouseForSaleCommand or BuyListedHouseCommand or ListHouseForRentCommand
+            or RentListedHouseCommand or ReturnHouseCommand;
 
     /// <summary>
     /// Applies a house-market command (<see cref="Is"/>) for the seat that issued it.
@@ -135,6 +141,9 @@ public sealed class HouseMarket
 
         switch (command)
         {
+            case ReturnHouseCommand handBack:
+                HouseReturns.Apply(world, data, seat, handBack);
+                break;
             case ListHouseForSaleCommand list:
                 List(world, data, seat, list, list.Building, list.Price, rent: false);
                 break;
@@ -156,7 +165,7 @@ public sealed class HouseMarket
     /// </summary>
     void List(World world, PopulationData data, PlayerSeat seat, SimCommand cmd, string building, long price, bool rent)
     {
-        if (string.IsNullOrEmpty(building)) return;
+        if (string.IsNullOrEmpty(building) || world.Players.Mode != PlayerMode.FreeClans) return;
 
         if (price <= 0)
         {
@@ -167,7 +176,7 @@ public sealed class HouseMarket
         if (price > MaxPrice || seat.Faction is not { Exists: true, Dissolved: false } seller) return;
 
         string key = PropertyScope.SaleRefOf(world, building, seller.Index)?.Building ?? building;
-        bool refused = world.Players.Locked(key) || rent && !world.Landlords;
+        bool refused = world.Players.Locked(key) || (rent ? !world.Landlords : !Leadership.Leads(seat));
         if (refused || TryCreateEntry(world, data, seller, key, price, rent) is not { } entry)
         {
             world.Post(cmd, rent ? Loc.Tr("Your faction cannot rent out that house.") : Loc.Tr("Your faction cannot list that house for sale."));
@@ -208,6 +217,7 @@ public sealed class HouseMarket
     /// </summary>
     void Buy(World world, PopulationData data, PlayerSeat seat, BuyListedHouseCommand cmd)
     {
+        if (world.Players.Mode != PlayerMode.FreeClans) return;
         var taken = Take(world, data, seat, cmd, cmd.Building, cmd.ExpectedPrice, rent: false);
         if (taken is not (var entry, var scope, var seller, var buyer)) return;
 
@@ -270,6 +280,13 @@ public sealed class HouseMarket
 
         buyer.Money -= entry.Price;
         seller.Money += entry.Price;
+
+        var kind = rent ? PropertyTransactionKind.Rent : PropertyTransactionKind.House;
+        world.Players.Upkeep.Ledger.Transfer(world, buyer.Index, seller.Index, entry.Name, entry.Price, kind);
+
+        if (entry.Price > 0)
+            world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Transfer,
+                Trading.EconomySource.HouseMarket, entry.Price, buyer.Index, seller.Index));
         _entries.Remove(building);
         Revision++;
         return (entry, scope, seller, buyer);
@@ -315,6 +332,8 @@ public sealed class HouseMarket
     /// </summary>
     internal IReadOnlyList<HouseMarketListing> Published(World world, PopulationData? data)
     {
+        if (world.Players.Mode != PlayerMode.FreeClans) return [];
+
         long relations = data?.Relations.Changes ?? 0;
         if (_publishedRevision == Revision && _publishedRelations == relations) return _published;
 

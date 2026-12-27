@@ -15,7 +15,7 @@ public sealed class NavMeshCache
     /// <summary>
     /// Bump when the builder's output changes for the same input (a new rule in the gatherer or the pruner).
     /// </summary>
-    public const int BuilderVersion = 104;
+    public const int BuilderVersion = 109;
 
     /// <summary>
     /// The layout version of the cache file; a file with another is not read.
@@ -70,9 +70,14 @@ public sealed class NavMeshCache
     /// <summary>
     /// Hash of the settings that change the mesh (not the thread count).
     /// </summary>
-    public static uint SettingsHash(NavBuildSettings s)
+    public static uint SettingsHash(NavBuildSettings s) => SettingsHash(s, BuilderVersion);
+
+    /// <summary>
+    /// The same settings hashed with a particular builder revision.
+    /// </summary>
+    static uint SettingsHash(NavBuildSettings s, int version)
     {
-        uint h = BuilderVersion;
+        uint h = (uint)version;
         foreach (var v in new[] { s.CellSize, s.CellHeight, s.DoorInflateCells, s.AgentHeight, s.MaxClimb, s.MaxSimplificationError,
             s.SeedDistance, s.SeedHeightSlack })
             h = (h * 16777619) ^ (uint)BitConverter.SingleToInt32Bits(v);
@@ -90,9 +95,34 @@ public sealed class NavMeshCache
     public static uint ContentHash(GameInstall install, GameDatabase db, WorldLevelData levels) => NavContentHash.Of(install, db, levels);
 
     /// <summary>
+    /// The cache stamp for a builder revision, with the current settings and shared game data.
+    /// </summary>
+    internal static uint Stamp(NavBuildSettings settings, uint content, int version = BuilderVersion) =>
+        SettingsHash(settings, version) * 16777619 ^ content;
+
+    /// <summary>
+    /// Older builder stamps that differ only by revision. Builder 95 introduced format 10 (the packed height grids).
+    /// </summary>
+    internal static HashSet<uint> OlderStamps(NavBuildSettings settings, uint content)
+    {
+        const int firstPacked = 95;
+        var stamps = new HashSet<uint>();
+        for (int version = firstPacked; version < BuilderVersion; version++)
+            stamps.Add(Stamp(settings, content, version));
+
+        return stamps;
+    }
+
+    /// <summary>
     /// The cached mesh when the file exists and matches the hashes; null otherwise (missing, stale or damaged).
     /// </summary>
-    public ZoneNavMesh? TryLoad(int zoneX, int zoneZ, uint buildingHash, uint settingsHash)
+    public ZoneNavMesh? TryLoad(int zoneX, int zoneZ, uint buildingHash, uint settingsHash) =>
+        TryLoad(zoneX, zoneZ, buildingHash, settingsHash, null);
+
+    /// <summary>
+    /// Like the strict load, optionally accepting earlier revisions of this builder with the same inputs.
+    /// </summary>
+    internal ZoneNavMesh? TryLoad(int zoneX, int zoneZ, uint buildingHash, uint settingsHash, IReadOnlySet<uint>? older)
     {
         var path = PathOf(zoneX, zoneZ);
         if (!File.Exists(path)) return null;
@@ -100,10 +130,8 @@ public sealed class NavMeshCache
         try
         {
             using var r = new BinaryReader(File.OpenRead(path), Encoding.UTF8);
-            if (!r.ReadBytes(4).AsSpan().SequenceEqual(Magic) || r.ReadInt32() != FormatVersion) return null;
-
-            if (r.ReadInt32() != zoneX || r.ReadInt32() != zoneZ || r.ReadUInt32() != buildingHash || r.ReadUInt32() != settingsHash)
-                return null;
+            if (!ReadHeader(r, zoneX, zoneZ, out uint buildings, out uint stamp) || buildings != buildingHash) return null;
+            if (stamp != settingsHash && older?.Contains(stamp) != true) return null;
 
             return ReadBody(r, zoneX, zoneZ);
         }
@@ -111,6 +139,43 @@ public sealed class NavMeshCache
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Reads only the header for a background refresh. An absent, truncated or incompatible file is left to the normal load path.
+    /// </summary>
+    internal bool IsOlder(ZoneCoordinate zone, IReadOnlySet<uint> older, out uint buildings)
+    {
+        buildings = 0;
+        var path = PathOf(zone.X, zone.Y);
+        if (!File.Exists(path)) return false;
+
+        try
+        {
+            using var r = new BinaryReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete), Encoding.UTF8);
+            return ReadHeader(r, zone.X, zone.Y, out buildings, out uint stamp) && older.Contains(stamp);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Verifies the layout and zone before returning the two hashes of its inputs.
+    /// </summary>
+    static bool ReadHeader(BinaryReader r, int x, int y, out uint buildings, out uint stamp)
+    {
+        buildings = 0;
+        stamp = 0;
+
+        if (!r.ReadBytes(4).AsSpan().SequenceEqual(Magic) || r.ReadInt32() != FormatVersion) return false;
+        if (r.ReadInt32() != x || r.ReadInt32() != y) return false;
+
+        buildings = r.ReadUInt32();
+        stamp = r.ReadUInt32();
+
+        return true;
     }
 
     /// <summary>
@@ -174,6 +239,7 @@ public sealed class NavMeshCache
         var gateSides = ReadGateSides(r);
         var codePoints = ReadCodePoints(r);
         var portalWidths = ReadPortalWidths(r);
+        var floorRows = ReadFloorRows(r);
         if (r.ReadInt32() != count)
             return null; // trailer: truncated writes fail here
 
@@ -196,6 +262,7 @@ public sealed class NavMeshCache
             BuildingOf = buildingOf,
             CodePoints = codePoints,
             PortalWidths = portalWidths,
+            FloorRows = floorRows,
             Surfaces = corners.Length > 0 ? new NavSurfaces(corners) : null,
             Heights = heights,
             InteriorStart = interiorStart,
@@ -292,6 +359,18 @@ public sealed class NavMeshCache
     }
 
     /// <summary>
+    /// The openings on building floors (null when the mesh has none).
+    /// </summary>
+    static HashSet<(int Polygon, int Edge)>? ReadFloorRows(BinaryReader r)
+    {
+        int count = r.ReadInt32();
+        var rows = new HashSet<(int Polygon, int Edge)>(count);
+        for (int i = 0; i < count; i++) rows.Add((r.ReadInt32(), r.ReadInt32()));
+
+        return count > 0 ? rows : null;
+    }
+
+    /// <summary>
     /// Reads three floats.
     /// </summary>
     static Vector3 ReadVector(BinaryReader r) => new(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
@@ -352,6 +431,7 @@ public sealed class NavMeshCache
             WriteGateSides(w, m.GateSides);
             WriteCodePoints(w, m.CodePoints);
             WritePortalWidths(w, m.PortalWidths);
+            WriteFloorRows(w, m.FloorRows);
             w.Write(m.PolygonCount);
         }
 
@@ -421,6 +501,19 @@ public sealed class NavMeshCache
             w.Write(e.B.X);
             w.Write(e.B.Y);
             w.Write(e.Width);
+        }
+    }
+
+    /// <summary>
+    /// Writes the openings on building floors (a count first), in order, so equal meshes make equal files.
+    /// </summary>
+    static void WriteFloorRows(BinaryWriter w, HashSet<(int Polygon, int Edge)>? rows)
+    {
+        w.Write(rows?.Count ?? 0);
+        foreach (var (polygon, edge) in (rows ?? []).Order())
+        {
+            w.Write(polygon);
+            w.Write(edge);
         }
     }
 

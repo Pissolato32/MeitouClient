@@ -40,6 +40,11 @@ public sealed class WorldTexture
     }
 
     /// <summary>
+    /// Whether <paramref name="t"/> is absent, resident or known missing: a picture drawn with it now will not change as textures arrive.
+    /// </summary>
+    internal static bool Settled(WorldTexture? t) => t is null || t.Native is not null || t.State == Residency.Missing;
+
+    /// <summary>
     /// Marks the texture used now, and starts loading it again when the cache had unloaded it.
     /// </summary>
     void Touch()
@@ -132,6 +137,11 @@ public sealed class WorldTexture
     internal long TooFineSince;
 
     /// <summary>
+    /// When its sharper image may be asked for again after the guard refused it (<see cref="Environment.TickCount64"/>; 0: never refused).
+    /// </summary>
+    internal long RefineAgainAt;
+
+    /// <summary>
     /// The file could not be loaded with the asked number of dropped levels (a format that keeps its top mips): do not ask again.
     /// </summary>
     internal bool CannotDrop;
@@ -151,6 +161,22 @@ public sealed class WorldTexture
     /// The smallest <see cref="Need"/> offered since the last <see cref="WorldTextureCache.CommitNeeds"/>.
     /// </summary>
     internal float NeedPass = float.PositiveInfinity;
+
+    /// <summary>
+    /// A pass outside the main view needs every mip allowed by the quality setting at the next rebalance. The world view's GPU feedback
+    /// cannot see that pass. A zero distance alone also occurs on meshes with unknown UV scale.
+    /// </summary>
+    internal bool FullQualityRequested;
+
+    /// <summary>
+    /// Requests the finest allowed image for an offscreen draw, including a reload if evicted. Repeat while waiting for it to become resident.
+    /// </summary>
+    internal void RequestFullQuality()
+    {
+        FullQualityRequested = true;
+        OfferNow(0);
+        Touch();
+    }
 
     /// <summary>
     /// A user of the texture at <paramref name="need"/> (distance over the world length of a texture-coordinate unit): this pass's smallest counts.
@@ -565,7 +591,7 @@ public sealed unsafe class WorldTextureCache : IDisposable
     /// <summary>
     /// What a lean load is counted as before its file is read (a 256² RGBA8 image with its levels).
     /// </summary>
-    const long LeanBytes = 512 << 10;
+    internal const long LeanBytes = 512 << 10;
 
     #endregion
 
@@ -685,17 +711,17 @@ public sealed unsafe class WorldTextureCache : IDisposable
     }
 
     /// <summary>
-    /// Whether the guard lets this texture's image be made now: not under pressure, and the file's size (the image is no larger) fits the room left
-    /// (<see cref="VramGuard.Allows"/>).
+    /// Whether the guard lets another image of this resident texture be made now: not under pressure, and the file's size (the image is no larger)
+    /// fits the room left (<see cref="VramGuard.Allows(ulong, ulong)"/>; for a <paramref name="sharper"/> one, <see cref="VramGuard.AllowsSharper"/>).
     /// </summary>
-    internal bool MayStart(WorldTexture t) => MayStart(t, out _, wanted: false);
+    internal bool MayStart(WorldTexture t, bool sharper = false) => MayStart(t, out _, wanted: false, sharper);
 
     /// <summary>
-    /// <see cref="MayStart(WorldTexture)"/> for a texture something reads now: refused the whole image, it may still load <paramref name="lean"/>
+    /// <see cref="MayStart(WorldTexture, bool)"/> for a texture something reads now: refused the whole image, it may still load <paramref name="lean"/>
     /// (top side at most <see cref="LeanSize"/>) while that fits under the guard's <see cref="VramGuard.AllowsLean"/>, so what is drawn is never left
     /// without one.
     /// </summary>
-    bool MayStart(WorldTexture t, out bool lean, bool wanted = true)
+    bool MayStart(WorldTexture t, out bool lean, bool wanted = true, bool sharper = false)
     {
         lean = false;
         if (Guard is not { } guard) return true;
@@ -712,7 +738,7 @@ public sealed unsafe class WorldTextureCache : IDisposable
             }
 
             // What is loading is not in the guard's sample yet (the image is made when its decode lands): it counts against the room too.
-            if (guard.Allows((ulong)bytes, (ulong)_inFlight))
+            if (sharper ? guard.AllowsSharper((ulong)bytes, (ulong)_inFlight) : guard.Allows((ulong)bytes, (ulong)_inFlight))
             {
                 (t.InFlight, _inFlight) = (bytes, _inFlight + bytes);
                 return true;
@@ -1215,21 +1241,53 @@ public sealed unsafe class WorldTextureCache : IDisposable
                 bool droppable = TextureQuality.DropTopMips(whole, 1).MipCount < whole.MipCount;
                 if (CanUploadCompressed(dds))
                 {
-                    // Only the level the swizzle test looks at is decoded on the CPU.
-                    int level = Math.Max(Array.FindIndex(dds.Surfaces.ToArray(), s => s.Width <= 256 && s.Height <= 256), 0);
-                    var compressed = new TextureData(new LoadedTexture([DdsDecoder.Decode(dds, 0, level)], null), dds, dropped, whole.Width,
-                        whole.Height, droppable);
+                    // Only the level the swizzle test looks at is decoded on the CPU into a pooled buffer.
+                    int level = 0;
+                    for (int s = 0; s < dds.Surfaces.Count; s++)
+                    {
+                        if (dds.Surfaces[s].Width <= 256 && dds.Surfaces[s].Height <= 256)
+                        {
+                            level = s;
+                            break;
+                        }
+                    }
+                    bool swizzled = TestSwizzled(dds, level);
+                    var compressed = new TextureData(null, dds, dropped, whole.Width, whole.Height, droppable, swizzled);
                     handedOver = true;
                     return compressed;
                 }
-                return new TextureData(TextureLoader.FromDds(dds) with { Source = null }, null, dropped, whole.Width, whole.Height, droppable);
+                var loaded = TextureLoader.FromDds(dds) with { Source = null };
+                return new TextureData(loaded, null, dropped, whole.Width, whole.Height, droppable,
+                    TextureData.ComputeSwizzled(loaded));
             }
             finally
             {
                 if (!handedOver) Data.BoundedBytePool.Streaming.Return(dds.Data);
             }
         }
-        return new TextureData(new LoadedTexture([TextureLoader.LoadImage(File.ReadAllBytes(Content.GameFiles.Resolve(path)))], null), null);
+        var rgba = new LoadedTexture([TextureLoader.LoadImageFile(Content.GameFiles.Resolve(path))], null);
+        return new TextureData(rgba, null, Swizzled: TextureData.ComputeSwizzled(rgba));
+    }
+
+    /// <summary>
+    /// Decodes mip <paramref name="level"/> of <paramref name="dds"/> into a pooled buffer to detect DXT5-swizzled normal maps without LOH churn.
+    /// </summary>
+    static bool TestSwizzled(DdsFile dds, int level)
+    {
+        var surface = dds.Surface(0, level);
+        int sliceBytes = surface.Length / Math.Max(surface.Depth, 1);
+        int pixelBytes = surface.Width * surface.Height * 4;
+        byte[] scratch = Data.BoundedBytePool.Streaming.Rent(pixelBytes);
+        try
+        {
+            DdsDecoder.Decode(dds.Format, dds.Masks, dds.SurfaceData(surface)[..sliceBytes], surface.Width, surface.Height,
+                scratch.AsSpan(0, pixelBytes));
+            return LooksSwizzled(scratch.AsSpan(0, pixelBytes));
+        }
+        finally
+        {
+            Data.BoundedBytePool.Streaming.Return(scratch);
+        }
     }
 
     /// <summary>
@@ -1269,7 +1327,7 @@ public sealed unsafe class WorldTextureCache : IDisposable
                     Use: TextureUse.Sampled | TextureUse.TransferSrc | TextureUse.TransferDst, Name: name, Streamed: true);
         }
 
-        var levels = data.Rgba.Levels;
+        var levels = data.Rgba!.Levels;
         var top = levels[0];
         return new TextureDesc(InternalFormat.Rgba8, top.Width, top.Height, FullChain(top.Width, top.Height),
             Use: TextureUse.Sampled | TextureUse.TransferSrc | TextureUse.TransferDst, Name: name, Streamed: true);
@@ -1430,7 +1488,7 @@ public sealed unsafe class WorldTextureCache : IDisposable
         bool awaited = !t.Replacing || t.Refine;   // AwaitedCount
         if (awaited) _uploadsAwaited++;
         if (data.Compressed is not null) QueueCompressedUpload(t, data);
-        else QueueUpload(t, data.Rgba, data.Swizzled, data);
+        else QueueUpload(t, data.Rgba!, data.Swizzled, data);
         if (awaited) _steps.Enqueue(() => _uploadsAwaited--);
     }
 
@@ -1468,10 +1526,14 @@ public sealed unsafe class WorldTextureCache : IDisposable
     /// <summary>
     /// Whether an RGBA8 normal map looks like a "DXT5 normal" (X in alpha): red, green and blue all near the same mean, below 180.
     /// </summary>
-    internal static bool LooksSwizzled(RgbaImage image)
+    internal static bool LooksSwizzled(RgbaImage image) => LooksSwizzled(image.Pixels);
+
+    /// <summary>
+    /// Whether RGBA8 pixel bytes look like a "DXT5 normal" (X in alpha): red, green and blue all near the same mean, below 180.
+    /// </summary>
+    internal static bool LooksSwizzled(ReadOnlySpan<byte> p)
     {
         long r = 0, g = 0, b = 0;
-        var p = image.Pixels;
         for (int i = 0; i < p.Length; i += 4)
         {
             r += p[i];
@@ -1501,10 +1563,11 @@ public sealed unsafe class WorldTextureCache : IDisposable
 }
 
 /// <summary>
-/// A decoded texture file: the RGBA8 levels (all of them, or for a stored S3TC texture only the one the swizzle test needs), and the DDS when its
-/// blocks are uploaded as they are.
+/// A decoded texture file: the RGBA8 levels (null for stored S3TC textures after swizzle detection), and the DDS when its blocks are uploaded as
+/// they are.
 /// </summary>
-sealed record TextureData(LoadedTexture Rgba, DdsFile? Compressed, int Dropped = 0, int FileWidth = 0, int FileHeight = 0, bool Droppable = false)
+sealed record TextureData(LoadedTexture? Rgba, DdsFile? Compressed, int Dropped = 0, int FileWidth = 0, int FileHeight = 0, bool Droppable = false,
+    bool Swizzled = false)
 {
     /// <summary>
     /// The image the worker made for it (<see cref="IGpuContext.CreateTextureOffThread"/>), until the upload takes it; null: made on the render
@@ -1513,10 +1576,10 @@ sealed record TextureData(LoadedTexture Rgba, DdsFile? Compressed, int Dropped =
     public GpuTexture? Image { get; set; }
 
     /// <summary>
-    /// Whether it looks like a "DXT5 normal" (X in alpha), tested on the worker: the full image can be megabytes.
+    /// Whether an RGBA8 texture looks like a "DXT5 normal" (X in alpha), tested on the worker: the full image can be megabytes.
     /// </summary>
-    public bool Swizzled { get; } = WorldTextureCache.LooksSwizzled(
-        Rgba.Levels.FirstOrDefault(l => l.Width <= 256 && l.Height <= 256) ?? Rgba.Levels[0]);
+    internal static bool ComputeSwizzled(LoadedTexture rgba) =>
+        WorldTextureCache.LooksSwizzled(rgba.Levels.FirstOrDefault(l => l.Width <= 256 && l.Height <= 256) ?? rgba.Levels[0]);
 }
 
 /// <summary>

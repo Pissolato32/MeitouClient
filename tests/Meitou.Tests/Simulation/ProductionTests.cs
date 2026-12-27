@@ -1,11 +1,13 @@
 using System.Numerics;
 using System.Text.Json;
+using Meitou.Content;
 using Meitou.Data;
 using Meitou.Data.Fcs;
 using Meitou.Data.Gameplay;
 using Meitou.Data.Gameplay.Bodies;
 using Meitou.Data.Gameplay.Combat;
 using Meitou.Data.Gameplay.Construction;
+using Meitou.Data.Ogre;
 using Meitou.Data.World;
 using Meitou.Simulation;
 using Meitou.Simulation.Bodies;
@@ -14,11 +16,13 @@ using Meitou.Simulation.Construction;
 using Meitou.Simulation.Factions;
 using Meitou.Simulation.Items;
 using Meitou.Simulation.Movement;
+using Meitou.Simulation.Navigation;
 using Meitou.Simulation.Population;
 using Meitou.Simulation.Player;
 using Meitou.Simulation.Production;
 using Meitou.Simulation.Towns;
 using Meitou.Tests.Combat;
+using Meitou.Tests.Navigation;
 using static Meitou.Tests.Bodies.BodyFixtures;
 using SimWorld = Meitou.Simulation.World;
 
@@ -266,11 +270,11 @@ public class ProductionTests
         /// Creates machines on town 1 so power fixtures use a shared grid; town 0 models furniture without a player outpost.
         /// </summary>
         public Rig(GameDatabase db, GameConstants constants, string[] records, int threads = 1, bool snapshots = false, int town = 1,
-            PopulationData? population = null, float spacing = 30, ITickSystem[]? extra = null)
+            PopulationData? population = null, float spacing = 30, ITickSystem[]? extra = null, IWalkability? walk = null, IResourceNodes? nodes = null)
         {
             Items = new ItemFactory(db, constants);
-            var walk = new OpenGroundWalkability(SyntheticTown.Ground);
-            Production = new ProductionSystem(db, constants, BodyOptions.Default, Items, null);
+            walk ??= new OpenGroundWalkability(SyntheticTown.Ground);
+            Production = new ProductionSystem(db, constants, BodyOptions.Default, Items, null, nodes: nodes);
             List<ITickSystem> systems = [new PlayerSystem(), new MovementSystem(new PathService(walk, true)), Production];
             if (population is not null) systems.Add(new PopulationSystem(population));
             systems.AddRange(extra ?? []);
@@ -299,13 +303,21 @@ public class ProductionTests
         /// </summary>
         public CharacterId Add(int site, Vector3 offset, StatsEnumerated stat, float level, params (string Item, int Count)[] carried)
         {
+            var p = World.Buildings.Find(Sites[site])!.Position + new Vector3(0, 0, 10) + offset;
+            return AddAt(p, "worker" + site, stat, level, carried);
+        }
+
+        /// <summary>
+        /// A player worker at a world position, including one away from any constructed site.
+        /// </summary>
+        public CharacterId AddAt(Vector3 p, string name, StatsEnumerated stat, float level, params (string Item, int Count)[] carried)
+        {
             var inventory = new Inventory();
             foreach (var (item, count) in carried) inventory.Add(Items.Create(item, count)!);
             var stats = new CharacterStats();
             stats[stat] = level;
-            var cold = new CharacterCold { Name = "worker" + site, Race = Human, Stats = stats, Medical = MedicalState.Create(Human, 50),
+            var cold = new CharacterCold { Name = name, Race = Human, Stats = stats, Medical = MedicalState.Create(Human, 50),
                     Inventory = inventory, IsPlayer = true, Faction = PlayerFaction };
-            var p = World.Buildings.Find(Sites[site])!.Position + new Vector3(0, 0, 10) + offset;
 
             // A character with no squad runs no chooser, so it would take no job or order (OrderStep.Runs).
             var squad = PlayerSquad();
@@ -641,6 +653,55 @@ public class ProductionTests
     // ------------------------------------------------------------------ the installed game
 
     /// <summary>
+    /// #3525: the original's four connected tiles lead from Stack to the copper. A manual walk to its east edge works even when terrain inside
+    /// the adjacent CinderBall boulder catches the automatic goal on an isolated patch of ground.
+    /// </summary>
+    [Fact, Slow]
+    public async Task A_mining_job_reaches_the_copper_inside_Stack()
+    {
+        var install = GameInstall.Locate();
+        Assert.SkipWhen(install is null, "Kenshi install not found");
+
+        var db = InstallData.BaseGame!;
+        var levels = InstallData.LevelsWithInteriors!;
+        using var rocks = new FoliageResourceNodes(new FoliageWorld(install!, db, levels), db, new AssetLocator(install!).Find);
+        var rock = Assert.Single(rocks.Near(ResourceField.CopperResource, -55364, -15143, 10));
+        string site = ProductionSystem.NaturalId(rock.Record, rock.Position);
+
+        var cache = Directory.CreateTempSubdirectory("meitou-stack-");
+        try
+        {
+            using var map = TerrainHeightmap.Open(install!);
+            float Height(float x, float z) => (float)map.HeightAt(x, z);
+            using var nav = new NavSystem(install!, db, levels, Height, InstallNavmesh.Settings, new NavMeshCache(cache.FullName));
+            await nav.LoadZone(new(19, 28));
+            await nav.LoadZone(new(20, 28));
+            await nav.LoadZone(new(19, 29));
+            await nav.LoadZone(new(20, 29));
+
+            var walk = new NavAdapter(nav.Walkability);
+            var start = new Vector3(-55849, Height(-55849, -14790), -14790);
+            var edge = new Vector3(-55304, Height(-55304, -15143), -15143);
+            Assert.True(walk.FindPath(start, edge).Found);
+
+            using var rig = new Rig(db, GameConstants.FromDatabase(db), [], walk: walk, nodes: rocks);
+            var worker = rig.AddAt(start, "miner", StatsEnumerated.Labouring, 50);
+            rig.World.Commands.Enqueue(new AddJob([worker], Meitou.Data.Gameplay.Ai.TaskType.OperateMachinery, site) { Tick = rig.World.Tick });
+            rig.World.RunTicks(30000);
+
+            Assert.True(rig.World.Characters.Cold(worker.Slot)!.Operating);
+            Assert.True(rig.World.Machines.Find(site)!.Output!.Count > 0);
+
+            // The old snap inside CinderBall01, absent from Kenshi's tile19.28.hkt.
+            Assert.False(walk.IsWalkable(-55426, -15104));
+        }
+        finally
+        {
+            cache.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>
     /// The installed Weapon Smith (2033) and Leather Armour Crafting Bench (2262) offer the documented crafts (docs/game/buildings-production.md
     /// "Crafting"): every PLAYER_WEAPONS weapon type in each listed model, a katana at level 30 taking (0.3² x 100 x value/300 x 2/P) h and its
     /// material cost in iron plates; a Tricorn Hat taking coverage/100 x lerp(0.4, 1, 5) x 0.6 h and drawing coverage/100 leather and that x fabrics
@@ -649,6 +710,66 @@ public class ProductionTests
     // ------------------------------------------------------------------ hauling
 
     #region Haulage and job lists
+
+    /// <summary>
+    /// A single-item store fits one stack. A mixed store like the Animal Feeder (#3839) still has room when the first stack fills.
+    /// Built machines and town fixtures should agree with the build menu and use the building's content name for the mixed grid.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Storage_capacity_only_describes_a_single_item_bin(bool town, bool mixed)
+    {
+        var tank = TankBuilding();
+        if (mixed)
+        {
+            tank.References["limit inventory"].Add(SyntheticTown.Ref(Crop));
+            tank.Floats["stackable bonus mult"] = 1;
+            tank.Strings["inventory content name"] = "Food Items";
+        }
+
+        var function = Function("88-t", MachineData.ResourceStorageFunction, 0);
+        var db = SyntheticTown.Database(extra: [Item(Water, "Water"), Item(Crop, "Crop"), function, tank]);
+        var at = SyntheticTown.Centre;
+        var (width, height) = MachineData.StorageGrid(db, db.Find(Tank)!);
+        var bin = new TownFixture("bin", Tank, false, at, 0)
+        {
+            Function = MachineData.ResourceStorageFunction, StorageWidth = width, StorageHeight = height,
+        };
+        var store = new TownBuilding("store", "house-t", "Store", at, 0, false, false, [])
+        {
+            Zone = WorldLayout.ZoneOf(at.X, at.Z), Fixtures = [bin],
+        };
+        var data = PopulationData.Create(db, [new TownPlacement("inst", "30-t", at, null)],
+            buildings: new Dictionary<string, List<TownBuilding>> { ["inst"] = [store] });
+        using var rig = new Rig(db, Constants, town ? [] : [Tank], population: data);
+        var world = rig.World;
+        var water = rig.Items.Create(Water, mixed ? 1 : 10)!;
+        MachineSnapshot view;
+        if (town)
+        {
+            world.Fixtures.RegisterSite(world, data, 0);
+            var fixture = world.Fixtures.Find(bin.Id)!;
+            Assert.True(fixture.Contents!.Add(water));
+            world.Player.OpenContainer = fixture.Id;
+            world.Publish();
+            view = world.Snapshot.Machines.Single(m => m.Site == fixture.Id);
+        }
+        else
+        {
+            world.RunTick();
+            var machine = rig.Machine(0);
+            Assert.True(machine.Storage!.Add(water));
+            view = MachineSnapshot.Of(machine, rig.Items);
+        }
+
+        Assert.Single(view.Storage!.Items);
+        Assert.Equal(mixed ? 0 : 10, view.StorageCapacity);
+        Assert.Equal(mixed ? "Food Items" : "Water", view.StorageLimitName);
+        Assert.Equal(BuildingBuildData.From(db.Find(Tank)!, db).StorageCapacity, view.StorageCapacity);
+    }
 
     /// <summary>
     /// Taking an output into an empty inventory moves it (once); the labourer carries the well's full output to the tank, the farmer fetches it for
@@ -911,4 +1032,210 @@ public class ProductionTests
     }
 
     #endregion
+
+    // ------------------------------------------------------------------ crafting bills
+
+    /// <summary>
+    /// Fixed bills retain their identities and leave completed rows in place while the next bill runs.
+    /// </summary>
+    [Fact]
+    public void Fixed_crafting_bills_count_down_and_skip_completed_rows()
+    {
+        using var rig = new Rig(Database(), Constants, [Workshop], snapshots: true);
+        var world = rig.World;
+        var worker = rig.Add(0, StatsEnumerated.Engineering, Unit, (Crop, 5));
+        world.RunTick();
+
+        string site = rig.Sites[0];
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        world.Commands.Enqueue(new QueueCraft(site, Gadget) { BillId = first, Tick = world.Tick });
+        world.Commands.Enqueue(new AdjustCraftBill(site, first, 1) { Tick = world.Tick });
+        world.Commands.Enqueue(new QueueCraft(site, Gadget) { BillId = second, Tick = world.Tick });
+        world.ApplyPausedInterfaceCommands();
+
+        var craft = rig.Machine(0).Craft!;
+        Assert.Equal(2, craft.NextCraft!.Bill!.Settings.Remaining);
+
+        rig.Put(worker, Crop, 0, 0);
+        world.Commands.Enqueue(new OperateOrder([worker], site) { Tick = world.Tick });
+        for (int i = 0; i < 4000 && craft.Queue[0].Bill!.Active; i++) world.RunTick();
+
+        Assert.Equal(2, craft.Done.Sum(item => item.Quantity));
+        Assert.Equal((first, 0), (craft.Queue[0].Bill!.Id, craft.Queue[0].Bill!.Settings.Remaining));
+        Assert.Equal(second, craft.NextCraft!.Bill!.Id);
+        Assert.Equal(0, world.Snapshot.Machines.Single(machine => machine.Site == site).Craft!.BillAt(0)!.Settings.Remaining);
+
+        world.Commands.Enqueue(new AdjustCraftBill(site, second, -1) { Tick = world.Tick });
+        world.ApplyPausedInterfaceCommands();
+        Assert.Null(craft.NextCraft);
+        Assert.Equal(2, craft.Queue.Count);
+    }
+
+    /// <summary>
+    /// Stock bills use only this settlement's machine inventories, latch at the target and survive a save while latched.
+    /// </summary>
+    [Fact]
+    public void Stock_crafting_bills_use_settlement_stock_and_save_their_resume_latch()
+    {
+        const string factionId = "204-gamedata.base";
+        var db = Database();
+        using var rig = new Rig(db, Constants, [Workshop, Workshop, Workshop], snapshots: true);
+        var world = rig.World;
+        world.Buildings.Find(rig.Sites[2])!.Town = 2;
+        var worker = rig.Add(0, StatsEnumerated.Engineering, Unit, (Gadget, 10), (Crop, 5));
+        world.RunTick();
+
+        var craft = rig.Machine(0).Craft!;
+        var neighbor = rig.Machine(1).Craft!;
+        var away = rig.Machine(2).Craft!;
+        neighbor.Done.Add(rig.Items.Create(Gadget, 2)!);
+        away.Done.Add(rig.Items.Create(Gadget, 10)!);
+        rig.Machine(1).Inputs[0].Count = 4;
+
+        string site = rig.Sites[0];
+        var id = Guid.NewGuid();
+        var settings = new CraftBillSettings("Restock", 1, 3, 1);
+        world.Commands.Enqueue(new QueueCraft(site, Gadget) { BillId = id, BillSettings = settings, Tick = world.Tick });
+        world.ApplyPausedInterfaceCommands();
+        Assert.True(craft.Queue[0].Bill!.Active);
+
+        rig.Put(worker, Crop, 0, 0);
+        world.Commands.Enqueue(new OperateOrder([worker], site) { Tick = world.Tick });
+        for (int i = 0; i < 4000 && craft.Queue[0].Bill!.Active; i++) world.RunTick();
+
+        Assert.False(craft.Queue[0].Bill!.Active);
+        Assert.Equal(1, Assert.Single(craft.Done).Quantity);
+        var view = world.Snapshot.Machines.Single(machine => machine.Site == site).Craft!;
+        Assert.Equal(3, view.BaseStock[Gadget]);
+        Assert.Equal(4, view.BaseStock[Water]);
+
+        craft.Done.Clear();
+        world.RunTick();
+        Assert.False(craft.Queue[0].Bill!.Active);
+
+        var builder = new Meitou.Data.Save.SaveBuilder(1);
+        builder.AddFaction(factionId, "Nameless", true, 1000, []);
+        builder.AddEmptyWorldState();
+        Meitou.Simulation.Saving.BuildingSave.Write(builder.Game, world, factionId, 5);
+        Meitou.Simulation.Saving.MachineSave.Write(builder.Game, world);
+        string dir = Path.Combine(Path.GetTempPath(), "meitou-bills-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            builder.Game.Write(dir);
+            var save = Data.Save.SaveGame.Load(dir);
+            using var back = new Rig(db, Constants, []);
+            Meitou.Simulation.Saving.BuildingSave.Read(save, back.World, db, factionId, PlayerFaction);
+            Meitou.Simulation.Saving.MachineSave.Read(save, back.World, back.Production, back.Items);
+            var restored = back.World.Machines.Find(site)!;
+            var saved = Assert.Single(restored.Craft!.Queue).Bill;
+            Assert.Equal(new CraftBill(id, settings, StockPaused: true), saved);
+            Assert.Equal((Crop, rig.Machine(0).Inputs[0].Count), (restored.Inputs[0].Item, restored.Inputs[0].Count));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+
+        neighbor.Done[0].Quantity = 1;
+        world.RunTick();
+        Assert.True(craft.Queue[0].Bill!.Active);
+    }
+
+    /// <summary>
+    /// A counted row moves the existing jobs together in either direction, retaining progress, critical rolls and input binding.
+    /// </summary>
+    [Fact]
+    public void Moving_a_crafting_group_preserves_each_job_in_both_directions()
+    {
+        using var rig = new Rig(Database(), Constants, [Workshop], snapshots: true);
+        var world = rig.World;
+        world.RunTick();
+        string site = rig.Sites[0];
+        world.Commands.Enqueue(new QueueCraft(site, Gadget, 3) { Tick = world.Tick });
+        world.ApplyPausedInterfaceCommands();
+        var machine = rig.Machine(0);
+        var craft = machine.Craft!;
+        var originals = craft.Queue.ToArray();
+        originals[0].Progress = 0.4f;
+        originals[0].Critical = 1;
+        var book = new CraftJob(originals[0].Recipe with { Option = originals[0].Option with { Item = Book }, Inputs = [new(Water, 1)] });
+        craft.Queue.Add(book);
+        long revision = craft.QueueRevision;
+
+        world.Commands.Enqueue(new MoveCraft(site, 0, 3, [Gadget, Gadget, Gadget, Book])
+            { Tick = world.Tick, Count = 3, ExpectedRevision = revision });
+        world.ApplyPausedInterfaceCommands();
+
+        Assert.Equal([book, .. originals], craft.Queue);
+        Assert.Equal((Book, Water), (craft.Bound, machine.Inputs[0].Item));
+        Assert.Equal((0.4f, 1), (originals[0].Progress, (int)originals[0].Critical));
+
+        world.Commands.Enqueue(new MoveCraft(site, 1, 0, [Book, Gadget, Gadget, Gadget])
+            { Tick = world.Tick, Count = 3, ExpectedRevision = craft.QueueRevision });
+        world.ApplyPausedInterfaceCommands();
+
+        Assert.Equal([.. originals, book], craft.Queue);
+        Assert.Equal((Gadget, Crop), (craft.Bound, machine.Inputs[0].Item));
+        Assert.Equal(revision + 2, craft.QueueRevision);
+    }
+
+    /// <summary>
+    /// Group movement refuses invalid ranges, mixed recipes, a destination inside itself and revisions from before a queue mutation.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 2, 0, false)]
+    [InlineData(0, 2, -1, false)]
+    [InlineData(0, 2, 4, false)]
+    [InlineData(1, 0, 2, false)]
+    [InlineData(0, 1, 2, false)]
+    [InlineData(0, 2, 2, true)]
+    public void Invalid_or_stale_crafting_group_moves_leave_the_queue_unchanged(int from, int to, int count, bool stale)
+    {
+        using var rig = new Rig(Database(), Constants, [Workshop], snapshots: true);
+        var world = rig.World;
+        world.RunTick();
+        string site = rig.Sites[0];
+        world.Commands.Enqueue(new QueueCraft(site, Gadget, 2) { Tick = world.Tick });
+        world.ApplyPausedInterfaceCommands();
+        var craft = rig.Machine(0).Craft!;
+        craft.Queue.Add(new(craft.Queue[0].Recipe with { Option = craft.Queue[0].Option with { Item = Book } }));
+        var before = craft.Queue.ToArray();
+        long revision = craft.QueueRevision;
+
+        world.Commands.Enqueue(new MoveCraft(site, from, to, [Gadget, Gadget, Book])
+            { Tick = world.Tick, Count = count, ExpectedRevision = revision - (stale ? 1 : 0) });
+        world.ApplyPausedInterfaceCommands();
+
+        Assert.Equal(before, craft.Queue);
+        Assert.Equal(revision, craft.QueueRevision);
+    }
+
+    /// <summary>
+    /// A grouped cancel removes only its last copy and ignores an action from the old queue, preserving the active job's work.
+    /// </summary>
+    [Fact]
+    public void Grouped_cancellation_preserves_active_work_and_rejects_a_stale_revision()
+    {
+        using var rig = new Rig(Database(), Constants, [Workshop], snapshots: true);
+        var world = rig.World;
+        world.RunTick();
+        string site = rig.Sites[0];
+        world.Commands.Enqueue(new QueueCraft(site, Gadget, 3) { Tick = world.Tick });
+        world.ApplyPausedInterfaceCommands();
+        var craft = rig.Machine(0).Craft!;
+        var active = craft.Queue[0];
+        active.Progress = 0.3f;
+        long revision = craft.QueueRevision;
+
+        world.Commands.Enqueue(new CancelCraft(site, 2) { Tick = world.Tick, ExpectedRevision = revision });
+        world.ApplyPausedInterfaceCommands();
+        world.Commands.Enqueue(new CancelCraft(site, 1) { Tick = world.Tick, ExpectedRevision = revision });
+        world.ApplyPausedInterfaceCommands();
+
+        Assert.Equal(2, craft.Queue.Count);
+        Assert.Same(active, craft.Queue[0]);
+        Assert.Equal(0.3f, active.Progress);
+        Assert.Equal(revision + 1, craft.QueueRevision);
+    }
 }

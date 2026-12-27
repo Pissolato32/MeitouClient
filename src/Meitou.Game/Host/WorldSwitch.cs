@@ -142,6 +142,12 @@ sealed class WorldSwitch(Func<UserConfig, bool> setting, Action<UserConfig, bool
         w => w.TalkOverStarterFix, (w, on) => w.TalkOverStarterFix = on);
 
     /// <summary>
+    /// "Hide robot replies from organics" (<see cref="UserConfig.FixRobotReply"/>, <see cref="World.RobotReplyFix"/>).
+    /// </summary>
+    internal static readonly WorldSwitch RobotReply = new(c => c.FixRobotReply, (c, on) => c.FixRobotReply = on,
+        w => w.RobotReplyFix, (w, on) => w.RobotReplyFix = on);
+
+    /// <summary>
     /// "Freed prisoners always thank you" (<see cref="UserConfig.FixFreedThanks"/>, <see cref="World.FreedThanksFix"/>).
     /// </summary>
     internal static readonly WorldSwitch FreedThanks = new(c => c.FixFreedThanks, (c, on) => c.FixFreedThanks = on,
@@ -182,6 +188,24 @@ sealed class WorldSwitch(Func<UserConfig, bool> setting, Action<UserConfig, bool
     /// </summary>
     internal static readonly WorldSwitch FullBagStoreEat = new(c => c.FixFullBagStoreEat, (c, on) => c.FixFullBagStoreEat = on,
         w => w.FullBagStoreEatFix, (w, on) => w.FullBagStoreEatFix = on);
+
+    /// <summary>
+    /// "Prosthetic unarmed damage bonus" (<see cref="UserConfig.FixLimbUnarmedDamage"/>, <see cref="World.LimbUnarmedDamageFix"/>).
+    /// </summary>
+    internal static readonly WorldSwitch LimbUnarmedDamage = new(c => c.FixLimbUnarmedDamage, (c, on) => c.FixLimbUnarmedDamage = on,
+        w => w.LimbUnarmedDamageFix, (w, on) => w.LimbUnarmedDamageFix = on);
+
+    /// <summary>
+    /// "Player dogs play near their squad and obey Hold" (<see cref="UserConfig.FixDogPlayLeash"/>, <see cref="World.DogPlayLeashFix"/>).
+    /// </summary>
+    internal static readonly WorldSwitch DogPlayLeash = new(c => c.FixDogPlayLeash, (c, on) => c.FixDogPlayLeash = on,
+        w => w.DogPlayLeashFix, (w, on) => w.DogPlayLeashFix = on);
+
+    /// <summary>
+    /// "Workers skip leftovers that don't fit" (<see cref="UserConfig.FixLeftoverSkip"/>, <see cref="World.LeftoverSkipFix"/>).
+    /// </summary>
+    internal static readonly WorldSwitch LeftoverSkip = new(c => c.FixLeftoverSkip, (c, on) => c.FixLeftoverSkip = on,
+        w => w.LeftoverSkipFix, (w, on) => w.LeftoverSkipFix = on);
 
     /// <summary>
     /// "Talk across shop counters" (<see cref="UserConfig.CounterTalk"/>, <see cref="World.CounterTalk"/>).
@@ -244,16 +268,23 @@ sealed class WorldSwitch(Func<UserConfig, bool> setting, Action<UserConfig, bool
         w => w.RotateItems, (w, on) => w.RotateItems = on);
 
     /// <summary>
+    /// "luckyren Mode" (<see cref="UserConfig.LuckyrenMode"/>, <see cref="World.Luckyren"/>).
+    /// </summary>
+    internal static readonly WorldSwitch Luckyren = new(c => c.LuckyrenMode, (c, on) => c.LuckyrenMode = on,
+        w => w.Luckyren, (w, on) => w.Luckyren = on);
+
+    /// <summary>
     /// Every switch.
     /// </summary>
     internal static readonly WorldSwitch[] All =
     [
         BenchFacing, SeatBeds, BedNodes, WokenCarry, KidnapRescue, FollowerDefence, PrisonPose, CagedAnimals, BagSearch,
         PickUpTheft, MissingMaterials, FetchAll, KeepMaterials, CoveredUpgrade, FreedSlaves,
-        SleepersStay, RepairBeds, ResearchOrder, AnimalStayClose, AnimalBed, RelaxWithLeader, TalkOverStarter, FreedThanks, HungerFloor, ShopRestockClear,
-        SlaveSale, StealthKoRetaliation, HungryRobotsEat, FullBagStoreEat, CounterTalk, AnimalsEatLimbs, KeepGroupSpeedInCombat,
+        SleepersStay, RepairBeds, ResearchOrder, AnimalStayClose, AnimalBed, RelaxWithLeader, TalkOverStarter, RobotReply, FreedThanks, HungerFloor, ShopRestockClear,
+        SlaveSale, StealthKoRetaliation, HungryRobotsEat, FullBagStoreEat, LimbUnarmedDamage, DogPlayLeash, LeftoverSkip, CounterTalk,
+        AnimalsEatLimbs, KeepGroupSpeedInCombat,
         TakeIntoBackpack, DropFromLoot, RotateItems, FullHaulLoads,
-        CarryUnstoredOutput, CopperDrills, StockBuildings,
+        CarryUnstoredOutput, CopperDrills, StockBuildings, Luckyren,
     ];
 
     /// <summary>

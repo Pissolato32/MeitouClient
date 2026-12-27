@@ -20,7 +20,7 @@ internal sealed class MeitouChatHistory
     static readonly ulong IdSearch = KitMotion.Id(0xC4B0u), IdSearchClear = KitMotion.Id(0xC4B1u), IdScroll = KitMotion.Id(0xC4B2u);
 
     /// <summary>
-    /// Base widget ID for the history panel's channel filter buttons (5 consecutive IDs: All, Global, Local, Faction, Coalition).
+    /// Base widget ID for the history panel's channel filter buttons (All, built-in channels, and joined custom channels).
     /// </summary>
     const uint ChannelTabIdBase = 0xC4B4u;
 
@@ -37,7 +37,7 @@ internal sealed class MeitouChatHistory
     /// <summary>
     /// Active channel filter (null: All).
     /// </summary>
-    ChatChannel? _viewChannel;
+    ChatTopic? _viewTopic;
 
     /// <summary>
     /// Keeps the list on its newest line while it is scrolled to the end (a line arrived, the search changed), and on its first showing.
@@ -45,42 +45,49 @@ internal sealed class MeitouChatHistory
     readonly LogScrollFollow _follow = new();
 
     /// <summary>
+    /// Whether the pointer hovered an item link last frame, pausing auto-scroll so the tooltip stays put.
+    /// </summary>
+    bool _hoveringItem;
+
+    /// <summary>
     /// Draws the search box, the visible channel filter buttons, the match count while searching, and the lines that match in <paramref name="r"/>;
     /// a click on a shared place hands it to <see cref="ChatBox.ShowPlace"/>.
     /// </summary>
     public void Draw(KitCanvas canvas, ChatBox chat, UiRect r, float s)
     {
-        if (_viewChannel is { } view && !chat.IsChannelAvailable(view)) _viewChannel = null;
+        if (_viewTopic is { } view && !chat.IsTopicAvailable(view)) _viewTopic = null;
 
         var searchR = new UiRect(r.X, r.Y, MathF.Min(280f * s, r.Width), SearchHeight * s);
         _query = MeitouPanelHelpers.DrawSearchBox(canvas, IdSearch, IdSearchClear, searchR, _query, Loc.Tr("Search chat..."), s);
 
+        string query = _query.Trim();
         float tabX = searchR.X + searchR.Width + 10f * s;
-        float tabW = MathF.Min(260f * s, MathF.Max(0f, r.X + r.Width - tabX));
+        float countReserve = query.Length > 0 ? 110f * s : 0f;
+        float tabW = MathF.Max(0f, r.X + r.Width - tabX - countReserve);
         float tabY = searchR.Y + (searchR.Height - TabHeight * s) * 0.5f;
         var tabBar = new UiRect(tabX, tabY, tabW, TabHeight * s);
 
         // The unread marks are the chat panel's own view's; the history's tabs keep none.
-        bool clicked = MeitouChatPanel.DrawChannelTabs(canvas, chat, _viewChannel, tabBar, s, interactive: true, registerHitArea: false,
-            ChannelTabIdBase, pings: null, out var picked);
-        if (clicked) _viewChannel = picked;
+        bool clicked = MeitouChatPanel.DrawChannelTabs(canvas, chat, _viewTopic, tabBar, s, interactive: true, registerHitArea: false,
+            ChannelTabIdBase, pings: null, out var picked, out _, out _, out _);
+        if (clicked) _viewTopic = picked;
 
-        string query = _query.Trim();
-        var matches = Matching(chat.Log.Lines, _viewChannel, query);
+        var matches = Matching(chat.Log.Lines, _viewTopic, chat.AllFilter(), query);
         float countX = tabBar.X + tabBar.Width + 10f * s;
         var countR = new UiRect(countX, searchR.Y, MathF.Max(0f, r.X + r.Width - countX), searchR.Height);
         if (query.Length > 0 && countR.Width > 30f * s) MeitouPanelHelpers.DrawMatchCount(canvas, countR, matches.Count, s);
 
         float listY = searchR.Y + searchR.Height + Gap * s;
-        DrawList(canvas, matches, query.Length > 0 || _viewChannel is not null,
+        DrawList(canvas, matches, query.Length > 0 || _viewTopic is not null,
             new UiRect(r.X, listY, r.Width, MathF.Max(0f, r.Y + r.Height - listY)), s, chat.ShowPlace);
     }
 
     /// <summary>
-    /// The lines matching <paramref name="channel"/> whose sender or text holds <paramref name="query"/> (any case).
+    /// The lines matching <paramref name="view"/> whose sender, whisper recipient, or text holds <paramref name="query"/> (any case).
     /// </summary>
-    static List<ChatEntry> Matching(IReadOnlyList<ChatEntry> lines, ChatChannel? channel, string query) =>
-        [.. lines.Where(e => ChatLog.MatchesChannel(e, channel) && (query.Length == 0 || Holds(e.Sender, query) || Holds(e.Text, query)))];
+    static List<ChatEntry> Matching(IReadOnlyList<ChatEntry> lines, ChatTopic? view, Func<ChatTopic, bool>? inAll, string query) =>
+        [.. lines.Where(e => ChatLog.MatchesTopic(e, view, inAll)
+            && (query.Length == 0 || Holds(e.Sender, query) || Holds(e.Recipient, query) || Holds(e.Text, query)))];
 
     /// <summary>
     /// Whether <paramref name="text"/> holds <paramref name="query"/>, in any case.
@@ -108,13 +115,13 @@ internal sealed class MeitouChatHistory
         float shoutRowH = ChatRows.RowHeight(renderer, px, lineGap, shout: true);
         var rows = ChatRows.Wrap(renderer, entries, inner.Width, px);
         float contentH = ChatRows.TotalHeight(rows, normalRowH, shoutRowH);
-        _follow.Update(canvas.Input, IdScroll, contentH, inner.Height);
+        if (!_hoveringItem) _follow.Update(canvas.Input, IdScroll, contentH, inner.Height);
         float scroll = canvas.Input.Scroll(IdScroll, r, contentH, viewHeight: inner.Height, barPadY: 8f * s, barHitW: 14f * s);
 
         var (first, count, firstY) = VisibleRange(rows, normalRowH, shoutRowH, scroll, inner.Height);
         renderer.PushClip(inner);
         var shownRows = CollectionsMarshal.AsSpan(rows).Slice(first, count);
-        ChatRows.Draw(canvas, shownRows, inner.X, inner.Y - scroll + firstY, normalRowH, shoutRowH, px, inner, showPlace);
+        _hoveringItem = ChatRows.Draw(canvas, shownRows, inner.X, inner.Y - scroll + firstY, normalRowH, shoutRowH, px, inner, showPlace);
         renderer.PopClip();
 
         canvas.Scrollbar(IdScroll, r, contentH, inner.Height, insetRight: 4f, padY: 8f);

@@ -5,7 +5,6 @@ using System.Threading.Channels;
 using Meitou.Game.Host;
 using Meitou.Game.Multiplayer;
 using Meitou.Simulation.Replication.Hub;
-using Meitou.Simulation.Replication.Protocol;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -18,17 +17,17 @@ namespace Meitou.Game.Administration;
 /// Dedicated server dashboard. Only the frame thread reads the hub or runs operator commands.
 /// </summary>
 sealed class AdminSite(WebApplication app, ReplicationHub hub, AdminMap map, AdminProperty property, CharacterHistory history, ServerLoad load,
-    ServerLive live) : IDisposable
+    ServerLive live, EconomyMonitor? economy, AdminSaves saves) : IDisposable
 {
     #region Hosting
 
     /// <summary>
     /// Starts only on explicit configuration, independently of Source RCON.
     /// </summary>
-    internal static AdminSite? Start(GameHost host, ReplicationHub hub)
+    internal static AdminSite? Start(GameHost host, ReplicationHub hub, ServerWorkload? workload)
     {
         var options = host.GameOptions;
-        if (!options.Server || options.StopWithHost || options.AdminPort is not { } port) return null;
+        if (!options.Server || workload is null || options.AdminPort is not { } port) return null;
 
         string? password = ServerHubHost.ResolveAdminPassword(options);
         if (string.IsNullOrEmpty(password))
@@ -37,7 +36,29 @@ sealed class AdminSite(WebApplication app, ReplicationHub hub, AdminMap map, Adm
             return null;
         }
 
-        var address = IPAddress.Parse(options.AdminBind ?? "127.0.0.1");
+        var web = BuildServer(IPAddress.Parse(options.AdminBind ?? "127.0.0.1"), port);
+        var map = new AdminMap(host.Assets.Find("GUI_Map.dds"));
+        var property = new AdminProperty(() => RconCommands.Scope(host));
+        var history = new CharacterHistory(host.ActionLogs.Log);
+        var sendRate = (options.ServerSettings() ?? new Meitou.Simulation.ServerScaling()).SendRate;
+        var load = new ServerLoad(host, hub.Stats, sendRate, workload);
+        var live = new ServerLive(host, hub.Stats, workload);
+        var chat = new AdminChat(hub);
+        var saves = new AdminSaves(() => host.Saves.Busy() || host.Saves.RequestPending);
+        var site = new AdminSite(web, hub, map, property, history, load, live, host.ServerHub?.Economy, saves);
+
+        site.MapRoutes(new OperatorLogin(password), chat);
+        ListenFailure.Guard("admin", port, web.Start);
+        hub.Published = chat.Record;
+
+        return site;
+    }
+
+    /// <summary>
+    /// Binds the admin listener and limits the request body to a console command.
+    /// </summary>
+    static WebApplication BuildServer(IPAddress address, int port)
+    {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
             Args = [],
@@ -47,28 +68,29 @@ sealed class AdminSite(WebApplication app, ReplicationHub hub, AdminMap map, Adm
         builder.WebHost.ConfigureKestrel(server => server.Listen(address, port));
         builder.WebHost.ConfigureKestrel(server => server.Limits.MaxRequestBodySize = 8192);
 
-        var web = builder.Build();
-        var map = new AdminMap(host.Assets.Find("GUI_Map.dds"));
-        var property = new AdminProperty(() => RconCommands.Scope(host));
-        var history = new CharacterHistory(host.ActionLogs.Log);
-        var load = new ServerLoad(hub.Stats, (options.ServerSettings() ?? new Meitou.Simulation.ServerScaling()).SendRate);
-        var live = new ServerLive(host, hub.Stats);
-        var site = new AdminSite(web, hub, map, property, history, load, live);
-        var login = new OperatorLogin(password);
-        web.Use((context, next) => Authenticate(context, next, login));
-        web.MapGet("/", Page);
-        web.MapGet("/api/history", history.Search);
-        web.MapGet("/api/chat", site.Chat);
-        web.MapGet("/api/map.png", map.Image);
-        web.MapGet("/api/locations", map.Locations);
-        web.MapGet("/api/property", property.Groups);
-        web.MapGet("/api/load", load.Samples);
-        web.MapGet("/api/live", live.Stats);
-        web.MapPost("/api/rcon", site.Command);
-        ListenFailure.Guard("admin", port, web.Start);
+        return builder.Build();
+    }
 
-        hub.Published = site.Record;
-        return site;
+    /// <summary>
+    /// Requires operator authentication for every route, including the page and its assets.
+    /// </summary>
+    void MapRoutes(OperatorLogin login, AdminChat chat)
+    {
+        app.Use((context, next) => Authenticate(context, next, login));
+        app.MapGet("/", Page);
+        app.MapGet("/meitou.png", Icon);
+        app.MapGet("/api/languages", AdminLanguages.ForBrowser);
+        app.MapGet("/api/history", history.Search);
+        app.MapGet("/api/chat", chat.Lines);
+        app.MapGet("/api/map.png", map.Image);
+        app.MapGet("/api/locations", map.Locations);
+        app.MapGet("/api/property", property.Groups);
+        app.MapGet("/api/load", load.Samples);
+        app.MapGet("/api/live", live.Stats);
+        app.MapGet("/api/economy", Economy);
+        app.MapGet("/api/saves/download", saves.Download);
+        app.MapPost("/api/saves/upload", saves.Upload);
+        app.MapPost("/api/rcon", Command);
     }
 
     /// <summary>
@@ -119,6 +141,7 @@ sealed class AdminSite(WebApplication app, ReplicationHub hub, AdminMap map, Adm
 
         app.StopAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
         app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        saves.Dispose();
     }
 
     #endregion
@@ -132,32 +155,19 @@ sealed class AdminSite(WebApplication app, ReplicationHub hub, AdminMap map, Adm
         Channel.CreateBounded<(string, TaskCompletionSource<string>)>(32);
 
     /// <summary>
-    /// Recent accepted lines with the time (UTC) each was accepted at, newest last.
-    /// </summary>
-    readonly Queue<(ChatLine Line, DateTime At)> _chat = new();
-
-    /// <summary>
     /// Serves only the embedded dashboard, independent of the working directory.
     /// </summary>
     static IResult Page() => Results.Stream(typeof(AdminSite).Assembly.GetManifestResourceStream("AdminPage")!, "text/html; charset=utf-8");
 
     /// <summary>
-    /// Copy accepted lines under the same lock used by the hub callback. The page shows each line's time in the browser's time zone.
+    /// The same planet and moon as the game window.
     /// </summary>
-    IResult Chat()
-    {
-        (ChatLine Line, DateTime At)[] lines;
-        lock (_chat) lines = [.. _chat.Reverse()];
+    static IResult Icon() => Results.Stream(typeof(AdminSite).Assembly.GetManifestResourceStream("meitou-128.png")!, "image/png");
 
-        return Results.Json(lines.Select(static entry => new
-        {
-            channel = entry.Line.Channel.ToString(),
-            entry.Line.Sender,
-            entry.Line.Text,
-            entry.Line.IsAdmin,
-            time = entry.At,
-        }));
-    }
+    /// <summary>
+    /// Serves the dedicated server economy report, or 204 when economy monitoring is unavailable.
+    /// </summary>
+    IResult Economy(HttpRequest request) => economy is { } monitor ? monitor.HttpReport(request) : Results.NoContent();
 
     /// <summary>
     /// A JSON string is one RCON command. Require a custom header to exclude simple cross-origin requests.
@@ -181,36 +191,19 @@ sealed class AdminSite(WebApplication app, ReplicationHub hub, AdminMap map, Adm
     internal void Audit(Meitou.Simulation.World world, string line) => history.Admin(world, line);
 
     /// <summary>
-    /// Keeps the load charts' history (<see cref="ServerLoad.Measure"/>); <paramref name="tickMs"/> is the world's average tick time.
-    /// </summary>
-    internal void Measure(double tickMs) => load.Measure(tickMs);
-
-    /// <summary>
     /// Samples what the page shows of the world, then runs a bounded batch of the same commands as the TCP listener.
     /// </summary>
     internal void Poll(RconCommands commands)
     {
         map.Update(hub);
         property.Update();
+        load.Measure();
         live.Update();
 
         for (int i = 0; i < 4 && _pending.Reader.TryRead(out var item); i++)
         {
             var reply = item.Reply;
             commands.Execute(item.Line, reply.SetResult, log: item.Line is not ("players --json" or "bans --json" or "warnings --json"));
-        }
-    }
-
-    /// <summary>
-    /// Keep a bounded, memory-only transcript.
-    /// </summary>
-    void Record(ChatLine line)
-    {
-        lock (_chat)
-        {
-            if (_chat.Count == 100) _chat.Dequeue();
-
-            _chat.Enqueue((line, DateTime.UtcNow));
         }
     }
 

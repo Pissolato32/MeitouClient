@@ -51,6 +51,23 @@ public sealed record BuildingFootprint(Vector2[] Hull, float YMin, float YMax)
     }
 
     /// <summary>
+    /// How far the hull and the collision reach (X, Z) from the building's position, turned or tilted any way.
+    /// </summary>
+    public float Reach { get; } = ReachOf(Hull, YMin, YMax);
+
+    /// <summary>
+    /// The length to the farthest corner of <paramref name="hull"/> at the farther of the two heights.
+    /// </summary>
+    static float ReachOf(Vector2[] hull, float yMin, float yMax)
+    {
+        float flat = 0;
+        foreach (var p in hull) flat = MathF.Max(flat, p.LengthSquared());
+
+        float up = MathF.Max(MathF.Abs(yMin), MathF.Abs(yMax));
+        return MathF.Sqrt(flat + up * up);
+    }
+
+    /// <summary>
     /// The per-shape hulls in the world, as <see cref="Place"/> does for the merged one.
     /// </summary>
     public IEnumerable<Vector2[]> PlaceShapes(Vector3 position, Quaternion rotation) =>
@@ -157,7 +174,27 @@ public sealed class BuildingFootprints
     }
 
     /// <summary>
-    /// The level data's buildings by zone, made again when <see cref="WorldLevelData.EditRevision"/> moved on since the last call.
+    /// The placements that take a level one's place (<see cref="Swap"/>).
+    /// </summary>
+    IReadOnlyList<BuildingPlacement> _swapped = [];
+
+    /// <summary>
+    /// The buildings a replaced town has in other ones' places (<see cref="TownSwaps"/>), by key; one of no BUILDING takes the level's away.
+    /// </summary>
+    public void Swap(IReadOnlyList<BuildingPlacement> swapped)
+    {
+        lock (_indexGate)
+        {
+            if (_swapped.Count == 0 && swapped.Count == 0) return;
+
+            _swapped = swapped;
+            _indexed = null;
+        }
+    }
+
+    /// <summary>
+    /// The level data's buildings by zone, with the swapped ones, made again when <see cref="WorldLevelData.EditRevision"/> moved on since the last
+    /// call.
     /// </summary>
     Dictionary<ZoneCoordinate, List<BuildingPlacement>> Index()
     {
@@ -167,8 +204,9 @@ public sealed class BuildingFootprints
             if (_indexed is { } known && known.Revision == revision) return known.Map;
             var map = new Dictionary<ZoneCoordinate, List<BuildingPlacement>>();
             if (_levels is not null)
-                foreach (var b in _levels.Buildings())
+                foreach (var b in BuildingPlacements.Overlay(_levels.Buildings(), _swapped))
                 {
+                    if (b.BuildingId.Length == 0) continue;
                     if (!map.TryGetValue(b.Zone, out var list)) map[b.Zone] = list = [];
                     list.Add(b);
                 }

@@ -119,6 +119,11 @@ public sealed class AnimationLibrary
     public const int RangedCategory = 8;
 
     /// <summary>
+    /// CharacterAnimCategory 1, IMPRISONED, and 2, SLEEPING: played by name only (e.g. modded bed or cage animations, #3735).
+    /// </summary>
+    public const int ImprisonedCategory = 1, SleepingCategory = 2;
+
+    /// <summary>
     /// The ANIMATION category of <c>carry me</c> (3 in the data; the enum name is not known here).
     /// </summary>
     public const int CarriedCategory = 3;
@@ -161,6 +166,20 @@ public sealed class AnimationLibrary
     public IReadOnlyList<AnimationDefinition> Definitions => _all;
 
     /// <summary>
+    /// Whether the animation record with <paramref name="recordId"/> (or, when null, name or clip <paramref name="name"/>) belongs to
+    /// <see cref="SwimmingCategory"/>.
+    /// </summary>
+    public bool IsSwimmingClip(string? recordId, string name)
+    {
+        for (int i = 0; i < _swimming.Length; i++)
+        {
+            var d = _all[_swimming[i]];
+            if (recordId is not null ? d.Id == recordId : d.Name == name || d.Clip == name) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// The usable ANIMATION records (normal category, not disabled, no weather overlay), then the COMBAT_TECHNIQUE records of humanoids
     /// (<c>animal</c> 8 or less, the set Kenshi's startup preprocessing gathers; docs/animation.md) as
     /// <see cref="AnimationDefinition.FromTechnique"/>, then the RANGED (category 8) records, which only the combat system plays (appended last so
@@ -194,7 +213,12 @@ public sealed class AnimationLibrary
             .Concat(db.OfType(FcsRecordType.Animation)
                 .Where(r => !r.GetBool("disabled") && r.GetInt("weather type") != 0 && r.GetReferences("stumbles").Any())
                 .OrderBy(r => r.StringId, StringComparer.Ordinal)
-                .Select(r => AnimationDefinition.From(r) with { StumbleCategory = r.GetInt("category"), Category = WeatherCategory })));
+                .Select(r => AnimationDefinition.From(r) with { StumbleCategory = r.GetInt("category"), Category = WeatherCategory }))
+            // Category 1 (IMPRISONED) and 2 (SLEEPING) appended after all earlier entries so no hashed index shifts; played by name only (#3735).
+            .Concat(db.OfType(FcsRecordType.Animation)
+                .Where(r => !r.GetBool("disabled") && r.GetInt("category") is ImprisonedCategory or SleepingCategory && r.GetInt("weather type") == 0)
+                .OrderBy(r => r.StringId, StringComparer.Ordinal)
+                .Select(AnimationDefinition.From)));
         library.BuildAnimals(db);
         int rank = 0;
         foreach (var record in db.OfTypeInGameOrder(FcsRecordType.Animation))

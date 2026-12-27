@@ -46,17 +46,18 @@ internal static class PublicUnits
     /// </summary>
     static CharacterUnit[] Build() =>
     [
-        Hot("Position", static (w, c, _) => w.WritePosition(c.Position), static (r, c, _) => c.Position = r.ReadPosition(),
-            static (from, to) => to.Position = from.Position),
-        Hot("Yaw", static (w, c, _) => w.WriteYaw(c.Yaw), static (r, c, _) => c.Yaw = r.ReadYaw(), static (from, to) => to.Yaw = from.Yaw),
-        Hot("DrawYaw", WriteDrawYaw, ReadDrawYaw, static (from, to) => to.DrawYaw = from.DrawYaw),
+        PositionUnit.Definition,
+        Hot("Yaw", static (w, c, _) => w.WriteYaw(c.Yaw), static (r, c, _) => c.Yaw = r.ReadYaw(), static (from, to) => to.Yaw = from.Yaw,
+            static (a, b) => BitConverter.SingleToInt32Bits(a.Yaw) == BitConverter.SingleToInt32Bits(b.Yaw)),
+        Hot("DrawYaw", WriteDrawYaw, ReadDrawYaw, static (from, to) => to.DrawYaw = from.DrawYaw,
+            static (a, b) => BitConverter.SingleToInt32Bits(a.DrawYaw) == BitConverter.SingleToInt32Bits(b.DrawYaw)),
         Hot("Animations", WriteAnimations, ReadAnimations, static (from, to) => to.Animations = from.Animations),
         CharacterUnit.Flags("Flags", Flags()),
         Hot("Name", static (w, c, _) => w.WriteString(c.Name), static (r, c, _) => c.Name = r.ReadString() ?? "",
-            static (from, to) => to.Name = from.Name),
+            static (from, to) => to.Name = from.Name, static (a, b) => ReferenceEquals(a.Name, b.Name)),
         Hot("RecordId", static (w, c, t) => w.WriteVarUInt((ulong)t.StringId(c.RecordId)),
             static (r, c, t) => c.RecordId = t.StringAt((int)r.ReadVarUInt()) ?? "",
-            static (from, to) => to.RecordId = from.RecordId),
+            static (from, to) => to.RecordId = from.RecordId, static (a, b) => ReferenceEquals(a.RecordId, b.RecordId)),
         AppearanceUnit(),
         ..Generic(),
     ];
@@ -65,8 +66,8 @@ internal static class PublicUnits
     /// A hand-written unit of one member.
     /// </summary>
     static CharacterUnit Hot(string name, Action<WireWriter, CharacterSnapshot, WireTables> write, Action<WireReader, CharacterSnapshot, WireTables> read,
-        Action<CharacterSnapshot, CharacterSnapshot> copy) =>
-        new() { Name = name, Members = [name], Write = write, Read = read, Copy = copy };
+        Action<CharacterSnapshot, CharacterSnapshot> copy, Func<CharacterSnapshot, CharacterSnapshot, bool>? unchanged = null) =>
+        new() { Name = name, Members = [name], Write = write, Read = read, Copy = copy, Unchanged = unchanged };
 
     #endregion
 
@@ -158,6 +159,7 @@ internal static class PublicUnits
         new("CanOpenInventory", static c => c.CanOpenInventory, static (c, v) => c.CanOpenInventory = v),
         new("ModOpensInventory", static c => c.ModOpensInventory, static (c, v) => c.ModOpensInventory = v),
         new("CarriedByConsent", static c => c.CarriedByConsent, static (c, v) => c.CarriedByConsent = v),
+        new("IsSquadLeader", static c => c.IsSquadLeader, static (c, v) => c.IsSquadLeader = v),
     ];
 
     #endregion
@@ -186,27 +188,25 @@ internal static class PublicUnits
     internal static CharacterUnit AppearanceUnit(string name, Func<CharacterSnapshot, CharacterAppearance?> get,
         Action<CharacterSnapshot, CharacterAppearance?> set)
     {
-        var codec = WireCodecs.For<CharacterAppearance>();
-
         return new CharacterUnit
         {
             Name = name,
             Members = [name],
             Write = (_, _, _) => throw new InvalidOperationException("The appearance's bytes are shared, not written."),
-            Read = (r, c, _) => set(c, r.ReadBit() ? codec.Read(r) : null),
+            Read = (r, c, _) => set(c, r.ReadBit() ? AppearanceWire.Read(r) : null),
             Copy = (from, to) => set(to, get(from)),
             Shared = c => get(c) is { } look ? Appearances.GetValue(look, EncodeAppearance) : NoAppearance,
         };
     }
 
     /// <summary>
-    /// The bytes of an appearance: a presence bit and the generic codec's record.
+    /// The bytes of an appearance: a presence bit and the appearance unit's record.
     /// </summary>
     static byte[] EncodeAppearance(CharacterAppearance look)
     {
         using var w = new WireWriter(4096);
         w.WriteBit(true);
-        WireCodecs.For<CharacterAppearance>().Write(w, look);
+        AppearanceWire.Write(w, look);
         return w.ToArray();
     }
 
@@ -232,21 +232,51 @@ internal static class PublicUnits
         (BitConverter.SingleToInt32Bits(v.X) | BitConverter.SingleToInt32Bits(v.Y) | BitConverter.SingleToInt32Bits(v.Z)) == 0;
 
     /// <summary>
+    /// Whether two floats have identical IEEE-754 bits (distinguishing -0f from +0f for exact wire-byte reuse).
+    /// </summary>
+    static bool SameBits(float a, float b) => BitConverter.SingleToInt32Bits(a) == BitConverter.SingleToInt32Bits(b);
+
+    /// <summary>
+    /// Bit-exact equality for <see cref="BodyStatus"/>.
+    /// </summary>
+    static bool SameBody(BodyStatus a, BodyStatus b) =>
+        a == b && SameBits(a.Blood, b.Blood) && SameBits(a.WorstPart, b.WorstPart) && SameBits(a.Hunger, b.Hunger) && SameBits(a.KoTimer, b.KoTimer);
+
+    /// <summary>
+    /// Bit-exact equality for <see cref="BodyBuild"/>.
+    /// </summary>
+    static bool SameBuild(BodyBuild a, BodyBuild b) =>
+        SameBits(a.Muscle, b.Muscle) && SameBits(a.Definition, b.Definition) && SameBits(a.Starvation, b.Starvation)
+        && SameBits(a.ShapeMuscle, b.ShapeMuscle) && SameBits(a.ShapeStarvation, b.ShapeStarvation);
+
+    /// <summary>
+    /// Bit-exact equality for <see cref="PrisonView"/>.
+    /// </summary>
+    static bool SamePrison(PrisonView a, PrisonView b) =>
+        a == b && SameBits(a.Sentence, b.Sentence) && BitConverter.DoubleToInt64Bits(a.HoursLeft) == BitConverter.DoubleToInt64Bits(b.HoursLeft);
+
+    /// <summary>
     /// The units of the other public members, each through the generic codec of its type.
     /// </summary>
     static CharacterUnit[] Generic() =>
     [
-        CharacterUnit.Value("Faction", static c => c.Faction, static (c, v) => c.Faction = v),
-        CharacterUnit.Value("SquadId", static c => c.SquadId, static (c, v) => c.SquadId = v),
+        CharacterUnit.Value("Faction", static c => c.Faction, static (c, v) => c.Faction = v, unchanged: static (a, b) => a.Faction == b.Faction),
+        CharacterUnit.Value("SquadId", static c => c.SquadId, static (c, v) => c.SquadId = v, unchanged: static (a, b) => a.SquadId == b.SquadId),
         CharacterUnit.Value("Orders", static c => c.Orders, static (c, v) => c.Orders = v, static c => c.Orders == 0),
         CharacterUnit.Value("RunSpeed", static c => c.RunSpeed, static (c, v) => c.RunSpeed = v, static c => c.RunSpeed == SpeedMode.Free),
         CharacterUnit.Value("CrossbowShots", static c => c.CrossbowShots, static (c, v) => c.CrossbowShots = v, static c => c.CrossbowShots == 0),
-        CharacterUnit.Value("StuckBolts", static c => c.StuckBolts, static (c, v) => c.StuckBolts = v, static c => c.StuckBolts.Count == 0),
-        CharacterUnit.Value("Jobs", static c => c.Jobs, static (c, v) => c.Jobs = v, static c => c.Jobs.Count == 0),
-        CharacterUnit.Value("Body", static c => c.Body, static (c, v) => c.Body = v, static c => c.Body is null),
-        CharacterUnit.Value("Build", static c => c.Build, static (c, v) => c.Build = v, static c => c.Build is null),
+        CharacterUnit.Value("StuckBolts", static c => c.StuckBolts, static (c, v) => c.StuckBolts = v, static c => c.StuckBolts.Count == 0,
+            static (a, b) => ReferenceEquals(a.StuckBolts, b.StuckBolts)),
+        CharacterUnit.Value("Jobs", static c => c.Jobs, static (c, v) => c.Jobs = v, static c => c.Jobs.Count == 0,
+            static (a, b) => ReferenceEquals(a.Jobs, b.Jobs)),
+        RecordDeltaUnits.Of("Body", static c => c.Body, static (c, v) => c.Body = v, SameBody),
+        RecordDeltaUnits.Of("Build", static c => c.Build, static (c, v) => c.Build = v, SameBuild),
         CharacterUnit.Value("Slave", static c => c.Slave, static (c, v) => c.Slave = v, static c => c.Slave is null),
         CharacterUnit.Value("LimbBits", static c => c.LimbBits, static (c, v) => c.LimbBits = v, static c => c.LimbBits == 0),
+        CharacterUnit.Value("HiddenRegions", static c => c.HiddenRegions, static (c, v) => c.HiddenRegions = v,
+            static c => c.HiddenRegions == BodyRegions.None),
+        CharacterUnit.Value("ShownRegions", static c => c.ShownRegions, static (c, v) => c.ShownRegions = v,
+            static c => c.ShownRegions == BodyRegions.None),
         CharacterUnit.Value("BloodAmounts", static c => c.BloodAmounts, static (c, v) => c.BloodAmounts = v, static c => c.BloodAmounts == 0),
         CharacterUnit.Value("Knockdown", static c => c.Knockdown, static (c, v) => c.Knockdown = v, static c => IsPositiveZero(c.Knockdown)),
         CharacterUnit.Value("CarriedBy", static c => c.CarriedBy, static (c, v) => c.CarriedBy = v, static c => c.CarriedBy.IsNone),
@@ -255,38 +285,48 @@ internal static class PublicUnits
         CharacterUnit.Value("Lean", static c => c.Lean, static (c, v) => c.Lean = v, static c => c.Lean is null),
         CharacterUnit.Value("Anchor", static c => c.Anchor, static (c, v) => c.Anchor = v, static c => c.Anchor is null),
         CharacterUnit.Value("DrawnPose", static c => c.DrawnPose, static (c, v) => c.DrawnPose = v, static c => c.DrawnPose is null),
-        CharacterUnit.Value("BoneMeshes", static c => c.BoneMeshes, static (c, v) => c.BoneMeshes = v, static c => c.BoneMeshes.Count == 0),
-        CharacterUnit.Value("HeldTool", static c => c.HeldTool, static (c, v) => c.HeldTool = v, static c => c.HeldTool is null),
-        CharacterUnit.Value("Mouth", static c => c.Mouth, static (c, v) => c.Mouth = v, static c => c.Mouth is null),
+        CharacterUnit.Value("BoneMeshes", static c => c.BoneMeshes, static (c, v) => c.BoneMeshes = v, static c => c.BoneMeshes.Count == 0,
+            static (a, b) => ReferenceEquals(a.BoneMeshes, b.BoneMeshes)),
+        CharacterUnit.Value("HeldTool", static c => c.HeldTool, static (c, v) => c.HeldTool = v, static c => c.HeldTool is null,
+            static (a, b) => ReferenceEquals(a.HeldTool, b.HeldTool)),
+        CharacterUnit.Value("Mouth", static c => c.Mouth, static (c, v) => c.Mouth = v, static c => c.Mouth is null,
+            static (a, b) => ReferenceEquals(a.Mouth, b.Mouth)),
         CharacterUnit.Value("MouthTone", static c => c.MouthTone, static (c, v) => c.MouthTone = v, static c => IsPositiveZero(c.MouthTone)),
         CharacterUnit.Value("WorkEvents", static c => c.WorkEvents, static (c, v) => c.WorkEvents = v, static c => c.WorkEvents is null),
-        CharacterUnit.Value("Scale", static c => c.Scale, static (c, v) => c.Scale = v, static c => c.Scale == 1),
+        CharacterUnit.Value("Scale", static c => c.Scale, static (c, v) => c.Scale = v, static c => c.Scale == 1,
+            static (a, b) => BitConverter.SingleToInt32Bits(a.Scale) == BitConverter.SingleToInt32Bits(b.Scale)),
         CharacterUnit.Value("TagHeight", static c => c.TagHeight, static (c, v) => c.TagHeight = v,
-            static c => c.TagHeight == CharacterSnapshot.PersonTagHeight),
+            static c => c.TagHeight == CharacterSnapshot.PersonTagHeight,
+            static (a, b) => BitConverter.SingleToInt32Bits(a.TagHeight) == BitConverter.SingleToInt32Bits(b.TagHeight)),
         CharacterUnit.Value("DrawDistanceScale", static c => c.DrawDistanceScale, static (c, v) => c.DrawDistanceScale = v,
-            static c => c.DrawDistanceScale == 1),
+            static c => c.DrawDistanceScale == 1,
+            static (a, b) => BitConverter.SingleToInt32Bits(a.DrawDistanceScale) == BitConverter.SingleToInt32Bits(b.DrawDistanceScale)),
         CharacterUnit.Value("Task", static c => c.Task, static (c, v) => c.Task = v, static c => c.Task == CharacterTask.Idle),
         CharacterUnit.Value("LookAt", static c => c.LookAt, static (c, v) => c.LookAt = v, static c => c.LookAt is null),
         CharacterUnit.Value("PortraitSerial", static c => c.PortraitSerial, static (c, v) => c.PortraitSerial = v, static c => c.PortraitSerial == 0),
-        CharacterUnit.Value("LastingId", static c => c.LastingId, static (c, v) => c.LastingId = v, static c => c.LastingId.IsNone),
+        CharacterUnit.Value("LastingId", static c => c.LastingId, static (c, v) => c.LastingId = v, static c => c.LastingId.IsNone,
+            static (a, b) => a.LastingId == b.LastingId),
         CharacterUnit.Value("Carrying", static c => c.Carrying, static (c, v) => c.Carrying = v, static c => c.Carrying.IsNone),
         CharacterUnit.Value("WeatherNotice", static c => c.WeatherNotice, static (c, v) => c.WeatherNotice = v,
             static c => c.WeatherNotice == WeatherNotice.None),
         CharacterUnit.Value("WeatherNoticeProtection", static c => c.WeatherNoticeProtection, static (c, v) => c.WeatherNoticeProtection = v,
             static c => IsPositiveZero(c.WeatherNoticeProtection)),
         CharacterUnit.Value("Stealth", static c => c.Stealth, static (c, v) => c.Stealth = v, static c => c.Stealth is null),
-        CharacterUnit.Value("Light", static c => c.Light, static (c, v) => c.Light = v, static c => c.Light == 1),
+        CharacterUnit.Value("Light", static c => c.Light, static (c, v) => c.Light = v, static c => c.Light == 1,
+            static (a, b) => BitConverter.SingleToInt32Bits(a.Light) == BitConverter.SingleToInt32Bits(b.Light)),
         CharacterUnit.Value("Bar", static c => c.Bar, static (c, v) => c.Bar = v, static c => c.Bar is null),
         CharacterUnit.Value("LockpickSkill", static c => c.LockpickSkill, static (c, v) => c.LockpickSkill = v,
             static c => IsPositiveZero(c.LockpickSkill)),
-        CharacterUnit.Value("Prison", static c => c.Prison, static (c, v) => c.Prison = v, static c => c.Prison is null),
+        RecordDeltaUnits.Of("Prison", static c => c.Prison, static (c, v) => c.Prison = v, SamePrison),
         CharacterUnit.Reference("Turret", static c => c.Turret, static (c, v) => c.Turret = v),
-        CharacterUnit.Value("Watchers", static c => c.Watchers, static (c, v) => c.Watchers = v, static c => c.Watchers.Count == 0),
+        CharacterUnit.Value("Watchers", static c => c.Watchers, static (c, v) => c.Watchers = v, static c => c.Watchers.Count == 0,
+            static (a, b) => ReferenceEquals(a.Watchers, b.Watchers)),
         CharacterUnit.Reference("Ragdoll", static c => c.Ragdoll, static (c, v) => c.Ragdoll = v),
         CharacterUnit.Reference("RagdollInfo", static c => c.RagdollInfo, static (c, v) => c.RagdollInfo = v),
         CharacterUnit.Reference("AnimationIntent", static c => c.AnimationIntent, static (c, v) => c.AnimationIntent = v),
         CharacterUnit.Value("Activity", static c => c.IsPlayer ? c.Activity : null, static (c, v) => c.Activity = v,
-            static c => !c.IsPlayer || c.Activity is null),
+            static c => !c.IsPlayer || c.Activity is null,
+            static (a, b) => a.IsPlayer == b.IsPlayer && ReferenceEquals(a.Activity, b.Activity)),
     ];
 
     #endregion

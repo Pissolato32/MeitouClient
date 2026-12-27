@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Numerics;
 using Meitou.Data.World;
 using Meitou.Simulation.Carrying;
@@ -12,9 +11,15 @@ namespace Meitou.Simulation.Production;
 /// <summary>
 /// A corpse disposal an NPC may take a body to (BUILDING_FUNCTIONALITY <c>function</c> 11): a player's machine, a placed town building, or a piece of
 /// a town building's interior. <paramref name="Building"/> is the building it is or stands in (the home and public tests), <paramref name="Site"/> its
-/// town's site (-1: a player's).
+/// town's site (-1: a player's or a nest's).
 /// </summary>
-public sealed record CorpseMachine(string Id, string RecordId, Vector3 Position, int Owner, string Building, bool Inside, int Site);
+public sealed record CorpseMachine(string Id, string RecordId, Vector3 Position, int Owner, string Building, bool Inside, int Site)
+{
+    /// <summary>
+    /// The wild site of the nest that stood it up (-1: none).
+    /// </summary>
+    public int Wild { get; init; } = -1;
+}
 
 /// <summary>
 /// Corpse disposal (docs/game/ai-tasks.md "Perma-jobs", 137 / 138) for the NPCs' duty and the player's job alike: the disposal finder
@@ -36,7 +41,8 @@ public static class CorpseDisposal
 
     /// <summary>
     /// Every corpse disposal there is now: the complete player machines of function 11, and the placed buildings of function 11 and interior
-    /// disposals (<see cref="TownBuilding.Disposals"/>) of the registered towns' standing buildings (none without population data).
+    /// disposals (<see cref="TownBuilding.Disposals"/>) of the registered towns' standing buildings (none without population data), and those the
+    /// standing nests and town camps laid (<see cref="NestBuildings"/>: a cannibal nest's Cooking Pit).
     /// </summary>
     public static IEnumerable<CorpseMachine> Machines(World world, PopulationData? data)
     {
@@ -57,6 +63,26 @@ public static class CorpseDisposal
             foreach (var b in town.Buildings)
                 foreach (var machine in OfBuilding(world, data, b, town.Index, faction))
                     yield return machine;
+        }
+
+        foreach (var machine in OfCamps(world)) yield return machine;
+    }
+
+    /// <summary>
+    /// The disposals among the buildings the standing camps laid, each its camp's faction's.
+    /// </summary>
+    static IEnumerable<CorpseMachine> OfCamps(World world)
+    {
+        if (world.SystemOf<ProductionSystem>() is not { } production) yield break;
+
+        foreach (var b in world.NestBuildings.Published())
+        {
+            if (production.Data(b.Record)?.Function != TownBuildings.CorpseDisposalFunction) continue;
+
+            yield return new CorpseMachine(b.Id, b.Record, b.Position, b.Owner, b.Parent ?? b.Id, b.Parent is not null, b.CampTown.Site)
+            {
+                Wild = b.CampTown.Wild,
+            };
         }
     }
 
@@ -126,7 +152,7 @@ public static class CorpseDisposal
     {
         if (m.Owner >= 0 && m.Owner == carrier.Faction) return true;
 
-        var town = m.Site >= 0 ? CampaignTown.OfSite(m.Site) : CampaignTown.None;
+        var town = m.Site >= 0 ? CampaignTown.OfSite(m.Site) : m.Wild >= 0 ? CampaignTown.OfNest(m.Wild) : CampaignTown.None;
         return world.Fixtures.CanUseGathered(world, carrier, m.Owner, new FixtureRegistry.UsedBuilding(town, m.Site, m.Building, m.Inside, false));
     }
 
@@ -259,7 +285,7 @@ public sealed class CorpseMachineCache(int everyTicks)
     /// <summary>
     /// Machines in each town and home area queried this period. Parallel looks can populate different areas together.
     /// </summary>
-    readonly ConcurrentDictionary<FixtureRegistry.TownArea, CorpseMachine[]> _byArea = new();
+    readonly TownAreaIndex<CorpseMachine> _byArea = new(static m => m.Position);
 
     /// <summary>
     /// The tick <see cref="_machines"/> was gathered (-1: never).
@@ -273,7 +299,7 @@ public sealed class CorpseMachineCache(int everyTicks)
     {
         if (Fresh(world)) return _machines;
 
-        if (!_byArea.IsEmpty) _byArea.Clear();
+        _byArea.Clear();
         _machines.Clear();
         _machines.AddRange(CorpseDisposal.Machines(world, data));
         _tick = world.Tick;
@@ -283,12 +309,7 @@ public sealed class CorpseMachineCache(int everyTicks)
     /// <summary>
     /// Machines inside either disc, preserving the original order for tied weights.
     /// </summary>
-    internal IReadOnlyList<CorpseMachine> InReach(FixtureRegistry.TownArea area)
-    {
-        if (area.Town is null) return _machines;
-
-        return _byArea.GetOrAdd(area, static (a, machines) => [.. machines.Where(m => a.Contains(m.Position))], _machines);
-    }
+    internal IReadOnlyList<CorpseMachine> InReach(FixtureRegistry.TownArea area) => _byArea.In(area, _machines);
 
     /// <summary>
     /// Finds a disposal among the machines gathered for this period.

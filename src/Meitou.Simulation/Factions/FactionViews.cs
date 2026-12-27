@@ -21,9 +21,14 @@ public readonly record struct HumanFactionView(int Index, string Id, string? Nam
     public int CappedHeads { get; init; }
 
     /// <summary>
-    /// Led player squads of this faction counted under <c>max squads</c> (<see cref="SquadManagement.LedSquads(World, Player.PlayerFaction)"/>).
+    /// Led player squads of this faction in use, what a joining player must find room beside (<see cref="SquadManagement.SquadsInUse"/>).
     /// </summary>
     public int SquadCount { get; init; }
+
+    /// <summary>
+    /// The custom 3-letter tag its players gave the faction (<see cref="Player.PlayerFaction.FactionTag"/>); null uses the default derived from its name.
+    /// </summary>
+    public string? Tag { get; init; }
 }
 
 /// <summary>
@@ -49,6 +54,11 @@ public readonly record struct SeatListing(int Seat, int Faction, bool Away)
     /// Admin cheat: hides this seat's player name from overhead nametags (<see cref="Player.PlayerSeat.HideName"/>).
     /// </summary>
     public bool HideName { get; init; }
+
+    /// <summary>
+    /// Whether this seat's player has muted their microphone or disabled proximity voice chat (<see cref="Player.PlayerSeat.VoiceMuted"/>).
+    /// </summary>
+    public bool VoiceMuted { get; init; }
 
     /// <summary>
     /// How the seat is named to players (<see cref="Player.PlayerSeat.NameOf"/>).

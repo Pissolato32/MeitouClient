@@ -16,7 +16,8 @@ static class SessionCommands
     /// </summary>
     internal static bool Is(SimCommand command) =>
         command is SeatJoinCommand or PlayerModeCommand or MutualWarCommand or TreatyCommand or SeatFactionCommand
-            or RecoverOwnershipCommand or RestartClanCommand;
+            or RecoverOwnershipCommand or RestartClanCommand
+            or OperatorFactionCommand;
 
     /// <summary>
     /// Applies <paramref name="command"/> when it is a session command from an eligible seat.
@@ -50,6 +51,15 @@ static class SessionCommands
                 break;
             case TreatyCommand treaty:
                 SetTreaty(world, data, treaty);
+                break;
+            case OperatorKickCommand kick:
+                ClanMembership.Expel(world, data, kick.Member);
+                break;
+            case OperatorRenameCommand rename:
+                Rename(world, data, rename);
+                break;
+            case OperatorCoalitionCommand coalition:
+                world.Players.Coalitions.Operate(world, data, coalition);
                 break;
         }
     }
@@ -125,11 +135,7 @@ static class SessionCommands
 
         var squads = population.StartCoopJoiner(world, start, faction, seat);
         CharacterId[] members = [.. squads.SelectMany(s => s.Members)];
-        if (seat.PlayerId is not null && members.Length > 0)
-        {
-            seat.Starter = members[0];
-            seat.CreationMembers = members;
-        }
+        if (seat.PlayerId is not null && members.Length > 0) BeginCreation(world, seat, members, start);
     }
 
     /// <summary>
@@ -170,8 +176,7 @@ static class SessionCommands
         if (members.Length > 0)
         {
             present.OwnsFactionCreation = true;
-            present.Starter = members[0];
-            present.CreationMembers = members;
+            BeginCreation(world, present, members);
         }
     }
 
@@ -274,11 +279,78 @@ static class SessionCommands
     {
         population.StartClan(world, start, seat.Faction, seat);
         CharacterId[] members = [.. SquadManagement.PlayerSquads(world, seat.Faction).SelectMany(s => s.Members)];
-        if (seat.PlayerId is not null && members.Length > 0)
+        if (seat.PlayerId is not null && members.Length > 0) BeginCreation(world, seat, members, start);
+    }
+
+    /// <summary>
+    /// Cleans up a remote seat that disconnected before confirming character creation: removes its unconfirmed starter characters and emptied
+    /// squads, unbinds its player id so they can rejoin cleanly, retires the seat, and silently dissolves an empty clan founded for them.
+    /// </summary>
+    internal static void AbandonCreation(World world, PlayerSeat seat)
+    {
+        if (seat.Id == 0 || seat.Retired || seat.OwnsFactionCreation) return;
+        if (seat.Starter.IsNone && seat.CreationMembers is not { Length: > 0 }) return;
+
+        var faction = seat.Faction;
+        CharacterId[] members = seat.CreationMembers is { Length: > 0 } list ? list : [seat.Starter];
+        Bodies.Deaths.Remove(world, members);
+
+        foreach (var squad in SquadManagement.PlayerSquads(world, faction).ToList())
         {
-            seat.Starter = members[0];
-            seat.CreationMembers = members;
+            if (squad.Members.All(m => !world.Characters.TryResolveNext(m, out _))) world.Squads.Remove(squad.Id);
         }
+
+        seat.Starter = CharacterId.None;
+        seat.CreationMembers = null;
+        if (seat.PlayerId is { } playerId)
+        {
+            seat.PlayerId = null;
+            world.Players.Unbind(playerId);
+            seat.PlayerName = null;
+        }
+
+        seat.Retired = true;
+        if (faction == world.Players.Factions[0] || faction.Dissolved) return;
+        if (world.Players.SeatsOf(faction) > 0 || world.Players.Bindings.Any(b => b.Faction == faction)) return;
+        if (HasAnyFactionCharacter(world.Characters, faction.Index) || HasAnyFactionBuilding(world, faction.Index)) return;
+
+        if (world.SystemOf<PopulationSystem>() is { } population) ClanDissolution.DissolveSilently(world, population.Data, faction);
+        else faction.Dissolved = true;
+    }
+
+    /// <summary>
+    /// Whether any character (living or dead) of <paramref name="faction"/> remains in <paramref name="table"/>.
+    /// </summary>
+    static bool HasAnyFactionCharacter(CharacterTable table, int faction)
+    {
+        foreach (int i in table.Slots(ColdColumn.Player))
+        {
+            if (table.IsKept(i) && table.Cold(i) is { IsPlayer: true } cold && cold.Faction == faction) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether any building site or owned town house belongs to <paramref name="faction"/>.
+    /// </summary>
+    static bool HasAnyFactionBuilding(World world, int faction) =>
+        world.Buildings.All.Any(site => site.Owner == faction)
+        || world.Fixtures.OwnedProperties(faction).Count > 0;
+
+    /// <summary>
+    /// Opens one editor for the seat's entire start, with the same town offer through confirmation.
+    /// </summary>
+    static void BeginCreation(World world, PlayerSeat seat, CharacterId[] members, NewGameStart? start = null)
+    {
+        seat.Starter = members[0];
+        seat.CreationMembers = members;
+
+        if (world.Settings.Server?.SpawnTowns is not { Length: > 0 } list) return;
+        if (world.SystemOf<PopulationSystem>() is not { } population) return;
+
+        start ??= GameStart(population.Data, world.Players);
+        if (start is not null) seat.SpawnTowns = SpawnTowns.Offer(population.Data, world.Seed, start, list);
     }
 
     /// <summary>
@@ -292,6 +364,15 @@ static class SessionCommands
         if (!data.Relations.IsClan(index) || world.Players.Of(index) is not { Dissolved: false } clan) return null;
 
         return world.Players.Seats.Any(seat => seat.Faction == clan) ? null : clan;
+    }
+
+    /// <summary>
+    /// The operator's rename, under the same rules as the faction tab's.
+    /// </summary>
+    static void Rename(World world, PopulationData data, OperatorRenameCommand rename)
+    {
+        if (world.Players.Of(data.Relations.IndexOf(rename.FactionId)) is { Dissolved: false } faction)
+            world.SystemOf<PlayerSystem>()?.RenameFaction(world, faction, rename.Name);
     }
 
     /// <summary>

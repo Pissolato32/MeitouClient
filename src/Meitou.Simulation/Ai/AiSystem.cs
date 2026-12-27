@@ -39,8 +39,8 @@ public sealed class AiSettings
     public float Continuity { get; init; } = 1.25f;
 
     /// <summary>
-    /// The original's <c>attacks</c> (settings.cfg "Town attacks frequency": 0 Bombardment, 1 High, 2 Normal, 3 Fewer, 4 Rare, 5 Never; default 2): a
-    /// faction's wait between passing-by assaults on the player's towns (docs/game/ai.md "Package classes"); Never stops them.
+    /// The original's <c>attacks</c> (settings.cfg "Town attacks frequency": 0 Bombardment, 1 High, 2 Normal, 3 Fewer, 4 Rare, 5 Never; default 2): how
+    /// long a squad waits after its faction's last passing-by assault on the player's towns (docs/game/ai.md "Package classes"); Never stops them.
     /// </summary>
     public int TownAttacks { get; set; } = 2;
 }
@@ -377,7 +377,8 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
     /// <summary>
     /// The serial schedule step: drops the blackboards' lapsed requests (<see cref="BoardRequests"/>), stamps every character's <c>followMe</c>
     /// and every squad's relaxing leader (<see cref="RelaxWithLeader"/>) before the parallel think, gives every member of a player's squad that lacks one its player-faction mind (<see cref="PlayerSideMinds"/>) and
-    /// every new member of a squad with a board its mind (<see cref="NewMinds"/>).
+    /// every new member of a squad with a board its mind (<see cref="NewMinds"/>), and stamps the work towns of the players' squads
+    /// (<see cref="StampWorkTowns"/>).
     /// </summary>
     public void Schedule(World world)
     {
@@ -395,7 +396,10 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         (_flee ??= world.SystemOf<Aggro.FleeSystem>())?.PrepareFlightMailbox(partitions);
         (_captives ??= world.SystemOf<Kidnap.CaptiveSystem>())?.PrepareCommitEndedMailbox(partitions);
 
-        foreach (var squad in world.Squads.All)
+        int turns = world.Settings.Server is null ? 1 : ServerSquadTurns;
+        int turn = (int)(world.Tick % turns);
+        world.Squads.OnTurn(turns, turn, _turnSquads);
+        foreach (var squad in _turnSquads)
         {
             if (squad.Requests is { Count: > 0 } requests) requests.Lapse(world.Tick);
             RelaxWithLeader.Stamp(world, squad);
@@ -404,26 +408,51 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         _followMe.Stamp(world);
 
         long squadVersion = world.Characters.SquadVersion;
-        foreach (var squad in world.Squads.All)
+        foreach (var squad in _turnSquads)
         {
             bool isPlayers = IsPlayers(world, squad);
             var stamp = (squadVersion, squad.Members.Count, squad.Ai is not null, isPlayers);
-            if (squad.MindAttachStamp == stamp) continue;
+            if (squad.MindAttachStamp != stamp)
+            {
+                if (isPlayers) PlayerSideMinds(world, squad);
+                NewMinds(world, squad);
+                squad.MindAttachStamp = stamp;
+            }
 
-            if (isPlayers) PlayerSideMinds(world, squad);
-            NewMinds(world, squad);
-            squad.MindAttachStamp = stamp;
+            // Not under the stamp: a member's slave state and the town it stands in change with the squad as it was.
+            if (isPlayers) StampWorkTowns(world, squad);
         }
     }
 
     /// <summary>
-    /// After all systems' serial schedules, checks the AI's held seats before the chooser or movement can use them.
+    /// The ticks over which a server's schedule looks at every squad once (its board, minds and held seats): each squad on its own tick.
+    /// </summary>
+    const int ServerSquadTurns = 4;
+
+    /// <summary>
+    /// The squads whose turn this tick is (<see cref="SquadRegistry.OnTurn"/>). A scratch list.
+    /// </summary>
+    readonly List<Squad> _turnSquads = [];
+
+    /// <summary>
+    /// After all systems' serial schedules, checks the AI's held seats before the chooser or movement can use them; on a server a squad's on one
+    /// tick in <see cref="ServerSquadTurns"/>.
     /// </summary>
     internal void RevalidateSeats(World world)
     {
+        if (world.Settings.Server is null) RevalidateSeats(world, 1, 0);
+        else RevalidateSeats(world, ServerSquadTurns, (int)(world.Tick % ServerSquadTurns));
+    }
+
+    /// <summary>
+    /// Checks the held seats of the squads whose turn of <paramref name="turns"/> is <paramref name="turn"/>
+    /// (<see cref="TownPlaceClaims.RevalidateSeats"/>).
+    /// </summary>
+    void RevalidateSeats(World world, int turns, int turn)
+    {
         world.IdleSeats.StampOperators(world);
         StampJobWork(world);
-        _claims.RevalidateSeats(world);
+        _claims.RevalidateSeats(world, turns, turn);
         if (world.Furniture.HasSharedSeats) world.Furniture.RefreshSeatClocks(world);
     }
 
@@ -477,7 +506,7 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
     /// The blackboard a mind chooses under: a player-faction mind's its squad's while that squad is autonomous and has one
     /// (<see cref="PlayerSideBoard"/>), any other its squad's (null before it has one).
     /// </summary>
-    static Blackboard? BoardOf(AiMind mind, Squad squad) => mind.PlayerSide ? PlayerSideBoard(squad) : squad.Ai;
+    internal static Blackboard? BoardOf(AiMind mind, Squad squad) => mind.PlayerSide ? PlayerSideBoard(squad) : squad.Ai;
 
     /// <summary>
     /// The blackboard a player-faction mind chooses under: an autonomous squad's own (its package, home and town; Meitou only,
@@ -1292,11 +1321,7 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
     /// </summary>
     internal float Score(World world, AiGoal g, TaskProfile profile, float desire, Squad squad, Blackboard board, AiMind mind, CharacterId id)
     {
-        int crowd = profile.Crowd == 1 ? 0
-            : board.CrowdOf(g.Task.Type, TaskDataTable.Of(g.Task.Type)?.Is(TaskDataFlags.NeedsTarget) ?? false,
-                CrowdTarget(g.Task.Target, squad, board, id), id);
-        float score = desire * g.Weight * (crowd > 0 ? StrictMathF.Pow(profile.Crowd, crowd) : 1);
-
+        float score = FreshScore(g, profile, desire, squad, board, id);
         if (IsCurrent(world, g, mind, id.Slot))
         {
             score *= Settings.Continuity;
@@ -1312,6 +1337,28 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         }
 
         return score;
+    }
+
+    /// <summary>
+    /// A goal's score while it is not the current one: its desire times its weight and its crowd factor. The first part of <see cref="Score"/>.
+    /// </summary>
+    static float FreshScore(AiGoal g, TaskProfile profile, float desire, Squad squad, Blackboard board, CharacterId id)
+    {
+        int crowd = profile.Crowd == 1 ? 0
+            : board.CrowdOf(g.Task.Type, TaskDataTable.Of(g.Task.Type)?.Is(TaskDataFlags.NeedsTarget) ?? false,
+                CrowdTarget(g.Task.Target, squad, board, id), id);
+        return desire * g.Weight * (crowd > 0 ? StrictMathF.Pow(profile.Crowd, crowd) : 1);
+    }
+
+    /// <summary>
+    /// What goal <paramref name="g"/> would score if it were taken up anew with the game's desire <paramref name="desire"/>: that desire after the
+    /// code mods' filters, times weight and crowd, and neither the current goal's raise nor its held score. 0 or less: not wanted.
+    /// </summary>
+    internal static float ScoreAnew(World world, AiGoal g, float desire, Squad squad, Blackboard board, CharacterId id)
+    {
+        var filters = world.Decisions.DesireFilters;
+        if (filters.Active) desire = filters.Pass(world, id, g.Task.Type, GoalDesireKind.Goal, desire);
+        return desire <= 0 ? 0 : FreshScore(g, TaskProfiles.Of(g.Task.Type), desire, squad, board, id);
     }
 
     /// <summary>
@@ -1596,8 +1643,12 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
     }
 
     /// <summary>
-    /// Whether a character is within its squad's home town's radius (a site's or an outpost's, <see cref="HomePlace"/>). False wherever it stands
-    /// for a <see cref="Homeless"/> squad; true when the character is not alive, or its home town is not placed here (a nest's).
+    /// Whether a character is in its squad's home town: a placed home by the character's status town
+    /// (<see cref="HeldStatusTown(PopulationData, World, CharacterCold, Vector3)"/>), never by the home's radius: a character that leaves a player
+    /// town keeps that town out to 1.5 x its radius, and where the home's radius reaches into it, hired mercenaries stopped at the home's edge,
+    /// neither on the way home nor in their bar (#3553). An outpost as home goes by its radius (engine choice: a placed town's radius hides an
+    /// outpost inside it as status town). False wherever it stands for a <see cref="Homeless"/> squad; true when the character is not alive, or its
+    /// home town is not placed here (a nest's).
     /// </summary>
     internal bool AtHomeTown(World world, Squad squad, Blackboard board, CharacterId self)
     {
@@ -1606,8 +1657,10 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         // FUN_1405a3710 wants the way home when the status town is none or not the Ownerships home town (+0x30): with no home town, everywhere.
         if (Homeless(world, squad, board)) return false;
         if (HomePlace(world, board) is not { } town) return true;
+        var at = world.Characters.Previous[self.Slot].Position;
+        if (town.Town.Site >= 0) return HeldStatusTown(data, world, world.Characters.Cold(self.Slot)!, at) == town.Town;
 
-        var p = Flat(world.Characters.Previous[self.Slot].Position);
+        var p = Flat(at);
         return Vector2.DistanceSquared(p, town.Centre) <= town.Radius * town.Radius;
     }
 
@@ -1698,8 +1751,8 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
     /// Where a town goal goes (docs/game/ai-tasks.md "Town goals"): wandering in town, a random general node of a random public building of the town
     /// in the walker's zone (<b>Verified</b>, <c>FUN_1409fc6c0</c>, <c>FUN_140999a60</c>: one without such a node gives no target), in an outpost
     /// the squad has as its town a public building there itself (<see cref="TownPlaceIndex.Of(CampaignTown)"/>); shopping, a
-    /// random shop of the town that sells what its list wants, else a random public building (<see cref="ShopFor"/>): a shop at a general node in it,
-    /// else at it, any other building at its origin; the wanderer, the nearest town that is no nest marker. Null when there is none.
+    /// random shop of the town that sells what its list wants, else a random public building (<see cref="ShopFor"/>), at a shop counter in it
+    /// (<see cref="ShopVisit"/>); the wanderer, the nearest town that is no nest marker. Null when there is none.
     /// </summary>
     Vector3? TargetFor(World world, CharacterId self, AiBehaviour behaviour, CampaignTown town, AiMind mind)
     {
@@ -1717,7 +1770,7 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
                     return b is null ? null : RandomNode(b, IsGeneralNode, roll);
                 }
             case AiBehaviour.Shop:
-                return ShopTarget(world, self, town.Site, mind, roll);
+                return ShopVisit(world, self, town.Site, mind)?.At;
             case AiBehaviour.ToTown:
                 {
                     var at = Flat(world.Characters.Previous[self.Slot].Position);
@@ -1737,34 +1790,6 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         }
 
         return null;
-    }
-
-    /// <summary>
-    /// Where goal 118 goes: the shop it picks (<see cref="ShopFor"/>) in the shopper's town (<see cref="ShopTown"/>), at a general node in it; null
-    /// when it picks none.
-    /// </summary>
-    Vector3? ShopTarget(World world, CharacterId self, int town, AiMind mind, ulong roll)
-    {
-        var (places, _, random) = ShopTown(world, self.Slot, town);
-        if (ShopFor(places, mind, roll, random) is not { } b) return null;
-
-        // A building without a counter is the target itself, its origin on any floor (FUN_1409997f0); the walk ends within WorkReach of it. So is
-        // a building the player built (an outpost's shop), which has no nodes.
-        if (ShopFactor(places, b) < 1 || b.RuntimeKey is not null) return new Vector3(b.Position.X, float.NaN, b.Position.Z);
-
-        // A general node; in a shop without one a guard post, else any other node (engine choice: where the original's Task_Shopping stands is not
-        // decoded).
-        foreach (var accept in (ReadOnlySpan<Func<HomeSpot, bool>>)[IsGeneralNode, s => s.Kind == HomeSpotKind.Guard, s => s.IsNode])
-        {
-            int nodes = 0;
-            foreach (var s in b.Spots) if (accept(s)) nodes++;
-            if (nodes == 0) continue;
-            int pick = Rng.Int(Rng.Mix(roll), nodes);
-            foreach (var s in b.Spots)
-                if (accept(s) && pick-- == 0) return s.Position;
-        }
-
-        return b.Position;
     }
 
     /// <summary>
@@ -1853,17 +1878,6 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
     }
 
     /// <summary>
-    /// The factor of the pick: 1 for a shop (Meitou's <see cref="TownPlaces.Shops"/>: trading residents or the layout's shop flag, standing for
-    /// BF_SHOP furniture, <b>Observed</b>), else <see cref="ShopNoCounterFactor"/>. It multiplies the goal's desire.
-    /// </summary>
-    static float ShopFactor(TownPlaces places, TownBuilding building)
-    {
-        foreach (var shop in places.Shops)
-            if (ReferenceEquals(shop, building)) return 1;
-        return ShopNoCounterFactor;
-    }
-
-    /// <summary>
     /// Goal 118's desire (<c>FUN_140999620</c>): 0 once nothing is left on the list today in the shopper's town (<see cref="ShopTown"/>), else the
     /// factor of the shop it would go to (<see cref="ShopFactor"/>; 0 with none).
     /// </summary>
@@ -1872,7 +1886,7 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         var (places, key, random) = ShopTown(world, self.Slot, town);
         if (!mind.Shopping.Pending(ShoppingList.DayOf(world.GameHours), world.Hour, key)) return 0;
 
-        return ShopFor(places, mind, TargetRoll(world, self, AiBehaviour.Shop), random) is { } picked ? ShopFactor(places, picked) : 0;
+        return ShopFor(places, mind, TargetRoll(world, self, AiBehaviour.Shop), random) is { } picked ? ShopFactor(world, places, picked) : 0;
     }
 
     /// <summary>
@@ -3035,9 +3049,11 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
                 ActAtSpot(world, slot, mind, board, type, behaviour);
                 break;
             case AiBehaviour.TownNode:
-            case AiBehaviour.Shop:
             case AiBehaviour.ToTown:
                 ActInTown(world, slot, mind, board, behaviour);
+                break;
+            case AiBehaviour.Shop:
+                ActShop(world, slot, mind, board);
                 break;
             case AiBehaviour.PatrolTown:
                 Patrol(world, slot, mind, board);
@@ -3204,7 +3220,7 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         PackageClass.Contract => package.Signal switch
         {
             12 or 15 => 1,
-            13 or 14 => 2,
+            UntilExSlaveSignal or UntilOutOfDangerSignal => 2,
             _ => 4,
         },
         _ => 4,
@@ -3389,18 +3405,11 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
     }
 
     /// <summary>
-    /// The town goals' walk to their target (a node, a shop, the town): the target is found once per goal, and at a shop its buying starts.
+    /// The town goals' walk to their target (a node, an outpost's building, the town): the target is found once per goal.
     /// </summary>
     void ActInTown(World world, int slot, AiMind mind, Blackboard board, AiBehaviour behaviour)
     {
         var table = world.Characters;
-
-        // A shop picked is remembered, so the arrival knows what it sells (the same pick as the target's: the roll is this tick's).
-        if (mind.Target is null && behaviour == AiBehaviour.Shop)
-        {
-            var (places, _, random) = ShopTown(world, slot, board.Town);
-            mind.ShopAt = ShopFor(places, mind, TargetRoll(world, table.IdOf(slot), behaviour), random);
-        }
 
         // An outpost's building no longer offered since the walker drew it (locked, private, gone): drawn again (engine choice; the squad keeps
         // to the player's locks).
@@ -3411,21 +3420,12 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
             ?? (behaviour == AiBehaviour.TownNode ? OccupiedSpot(world, board, table.IdOf(slot)) : null);
 
         if (mind.Target is not { } goTo) Become(world, slot, CharacterTask.Idle);
-        // a building without a counter: near its origin, on any floor
+        // a building the player built: near its origin, on any floor
         else if (GoToSpot(world, slot, mind, Flat(goTo), GiveUp.Target, SpeedMode.Walk,
             float.IsNaN(goTo.Y) ? WorkReach : 0, behaviour == AiBehaviour.ToTown || float.IsNaN(goTo.Y) ? null : goTo.Y))
         {
             Become(world, slot, CharacterTask.Idle);
-
-            // At the shop (Task_Shopping 119 starts): the first unit is bought a second on, then one a second (BuyForShoppers).
-            if (behaviour == AiBehaviour.Shop && mind.ShopAt is not null && mind.NextBuyTick == 0)
-            {
-                mind.NextBuyTick = world.Tick + BuyTicks(world);
-                PostSlot(_shopMailbox, slot);
-                Interlocked.Exchange(ref _shopping, 1);
-            }
         }
-        else if (behaviour == AiBehaviour.Shop) mind.NextBuyTick = 0;   // walking again: the task is not running
     }
 
     /// <summary>
@@ -4314,7 +4314,7 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
 
         ref var n = ref world.Characters.Next[slot];
         if (n.Task == (byte)CharacterTask.GoTo && Vector2.DistanceSquared(n.Goal, to) < 1
-            && ((n.Flags & (ushort)MoveFlags.AnyPath) != 0 || world.Characters.Cold(slot)?.DoorWay is not null))
+            && (n.Flags & (ushort)MoveFlags.OnItsWay) != 0)
         {
             n.Mode = mode;
             return;
@@ -4616,11 +4616,18 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         SendRequests(world);
         world.Profile.Part("ai requests");
         var cadence = new PackageCadence(world, Settings.PackageEveryTicks);
-        if (cadence.Reserves || cadence.Spread) RevalidateSeats(world);
 
         // Each town's turrets are claimed once per cadence, by the squads in squad order (derived, not hashed).
-        if (cadence.Reserves) ReserveClaims(world, cadence);
-        else if (cadence.Spread) RefreshPlaces(world, cadence);
+        if (cadence.Reserves)
+        {
+            RevalidateSeats(world, 1, 0);
+            ReserveClaims(world, cadence);
+        }
+        else if (cadence.Spread)
+        {
+            RevalidateSeats(world, cadence.Period, cadence.Slice);   // the squads due below
+            RefreshPlaces(world, cadence);
+        }
 
         foreach (var squad in world.Squads.All)
         {
@@ -4786,7 +4793,7 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         FindGate(world, board, squad);
         _claims.ClaimTownPosts(world, board, squad, _townPlaces);
         _claims.ClaimGatePosts(world, board, squad);
-        _claims.ClaimHomeGuardPosts(world, board, squad, Settings.PostSlack);
+        _claims.ClaimHomeGuardPosts(world, board, squad, _townPlaces, Settings.PostSlack);
     }
 
     /// <summary>
@@ -4854,9 +4861,10 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         if (squad.Ai is not { } board || squad.Autonomous) return;   // an autonomous squad's members keep player-faction minds (PlayerSideMinds)
 
         var table = world.Characters;
+        var minds = table.ColumnOf(ColdColumn.Mind);
         for (int k = 0; k < squad.Members.Count; k++)
         {
-            if (!table.TryResolveNext(squad.Members[k], out int s) || !table.Next[s].Alive || table.Cold(s) is not { Ai: null }) continue;
+            if (!table.TryResolveNext(squad.Members[k], out int s) || minds[s] != 0 || !table.Next[s].Alive || table.Cold(s) is null) continue;
 
             GiveMind(world, squad, board, k, s);
         }
@@ -4884,18 +4892,14 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
 
     /// <summary>
     /// Every member of a player's squad (<see cref="IsPlayers"/>) gets a player-faction mind (<see cref="AiMind.PlayerSide"/>) when it has none of
-    /// that squad, an autonomous squad's members too (their roles are its package's, <see cref="PlayerSideRoles"/>); its work town is stamped
-    /// (<see cref="StampWorkTown"/>); the squad's fallback board is made and stepped (<see cref="StepFallbackBoard"/>). Serial, before the look and
-    /// the think, so every player-faction character with a squad runs the chooser.
+    /// that squad, an autonomous squad's members too (their roles are its package's, <see cref="PlayerSideRoles"/>); the squad's fallback board is
+    /// made and stepped (<see cref="StepFallbackBoard"/>). Serial, before the look and the think, so every player-faction character with a squad
+    /// runs the chooser.
     /// </summary>
     void PlayerSideMinds(World world, Squad squad)
     {
         StepFallbackBoard(squad);
-        for (int k = 0; k < squad.Members.Count; k++)
-        {
-            GivePlayerSideMind(world, squad, k);
-            StampWorkTown(world, squad, k);
-        }
+        for (int k = 0; k < squad.Members.Count; k++) GivePlayerSideMind(world, squad, k);
     }
 
     /// <summary>
@@ -5373,12 +5377,6 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
     internal const string DebugPatrolPackage = "2672-gamedata.base";
 
     /// <summary>
-    /// The BuildingFunction bits the finder of a new home looks through: 0x13, BF_ANY, MINE and REFINERY (the house function's number 19 passed as a
-    /// bit mask, as the worker finder's 0x41a is read, <b>Observed</b>); a building with no functionality counts as BF_ANY.
-    /// </summary>
-    const int RehomeFunctions = 0x13;
-
-    /// <summary>
     /// The town a squad made at <paramref name="at"/> starts in: the one whose radius holds it, else the nest it stands in.
     /// </summary>
     CampaignTown StartTown(World world, Vector3 at) =>
@@ -5417,8 +5415,18 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         // Only a home the squad was given is an assignment (FUN_140553210): one its town gave it was noted when it was made, a saved squad's now
         // when its record needs it. A bar squad or roamer has no home in the original, so the building AssignHome picks for it (engine choice)
         // keeps its residents' record (#1567: a Mercenary guild squad's template on Blister Hill's bar refused its beds).
-        if (given && home is not null && template is not null && NeedsNote(world, home.Key, template))
-            world.Fixtures.NoteAssigned(home.Key, template);
+        if (given && home is not null && template is not null)
+        {
+            if (world.Fixtures.RecordOf(home.Key) is { Template: { } stamped } && squad.Town >= 0
+                && world.Fixtures.IsHousemateOf(data, squad.Town, home.Key, stamped, template))
+            {
+                // Repair saves written before 2963fbb90 where a housemate squad overwrote its host resident's designation and template (#3447).
+                world.Fixtures.NoteMade(home.Key, template);
+                world.Fixtures.NoteAssigned(home.Key, template);
+            }
+            else if (NeedsNote(world, home.Key, template)) world.Fixtures.NoteAssigned(home.Key, template);
+            else world.Fixtures.NoteHoused(home.Key, template);
+        }
 
         // The template's initial door state applies to the home it is given (docs/game/locks.md "Doors"); the first squad's wins, a saved building
         // keeps its own.
@@ -5454,19 +5462,29 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
             (squad.StayTown, squad.StaySince) = (CampaignTown.None, 0);
         }
 
+        if (squad.StayMission is { } mission) squad.Ai.HeldMission = CampaignTown.OfSite(mission);
+        squad.StayMission = null;
+
         // The town and arrival hour its platoon's save record held, for the first squad in it since the load, made from the save's characters or
         // from its template (FUN_140272c20 reads currenttown and towntime into the platoon's blackboard).
         if (squad.PlatoonId >= 0 && world.Platoons.Find(squad.PlatoonId) is { SavedTown: { } stay } platoon)
         {
-            if (world.Saved is { } placed) stay.Apply(squad.Ai, h => Saving.CurrentTownSave.TownOf(world, placed, h), world);
+            if (world.Saved is { } placed)
+            {
+                stay.Apply(squad.Ai, h => Saving.CurrentTownSave.TownOf(world, placed, h), world);
+                if (stay.Mission is { } hand && stay.Package is { } ran && data.Ai.Package(ran) is { } bar && PackageClasses.IsBar(PackageClasses.Of(bar.Signal)))
+                    squad.Ai.HeldMission = Saving.CurrentTownSave.TownOf(world, placed, hand);
+            }
+
             platoon.SavedTown = null;
         }
 
-        // Likewise the stay a wild platoon left the world with.
-        if (squad.PlatoonId >= 0 && world.Platoons.Find(squad.PlatoonId) is { Stay: { } kept } wild)
+        // Likewise the stay a wild or travelling platoon left the world with.
+        if (squad.PlatoonId >= 0 && world.Platoons.Find(squad.PlatoonId) is { Stay: { } kept } away)
         {
-            (squad.Ai.InTown, squad.Ai.InTownSince) = kept;
-            wild.Stay = null;
+            if (!kept.Town.IsNone) (squad.Ai.InTown, squad.Ai.InTownSince) = kept;
+            if (kept.Mission is { } site) squad.Ai.HeldMission = CampaignTown.OfSite(site);
+            away.Stay = null;
         }
 
         if (squad.SavedAi is { } saved)
@@ -5591,10 +5609,11 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         var stamp = (table.SquadVersion, world.Players.Version, squad.Faction, squad.Members.Count);
         if (squad.IsPlayersStamp == stamp) return squad.IsPlayersCache;
 
+        var players = table.ColumnOf(ColdColumn.Player);
         bool found = false;
         foreach (var m in squad.Members)
         {
-            if (table.TryResolveNext(m, out int s) && table.Cold(s)!.IsPlayer)
+            if (table.TryResolveNext(m, out int s) && players[s] != 0)
             {
                 found = true;
                 break;
@@ -5608,17 +5627,9 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
 
     /// <summary>
     /// Whether a human faction's ownership keeps a resident of another faction out of building <paramref name="key"/> of town <paramref name="town"/>
-    /// (<see cref="FixtureRegistry.KeepsResidentsOut"/> for each faction a human plays).
+    /// (<see cref="FixtureRegistry.HumansKeepResidentsOut"/>).
     /// </summary>
-    bool KeepsResidentsOut(World world, int town, string key)
-    {
-        foreach (var played in world.Players.Factions)
-        {
-            if (world.Fixtures.KeepsResidentsOut(data, town, key, played.Index)) return true;
-        }
-
-        return false;
-    }
+    bool KeepsResidentsOut(World world, int town, string key) => world.Fixtures.HumansKeepResidentsOut(world, data, town, key);
 
     /// <summary>
     /// Whether building <paramref name="key"/> is for sale to a faction a human plays (<see cref="FixtureRegistry.SalePrice"/>).
@@ -5670,8 +5681,17 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         if (squad.HomeBuilding is { } given)
         {
             if (players || !KeepsResidentsOut(world, squad.Town, given.Key)) return given;
-            return squad.HomeBuilding = HouseForSale(world, squad);   // a save from before a bought house's squads moved out (Evict)
+
+            // Bought before the squad came into the world, or in a save from before a bought house's squads moved out; taken over by a code mod, it is
+            // given another house as Evict gives one.
+            bool takenOver = world.Fixtures.IsTakenOver(given.Key);
+            Rehome(world, squad, takenOver ? HouseForSale(world, squad, given.Key) : null);
+            if (takenOver) Trading.TradeSystem.LoseBuilding(world, given.Key);
+            return squad.HomeBuilding;
         }
+
+        // The original looks for a home only at the purchase and finds none (AI::findHome, FUN_14099f370, then names its home town, no building).
+        if (squad.MovedOut) return null;
 
         if (squad.Town < 0 || data.Sites[squad.Town].Buildings is not { Count: > 0 } buildings) return null;
         var taken = new HashSet<TownBuilding>(ReferenceEqualityComparer.Instance);
@@ -5702,36 +5722,54 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
 
     /// <summary>
     /// The squads living in a town house the player has bought move out (the original's purchase callback <c>FUN_1407ad6c0</c>, docs/simulation.md
-    /// "Town house purchases"): each is given another house of its town that is for sale (<see cref="HouseForSale"/>), else none, and its members
-    /// plan again for it. A platoon away from the world (<see cref="StoredSquad"/>) only loses it. Also for a building a code mod took over or
-    /// ruined (<see cref="Locks.FixtureRegistry.TakeOverBuilding"/>, <see cref="Locks.FixtureRegistry.SetRuined"/>).
+    /// "Town house purchases"): each is left without a home, and its members leave on a patrol.
     /// </summary>
-    public void Evict(World world, string building)
+    internal void EvictFromBought(World world, string building) => Evict(world, building, rehouse: false);
+
+    /// <summary>
+    /// The squads living in a building a code mod took over or ruined move out (<see cref="Locks.FixtureRegistry.TakeOverBuilding"/>,
+    /// <see cref="Locks.FixtureRegistry.SetRuined"/>): as from a bought one (<see cref="EvictFromBought"/>), but each is given another house of its
+    /// town that is for sale when there is one (<see cref="HouseForSale"/>), and its members go home to it.
+    /// </summary>
+    public void Evict(World world, string building) => Evict(world, building, rehouse: true);
+
+    /// <summary>
+    /// Moves the squads living in <paramref name="building"/> out, to another house of their town for sale when <paramref name="rehouse"/> says so.
+    /// A platoon away from the world (<see cref="StoredSquad"/>) loses its home; when not rehoused it is no longer
+    /// kept (<see cref="Platoon.MovedOut"/>), else it gets a home when it comes back (<see cref="AssignHome"/>).
+    /// </summary>
+    void Evict(World world, string building, bool rehouse)
     {
         foreach (var squad in world.Squads.All)
-            if (!squad.Autonomous && (squad.HomeBuilding?.Key == building || squad.Ai?.OwnHome?.Key == building)) Rehome(world, squad, building);
+            if (!squad.Autonomous && (squad.HomeBuilding?.Key == building || squad.Ai?.OwnHome?.Key == building))
+                Rehome(world, squad, rehouse ? HouseForSale(world, squad, building) : null);
         foreach (var platoon in world.Platoons.All)
-            if (platoon.Stored is { } stored && stored.HomeBuilding?.Key == building) stored.HomeBuilding = null;
+        {
+            if (platoon.Stored is not { } stored || stored.HomeBuilding?.Key != building) continue;
+            stored.HomeBuilding = null;
+            if (!rehouse) platoon.MovedOut = true;
+        }
     }
 
     /// <summary>
-    /// Gives a squad moving out of <paramref name="leaving"/> another house of its town that is for sale (<see cref="HouseForSale"/>, else none) as
-    /// its own home and its home in use, and its members their orders (<see cref="OrderMovedOut"/>).
+    /// Gives a squad moving out <paramref name="home"/> (null: none) as its own home and its home in use, and its members their orders
+    /// (<see cref="OrderMovedOut"/>).
     /// </summary>
-    void Rehome(World world, Squad squad, string leaving)
+    void Rehome(World world, Squad squad, TownBuilding? home)
     {
-        var home = HouseForSale(world, squad, leaving);
-        SetHome(squad, home);
+        SetHome(world, squad, home);
         OrderMovedOut(world, squad, home);
     }
 
     /// <summary>
-    /// Updates the NPC squad's home and the AI board that may already be using it.
+    /// Updates the NPC squad's home and the AI board that may already be using it. A squad whose given home is taken away moved out
+    /// (<see cref="Squad.MovedOut"/>), its platoon too; one that only stayed in the building (<see cref="AssignHome"/>'s choice) did not.
     /// </summary>
-    internal static void SetHome(Squad squad, TownBuilding? home)
+    internal static void SetHome(World world, Squad squad, TownBuilding? home)
     {
+        squad.MovedOut = home is null && (squad.MovedOut || squad.HomeBuilding is not null);
         squad.HomeBuilding = home;
-        squad.MovedOut = home is null;
+        if (world.Platoons.Find(squad.PlatoonId) is { } platoon) platoon.MovedOut = squad.MovedOut;
         if (squad.Ai is { } board)
         {
             var old = board.OwnHome;
@@ -5759,18 +5797,17 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
     }
 
     /// <summary>
-    /// The home a squad moving out is given (<c>FUN_14099e6e0</c> through <c>FUN_1409fc2e0</c>, <b>Observed</b>): one of its town's buildings in
-    /// <see cref="RehomeFunctions"/> that is for sale (the panel's test, slot 88 <c>FUN_14029c500</c>:
-    /// <see cref="Locks.FixtureRegistry.SalePrice"/>), at random; null when there is none. The original also tests the squad against each
-    /// (<c>FUN_140621230</c>, meaning <b>Unknown</b>, not modelled). Never <paramref name="leaving"/>, the building the squad moves out of (a bought
-    /// one is the player's and not for sale anyway; a ruin a code mod made is).
+    /// The home a squad moving out of a building a code mod took over or ruined is given (engine API, not in the original): one of its town's houses
+    /// that is for sale (<see cref="Locks.FixtureRegistry.SalePrice"/>), at random, never <paramref name="leaving"/>; null when there is none.
+    /// The original's purchase looks for one too and never finds it: its finder (<c>FUN_14099e6e0</c> through <c>FUN_1409fc2e0</c>) takes the house
+    /// function's number 19 as a bit mask and so asks for BF_ANY, MINE and REFINERY, and a house, function 19 also without a functionality, is
+    /// in none of them (<b>Verified</b>, docs/game/ui-screens.md).
     /// </summary>
-    TownBuilding? HouseForSale(World world, Squad squad, string? leaving = null)
+    TownBuilding? HouseForSale(World world, Squad squad, string leaving)
     {
         if ((uint)squad.Town >= (uint)data.Sites.Count) return null;
-        static bool Searched(int function) => function < 0 || function < 32 && (RehomeFunctions >> function & 1) != 0;
         var houses = data.Sites[squad.Town].Buildings
-            .Where(b => b.Key != leaving && Searched(b.Function) && ForSaleToPlayers(world, b.Key)).ToList();
+            .Where(b => b.Key != leaving && ForSaleToPlayers(world, b.Key)).ToList();
 
         if (houses.Count == 0) return null;
         ulong roll = Rng.Hash(world.Seed, (ulong)squad.Id, RngPurpose.Think, SeedSalts.AiRehome ^ (ulong)world.Tick << 8);
@@ -5833,8 +5870,8 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         {
             PackageClass.Retreat => !board.Intact,
             PackageClass.Patrol or PackageClass.PatrolRunning => _system.PatrolCanStart(_world, _squad, board, package),
-            PackageClass.Bar or PackageClass.BarOutdoors => BarHere(board),
-            PackageClass.CannibalRetreat or PackageClass.CannibalsAtHome or PackageClass.PrisonerGathering or PackageClass.SlaverShipping =>
+            PackageClass.Bar or PackageClass.BarOutdoors or PackageClass.CannibalsAtHome => BarHere(board),
+            PackageClass.CannibalRetreat or PackageClass.PrisonerGathering or PackageClass.SlaverShipping =>
                 _system.CaptiveCanStart(_world, _squad, board, package, kind),
             PackageClass.WanderingTrader => _system.TraderCanStart(_world, _squad, board),
             PackageClass.PassingAssault => _system.AssaultCanStart(_world, _squad, board),
@@ -5847,7 +5884,8 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         };
 
         /// <summary>
-        /// <c>Package_HangAroundBar</c>'s start test, both kinds (<c>FUN_140291ef0</c>, <b>Verified</b>; the outdoors flag <c>+0x151</c> is not read):
+        /// <c>Package_HangAroundBar</c>'s start test, both kinds and <c>Package_CannibalsAtHome</c> (<c>FUN_140291ef0</c>, <b>Verified</b>;
+        /// the outdoors flag <c>+0x151</c> is not read):
         /// the squad's current town (<see cref="Blackboard.InTown"/>) is set and is its home town (<see cref="SquadTown.Home"/>, a nest included), or
         /// a placed town not hostile to it that has a bar. So off-town the package cannot start and is finished, and the slot walk falls to a lower
         /// slot (#1697: Bandit Raiders away from their nest patrol on slot 1). A player town that is not home: never (engine choice: their bars are
@@ -5877,16 +5915,19 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
         {
             PackageClass.Retreat => board.Intact,
             PackageClass.Patrol or PackageClass.PatrolRunning => PatrolFinished(_world, board),
-            PackageClass.CannibalRetreat or PackageClass.CannibalsAtHome or PackageClass.PrisonerGathering or PackageClass.SlaverShipping =>
+            PackageClass.CannibalRetreat or PackageClass.PrisonerGathering or PackageClass.SlaverShipping =>
                 _system.CaptiveFinished(_world, _squad, board, package, kind),
             // FUN_140291810 (Verified): where it could not start (its test in a player town that is not public is BarHere's player-town case).
-            PackageClass.Bar or PackageClass.BarOutdoors => !BarHere(board),
+            PackageClass.Bar or PackageClass.BarOutdoors or PackageClass.CannibalsAtHome => !BarHere(board),
             PackageClass.WanderingTrader => board.TraderState == 2,
             PackageClass.PassingAssault => _system.AssaultFinished(_world, _squad, board, package),
             PackageClass.OccupyTown => _system.OccupyFinished(_world, _squad, board),
             PackageClass.Refugee => _system.RefugeeFinished(_world, _squad, board),
             PackageClass.WarBase or PackageClass.WarAssault or PackageClass.WarAssaultCannibal => _system.OutOfCampaign(_world, _squad),
             PackageClass.CampaignDefend => _system.CampaignDefendFinished(_world, board),
+            PackageClass.Contract when board.Contract == package && package.Signal == UntilExSlaveSignal => SlavesAreFree(_world, _squad),
+            PackageClass.Contract when board.Contract == package && package.Signal == UntilOutOfDangerSignal =>
+                _system.OutOfDanger(_world, _squad, board),
             _ => false,
         };
 
@@ -5926,7 +5967,10 @@ public sealed partial class AiSystem(PopulationData data, AiSettings? settings =
                     break;
                 case PackageClass.Bar:
                 case PackageClass.BarOutdoors:
-                    if (!AsksForTable(package)) break;
+                case PackageClass.CannibalsAtHome:
+                    if (TownPosition(_world, _squad) is { } at) board.MissionTown = SquadTown.StartBarTown(_world, _system.Data, _squad, board, at);
+                    board.HeldMission = null;
+                    if (kind == PackageClass.CannibalsAtHome || !AsksForTable(package)) break;
 
                     // A squad away from its town whose bar town is not loaded takes no table yet: the original's start needs the town's zone
                     // loaded and is run again by the target query until it is (docs/game/ai-tasks.md "Hang-around-bar package", Verified).
