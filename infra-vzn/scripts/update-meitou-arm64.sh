@@ -305,9 +305,10 @@ with socket.create_connection(("127.0.0.1",port),timeout=8) as s:
 
 def rcon(container, command, password, port=27016):
     env = dict(os.environ, MEITOU_RCON_PASSWORD=password)
+    timeout = 135 if command.strip().lower().split()[:1] == ["save"] else 35
     return docker("run", "--rm", "-i", "--network", f"container:{container}",
                   "-e", "MEITOU_RCON_PASSWORD", rcon_img, "python", "-", command, str(port),
-                  capture=True, env=env, input=RCON, timeout=35)
+                  capture=True, env=env, input=RCON, timeout=timeout)
 
 def rcon_multi(container, commands, password, port=27016):
     """Executa múltiplos comandos RCON em uma única sessão (menos overhead de container)."""
