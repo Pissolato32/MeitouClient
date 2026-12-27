@@ -6,7 +6,7 @@ command -v docker >/dev/null || { echo 'Docker CLI not found.' >&2; exit 1; }
 command -v python3 >/dev/null || { echo 'Install python3 first.' >&2; exit 1; }
 
 exec python3 - "$@" <<'PY'
-import argparse, datetime, fcntl, json, os, re, secrets, shutil, subprocess, sys, time, urllib.request
+import argparse, datetime, fcntl, json, os, re, secrets, shutil, subprocess, sys, tempfile, time, urllib.request
 from pathlib import Path
 
 # ============================================================
@@ -386,10 +386,15 @@ def test_backup_integrity(archive_path):
 # ============================================================
 def write_env_file(passwords):
     """Escreve um arquivo temporário com as variáveis de ambiente sensíveis."""
-    env_path = Path(f"/tmp/meitou-env-{stamp}.env")
-    lines = [f"{k}={v}" for k, v in passwords.items()]
-    env_path.write_text("\n".join(lines) + "\n")
-    os.chmod(env_path, 0o600)
+    fd, name = tempfile.mkstemp(prefix="meitou-env-", suffix=".env")
+    env_path = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as env_file:
+            for key, value in passwords.items():
+                env_file.write(f"{key}={value}\n")
+    except BaseException:
+        env_path.unlink(missing_ok=True)
+        raise
     return env_path
 
 # ============================================================
