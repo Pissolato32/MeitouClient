@@ -167,9 +167,10 @@ def main():
     rcon_source = re.search(r'^RCON = r"""\n(.*?)^"""', (BASE/'update-meitou-arm64.sh').read_text(), re.M|re.S)
     if not rcon_source: raise Failed('RCON helper ausente')
     def rcon(cmd):
+        timeout = 135 if cmd.strip().lower().split()[:1] == ['save'] else 35
         return out('run','--rm','-i','--pull','never','--name',helper,'--network','container:'+server,
                    '-e','MEITOU_RCON_PASSWORD', RCON_IMAGE,'python','-',cmd,'27016',
-                   input=rcon_source[1], env={**os.environ,'MEITOU_RCON_PASSWORD':secret}, timeout=35)
+                   input=rcon_source[1], env={**os.environ,'MEITOU_RCON_PASSWORD':secret}, timeout=timeout)
     def readlogs(name, filename):
         p = docker('logs',name,timeout=30)
         s = p.stdout + '\n' + p.stderr
