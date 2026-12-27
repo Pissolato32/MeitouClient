@@ -509,7 +509,7 @@ try:
     if not expected_commit or not re.fullmatch(r"[0-9a-f]{40}", expected_commit):
         sys.exit("Official release tag could not be resolved.")
     labels = {
-        "org.opencontainers.image.source": upstream,
+        "org.opencontainers.image.source": upstream.removesuffix(".git"),
         "org.opencontainers.image.revision": expected_commit,
         "org.opencontainers.image.version": args.version,
         "br.vzn.build": "official-release-v1",
