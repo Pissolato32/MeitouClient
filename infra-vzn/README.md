@@ -19,15 +19,15 @@ executado em Linux ARM64 na Oracle Cloud.
 
 - scripts/: scripts operacionais Bash e Python.
 - systemd/: servicos e agendamentos.
-- patches/: correcoes especificas do projeto.
-- docs/: documentacao tecnica.
 
 ## Arquitetura Git
 
-- origin/main: desenvolvimento principal VZN.
+- origin/main: unico branch ativo do fork VZN.
 - upstream/master: codigo oficial do Meitou.
-- fix/*: correcoes isoladas.
-- infra/*: melhorias de infraestrutura.
+
+O timer operacional acompanha as releases estaveis oficiais; publicar no
+fork nao implanta os scripts no servidor. Antes de implantar um script,
+comparar a versao do repositorio com a instalada e homologar a mudanca.
 
 ## Seguranca
 
@@ -36,9 +36,10 @@ privados dos jogadores nao devem ser versionados.
 
 ## Estado da infraestrutura
 
-Esta estrutura representa uma copia dos scripts operacionais
-existentes. A integracao automatica entre o fork e o ambiente
-de producao ainda necessita de validacao.
+Os scripts versionados e os scripts instalados no lab podem divergir.
+A reconciliacao esta acompanhada na issue #2 do fork. A integracao
+automatica entre o fork e o ambiente de producao ainda necessita de
+validacao.
 
 O atualizador operacional ainda acompanha as releases oficiais.
 Nenhum script deve ser implantado sem homologacao previa.
