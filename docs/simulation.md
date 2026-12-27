@@ -3916,9 +3916,9 @@ after the unique states are refreshed):
   every item including uniques cleared, any `HomeRefill` clock ended, regular stock and special items refilled, and missing town artifacts
   restored via `UniqueRespawn.RestoreForBoss`) are reset, skipping player-owned, emptied, ruined, active shop or player-occupied buildings.
 - World states, campaigns and dialogue count a dead or held unique as alive once it returns or its entry is erased.
-  A town replaced meanwhile stays replaced, and a town's load checks its `override town`
-  list before its residents come in, so a unique whose absence replaces its own town loses its home unless the server also runs
-  [no takeovers](#no-takeovers-meitou-only).
+  A town replaced meanwhile stays replaced by default. With `--boss-town-recovery`, a town replaced solely because its home boss was absent
+  can return to its original version after that boss returns, provided no other override applies and takeovers are enabled. A town's load checks
+  its `override town` list before its residents come in; [no takeovers](#no-takeovers-meitou-only) prevents replacement in the first place.
 - The old body, dead, held or unconscious, in the world or out of it, is a unique no more (`CharacterCold.FormerUnique`): it stays where it is (a captive in
   its cage, a corpse where it lies), the unique table neither binds nor releases it, and it never rejoins its squad; a living one still in the
   home squad is split off as a captive is (`SplitOffMember`). So a held unique exists twice from its return. A `unique replacement spawn`

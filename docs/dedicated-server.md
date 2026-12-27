@@ -109,7 +109,7 @@ Keys: `listen`, `listenBind`, `transport`, `playerMode`, `maxPlayers`, `joinRate
 `outpostUpkeep` (a string of four daily prices in tier order, e.g. `"250,500,1000,2000"`, or `0` to disable),
 `townPropertyUpkeep`, `offlineUpkeep`, `townHouseBuyback` ([property upkeep and house returns](simulation.md#property-upkeep)),
 `noOfflineRent`, `rentGraceHours`, `realDayBilling` ([renting](simulation.md#renting)),
-`perPlayerVendorCats`, `bossAttackSlots`, `bossRespawn`, `bossLeash`, `bossGuards`, `bossGuardRespawn`,
+`perPlayerVendorCats`, `bossAttackSlots`, `bossRespawn`, `bossTownRecovery`, `bossLeash`, `bossGuards`, `bossGuardRespawn`,
 `nestRespawn`, [`relocateNests`](simulation.md#nest-respawn-meitou-only), `lootRespawn`, `uniqueRespawn`, `barRecruitRespawn`, `barRecruitDespawn`, `npcRedress`, `bossRegear`,
 `townGuardRespawn`, `policeRespawn`, `civilianRespawn`, `npcProsthetics`, `npcReturnHome`, `prisonerDecay`, `freeOrphanedSlaves` ([town recovery](simulation.md#town-recovery)),
 `npcGateRepair`, `npcDoorRepair`, `npcBuildingRepair`, `npcTurretRepair`, `abandonedHouseReclaim`, `abandonedBuildingDismantle`, `removeEmptyOutposts` ([infrastructure maintenance](simulation.md#infrastructure-maintenance)), `reclaimNotice`, `noLandlords`, `noRoadBuilding`, `noMeitouChatHighlight`, `blueprintRecovery`, `noTakeovers`, `npcRelationsChange`, `noBossAssassination`, `noPlayerShops`,

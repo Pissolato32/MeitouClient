@@ -228,6 +228,9 @@ sealed class GameOptions
     /// </summary>
     public float BossRespawn { get; set; }
 
+    /// <summary>
+    /// Allows a returning home boss to restore a town replaced solely because that boss was absent; off by default.
+    /// </summary>
     public bool BossTownRecovery { get; set; }
 
     /// <summary>

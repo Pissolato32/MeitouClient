@@ -649,6 +649,7 @@ internal sealed class BossRespawn(PopulationSystem population, PopulationData da
         foreach (var p in world.Platoons.All)
         {
             if (p.State == PlatoonState.Loaded || RoleIn(p.TemplateId, recordId) is null || !HomePlatoon(world, p)) continue;
+            if (population.HomeRefused(p)) continue;
 
             if (p.Regenerate)
             {
