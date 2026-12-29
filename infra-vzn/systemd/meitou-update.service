@@ -10,5 +10,6 @@ WorkingDirectory=/mnt/dados/meitou-arm64
 EnvironmentFile=/etc/meitou-monitor.env
 ExecStart=/bin/bash /mnt/dados/meitou-arm64/check-meitou-update.sh
 TimeoutStartSec=infinity
+UMask=0077
 StandardOutput=journal
 StandardError=journal

@@ -21,7 +21,7 @@ _UNITS = {"k": 1 / 1024 ** 2, "m": 1 / 1024, "g": 1.0, "t": 1024.0}
 
 def mem_to_gib(value):
     """Converte um valor de memoria do Docker (ex.: '6g', '512m') para GiB."""
-    match = re.fullmatch(r"([\d.]+)\s*([gmk])?", str(value).strip().lower())
+    match = re.fullmatch(r"([\d.]+)\s*([gmkt])?", str(value).strip().lower())
     if not match:
         raise ValueError(f"Valor de memoria invalido: {value}")
     return float(match.group(1)) * _UNITS.get(match.group(2) or "g", 1.0)
