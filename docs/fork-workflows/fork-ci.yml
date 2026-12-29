@@ -47,4 +47,4 @@ jobs:
       - name: Secret scan of the working tree (gitleaks, free/OSS)
         run: |
           docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:latest \
-            detect --source /repo --no-git --redact --exit-code 1
+            detect --source /repo --no-git --redact --verbose --exit-code 1
