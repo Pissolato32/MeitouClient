@@ -15,6 +15,9 @@ jobs:
   # Makes up the version and notes; nothing is built or released if this or the tests fail.
   # No game changes since the newest v* tag (nightly or full) stops here without failing.
   version:
+    # Fork guard: nightly releases are published by upstream only. This keeps the
+    # scheduled workflow inert (and free of release/GHCR side effects) in forks.
+    if: github.repository == 'VlcekM/MeitouClient'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}

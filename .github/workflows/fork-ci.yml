@@ -1,0 +1,50 @@
+# Fork-only CI for the VZN ARM64 infrastructure. Standard runners on a public
+# repository are free; do not switch to larger/paid runners without approval.
+name: Fork CI
+
+on:
+  push:
+    branches: [main, "fork/**"]
+    paths:
+      - "infra-vzn/**"
+      - ".github/workflows/fork-ci.yml"
+      - ".github/dependabot.yml"
+  pull_request:
+    paths:
+      - "infra-vzn/**"
+      - ".github/workflows/fork-ci.yml"
+      - ".github/dependabot.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  infra:
+    if: github.repository == 'Pissolato32/MeitouClient'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: ShellCheck
+        run: shellcheck infra-vzn/scripts/*.sh
+
+      - name: Python syntax and obvious errors (ruff, free/OSS)
+        run: |
+          python3 -m pip install --user --quiet ruff
+          ~/.local/bin/ruff check infra-vzn/scripts infra-vzn/tests --select E9,F63,F7,F82
+
+      - name: Infra unit tests
+        run: python3 -m unittest discover -s infra-vzn/tests -v
+
+      - name: Secret scan of the working tree (gitleaks, free/OSS)
+        run: |
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:latest \
+            detect --source /repo --no-git --redact --verbose --exit-code 1

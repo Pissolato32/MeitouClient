@@ -46,9 +46,10 @@ case "$VOLUME" in
     *) echo "Volume inesperado. Abortando."; exit 1 ;;
 esac
 
-export MEITOU_RCON_PASSWORD="$(docker inspect \
+MEITOU_RCON_PASSWORD="$(docker inspect \
   -f '{{range .Config.Env}}{{println .}}{{end}}' "$CID" |
   sed -n 's/^MEITOU_RCON_PASSWORD=//p')"
+export MEITOU_RCON_PASSWORD
 
 test -n "$MEITOU_RCON_PASSWORD"
 

@@ -27,9 +27,10 @@ if [ "$POLICY" = "on-failure" ] && [ "$RETRIES" -gt 0 ]; then
     POLICY="on-failure:$RETRIES"
 fi
 
-export MEITOU_RCON_PASSWORD="$(docker inspect \
+MEITOU_RCON_PASSWORD="$(docker inspect \
   -f '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER" |
   sed -n 's/^MEITOU_RCON_PASSWORD=//p')"
+export MEITOU_RCON_PASSWORD
 
 rcon() {
   sed -n '/^RCON = r"""$/,/^"""$/p' update-meitou-arm64.sh |

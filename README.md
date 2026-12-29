@@ -1,3 +1,9 @@
+> **Fork VZN Brasil (não oficial).** Este é o fork do [MeitouClient](https://github.com/VlcekM/MeitouClient)
+> mantido para o servidor multiplayer VZN Brasil em Linux ARM64. O jogo, os downloads
+> oficiais e o desenvolvimento principal ficam no upstream; aqui ficam a infraestrutura
+> ARM64 (`infra-vzn/`), a política de sincronização e o registro de patches do fork em
+> [FORK.md](FORK.md). Não ative neste fork serviços pagos do GitHub sem aprovação do mantenedor.
+
 <p align="center">
   <img src="assets/branding/header.png" alt="MeitouClient" width="100%">
 </p>

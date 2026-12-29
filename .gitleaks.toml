@@ -1,0 +1,15 @@
+# Gitleaks config for the VZN fork.
+# Extends the default ruleset; only the documented false positive below is allowed.
+title = "MeitouClient VZN fork"
+
+[extend]
+useDefault = true
+
+# docs/formats/save.md documents the Kenshi save format. The word "token"
+# there refers to a gender token inside a faction name (pt_BR example),
+# not to a credential. Verified 2026-12-29: generic-api-key finding at
+# line 261 is documentation prose, no secret value present.
+[[allowlists]]
+description = "Save-format docs: 'token' is a faction-name gender token, not a credential"
+paths = ['''docs/formats/save\.md''']
+rules = ["generic-api-key"]
