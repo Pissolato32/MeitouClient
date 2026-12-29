@@ -8,10 +8,12 @@ para repositórios públicos. **Não ative serviços pagos** para usar isto.
 
 ## Como ativar (2 minutos, pelo mantenedor)
 
-1. Conceda a permissão Workflows ao app em
-   GitHub → Settings → Applications → Installed GitHub Apps → (app) →
-   Repository permissions → Workflows: Read and write, **ou** simplesmente
-   mova os arquivos manualmente pela interface web/local.
+1. Não há um botão para o dono da conta adicionar a permissão Workflows a um
+   GitHub App: as permissões são definidas pelo dono do app (Meta/Muse) e o
+   usuário só aprova quando o app passa a pedi-las. Confira em
+   GitHub → Settings → Applications → Installed GitHub Apps → Muse →
+   Configure: se "Workflows" não aparece nem há atualização pendente, mova os
+   arquivos manualmente pela interface web/local com a sua própria conta.
 2. Mova:
    - `fork-ci.yml` → `.github/workflows/fork-ci.yml`
    - `fork-arm64.yml` → `.github/workflows/fork-arm64.yml`
