@@ -1,0 +1,36 @@
+# Native ARM64 build check for the VZN server target. Manual + weekly only, on
+# the standard ARM64 runner (free for public repositories). It publishes
+# nothing: no releases, no images, no paid services.
+name: Fork ARM64 build
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 12 * * 1" # Mondays 12:17 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-arm64
+  cancel-in-progress: true
+
+jobs:
+  build-arm64:
+    if: github.repository == 'Pissolato32/MeitouClient'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Build game (server target) for linux-arm64
+        run: dotnet build src/Meitou.Game -c Release -r linux-arm64 --no-self-contained
+
+      - name: Quick tests on ARM64
+        run: dotnet test tests/Meitou.Tests -c Release --filter "Category!=Slow&Category!=Bench"
