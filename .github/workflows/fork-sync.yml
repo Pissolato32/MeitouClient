@@ -1,0 +1,62 @@
+# Weekly upstream sync attempt. Clean merge -> PR; conflict -> issue listing
+# the conflicting files. Free on a public repository; publishes nothing.
+# Note: PRs opened with GITHUB_TOKEN do not trigger other workflows, so close
+# and reopen the sync PR (or push an empty commit) to run CI before merging.
+name: Fork upstream sync
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "47 11 * * 1" # Mondays 11:47 UTC
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: fork-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'Pissolato32/MeitouClient'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Try merging upstream/master
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/VlcekM/MeitouClient.git
+          git fetch upstream master
+          if git merge-base --is-ancestor upstream/master HEAD; then
+            echo "Already up to date with upstream/master."
+            exit 0
+          fi
+          branch="sync/upstream-$(date -u +%F)"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            echo "Branch $branch already exists; nothing to do."
+            exit 0
+          fi
+          git checkout -b "$branch"
+          if git merge --no-edit upstream/master; then
+            git push origin "$branch"
+            gh pr create --base main --head "$branch" \
+              --title "Sync upstream/master ($(date -u +%F))" \
+              --body "Automated weekly sync attempt. Close and reopen this PR (or push an empty commit) to trigger CI, review the FORK.md patch table, and run isolated homologation before deploying."
+          else
+            conflicts="$(git diff --name-only --diff-filter=U)"
+            git merge --abort
+            gh issue create \
+              --title "Upstream sync conflict ($(date -u +%F))" \
+              --body "Merging upstream/master into main conflicted in:"$'\n\n'"\`\`\`"$'\n'"$conflicts"$'\n'"\`\`\`"$'\n\n'"Resolve locally on a sync branch; do not force-push main."
+          fi
