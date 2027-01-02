@@ -39,6 +39,19 @@ public enum LinkState
 public delegate void FrameHandler(WorldSnapshot snapshot, long tick, int epoch, IReadOnlyList<ReadOnlyMemory<byte>> events);
 
 /// <summary>
+/// Called on the pumping thread after a frame applied, handing a replay recorder the raw wire bytes, the resulting snapshot, and a lazy builder for
+/// a self-contained keyframe of the assembler's state at this tick.
+/// </summary>
+/// <param name="RawFrame">The raw <see cref="ReplicationFrame"/> bytes received from the server (valid only during the call).</param>
+/// <param name="Snapshot">The snapshot the frame made.</param>
+/// <param name="Tick">The frame's tick.</param>
+/// <param name="Epoch">The frame's epoch.</param>
+/// <param name="WasReset">Whether the server frame carried <see cref="FrameFlags.Reset"/>.</param>
+/// <param name="BuildKeyframe">Builds a self-contained keyframe frame for the assembler's current state when a periodic seek point is due.</param>
+public delegate void RawFrameHandler(ReadOnlyMemory<byte> rawFrame, WorldSnapshot snapshot, long tick, int epoch, bool wasReset,
+    Func<byte[]> buildKeyframe);
+
+/// <summary>
 /// Called for an answer to a query (<see cref="ReplicaLink.ReplyReceived"/>).
 /// </summary>
 public delegate void ReplyHandler(uint id, QueryKind kind, WireReader answer);
@@ -143,6 +156,12 @@ public sealed class ReplicaLink : IDisposable
         _serverPassword = serverPassword is { Length: > 0 } ? serverPassword : null;
         _writer.Reset();
         HubProtocol.WriteHello(_writer, playerName, Data.Parity.ModParity.Hash, _key.PublicKey);
+        foreach (var (name, digest) in Data.Parity.ModCache.Active)
+        {
+            _writer.WriteString(name);
+            _writer.WriteString(digest);
+        }
+
         _connection.TrySend(_writer.Written);
     }
 
@@ -192,6 +211,16 @@ public sealed class ReplicaLink : IDisposable
     bool _adminGranted;
 
     /// <summary>
+    /// Last confirmed chat colour for this connection.
+    /// </summary>
+    volatile bool _blueAdminName = true;
+
+    /// <summary>
+    /// Whether this admin's new chat lines use the blue name.
+    /// </summary>
+    public bool BlueAdminName => _blueAdminName;
+
+    /// <summary>
     /// Raised on the pumping thread when the server answered an admin login.
     /// </summary>
     public event Action<AdminAnswer>? AdminAnswered;
@@ -233,6 +262,35 @@ public sealed class ReplicaLink : IDisposable
     public event Action<HostWarning>? WarningReceived;
 
     /// <summary>
+    /// A private ticket page received from the server.
+    /// </summary>
+    public event Action<TicketPage>? TicketReceived;
+
+    /// <summary>
+    /// Requests a page or acts on a particular ticket.
+    /// </summary>
+    public bool SendTicket(TicketAction action, int id, string text) => SendTicket(action, id, text, "");
+
+    /// <summary>
+    /// Only new requests attach private diagnostics.
+    /// </summary>
+    internal bool SendTicket(TicketAction action, int id, string text, string context)
+    {
+        if (text.Length > TicketPage.Limit) return false;
+
+        lock (_sendGate)
+        {
+            _writer.Reset();
+            _writer.WriteByte((byte)ClientMessage.Ticket);
+            _writer.WriteByte((byte)action);
+            _writer.WriteVarInt(id);
+            _writer.WriteString(text);
+            if (action == TicketAction.Submit) _writer.WriteString(context);
+            return _connection.TrySend(_writer.Written);
+        }
+    }
+
+    /// <summary>
     /// The server's reason, when it refused the hello.
     /// </summary>
     public string? RejectReason { get; private set; }
@@ -246,12 +304,22 @@ public sealed class ReplicaLink : IDisposable
     /// <summary>
     /// The server's greeting (<see cref="ServerMessage.Motd"/>) when it sent one; null otherwise.
     /// </summary>
-    public string? Motd => Volatile.Read(ref _motd);
+    public string? Motd => Volatile.Read(ref _motd)?.Text is { Length: > 0 } text ? text : null;
 
     /// <summary>
-    /// <see cref="Motd"/>'s value.
+    /// Optional verified Discord invite URL from <see cref="ServerMessage.Motd"/>; null when unset.
     /// </summary>
-    string? _motd;
+    public string? DiscordUrl => Volatile.Read(ref _motd)?.DiscordUrl is { Length: > 0 } url ? url : null;
+
+    /// <summary>
+    /// Optional verified Ko-fi URL from <see cref="ServerMessage.Motd"/>; null when unset.
+    /// </summary>
+    public string? KofiUrl => Volatile.Read(ref _motd)?.KofiUrl is { Length: > 0 } url ? url : null;
+
+    /// <summary>
+    /// The received <see cref="ServerMessage.Motd"/> payload.
+    /// </summary>
+    MotdPayload? _motd;
 
     /// <summary>
     /// The server's join rules (<see cref="ServerMessage.ServerRules"/>) when configured; null otherwise.
@@ -304,6 +372,11 @@ public sealed class ReplicaLink : IDisposable
     /// bytes are valid only during the call: decode them there).
     /// </summary>
     public event FrameHandler? FrameApplied;
+
+    /// <summary>
+    /// Raised on the pumping thread after each applied frame with its raw wire bytes and a lazy keyframe builder, for recording multiplayer replays.
+    /// </summary>
+    public event RawFrameHandler? RawFrameApplied;
 
     /// <summary>
     /// Raised on the pumping thread for each answer to a <see cref="SendQuery"/>: the request id, the kind and the reader at the answer's fields (valid
@@ -421,6 +494,9 @@ public sealed class ReplicaLink : IDisposable
                 case ServerMessage.HostResult:
                     HostAnswered?.Invoke((HostRequestKind)_reader.ReadByte(), (HostResult)_reader.ReadByte());
                     return false;
+                case ServerMessage.AdminColour:
+                    _blueAdminName = _reader.ReadByte() != 0;
+                    return false;
                 case ServerMessage.AdminGrant:
                     AdminGranted((AdminAnswer)_reader.ReadByte());
                     return false;
@@ -440,10 +516,13 @@ public sealed class ReplicaLink : IDisposable
                     ChatChannelNoticeReceived?.Invoke(HubProtocol.ReadChatChannelNotice(_reader));
                     return false;
                 case ServerMessage.Motd:
-                    Volatile.Write(ref _motd, _reader.ReadString());
+                    Volatile.Write(ref _motd, HubProtocol.ReadMotd(_reader));
                     return false;
                 case ServerMessage.Voice:
                     VoiceReceived?.Invoke(HubProtocol.ReadServerVoice(_reader));
+                    return false;
+                case ServerMessage.Ticket:
+                    TicketReceived?.Invoke(TicketPage.Read(_reader));
                     return false;
                 case ServerMessage.Warning:
                     WarningReceived?.Invoke(HubProtocol.ReadWarning(_reader));
@@ -512,18 +591,29 @@ public sealed class ReplicaLink : IDisposable
         ApplyMs += System.Diagnostics.Stopwatch.GetElapsedTime(FrameStartedAt).TotalMilliseconds;
         (_failedFrames, _awaitingReset) = (0, false);
         FramesApplied++;
-        TellApplied(Assembler);
+        TellApplied(Assembler, frame, restart);
         return true;
     }
 
     /// <summary>
-    /// Hands the applied frame to <see cref="FrameApplied"/> with its event segments.
+    /// Hands the applied frame to <see cref="FrameApplied"/> and <see cref="RawFrameApplied"/> with its event segments.
     /// </summary>
-    void TellApplied(ReplicaAssembler assembler)
+    void TellApplied(ReplicaAssembler assembler, ReadOnlyMemory<byte> rawFrame, bool restart)
     {
-        if (FrameApplied is not { } handler) return;
+        IReadOnlyList<ReadOnlyMemory<byte>>? events = null;
 
-        handler(assembler.Current!, assembler.Tick, assembler.Epoch, assembler.CopyEventSegments());
+        if (FrameApplied is { } handler)
+        {
+            events = assembler.CopyEventSegments();
+            handler(assembler.Current!, assembler.Tick, assembler.Epoch, events);
+        }
+
+        if (RawFrameApplied is { } rawHandler)
+        {
+            events ??= assembler.CopyEventSegments();
+            var captured = events;
+            rawHandler(rawFrame, assembler.Current!, assembler.Tick, assembler.Epoch, restart, () => assembler.EncodeKeyframe(captured));
+        }
     }
 
     /// <summary>
@@ -715,6 +805,11 @@ public sealed class ReplicaLink : IDisposable
     /// <see cref="AdminAnswered"/>; the host's connection stays an admin's).
     /// </summary>
     public bool SendAdminLogout() => SendBare(ClientMessage.AdminLogout);
+
+    /// <summary>
+    /// Ask the server to change the chat name colour without dropping admin access.
+    /// </summary>
+    public bool ToggleAdminColour() => IsAdmin && SendBare(ClientMessage.ToggleAdminColour);
 
     /// <summary>
     /// The server answered an admin login or logout (pumping thread).

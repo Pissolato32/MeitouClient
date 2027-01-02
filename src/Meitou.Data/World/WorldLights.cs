@@ -117,6 +117,12 @@ public sealed record WorldLight(
     public bool OpenFire { get; init; }
 
     /// <summary>
+    /// The light belongs to a standalone fixture building (an open fire or a <see cref="WorldLights.LightFunction"/> building with no interior
+    /// layout/walls), whose own placement geometry can be excluded from its lamp shadow rays instead of using a wide near-skip.
+    /// </summary>
+    public bool OwnFixture { get; init; }
+
+    /// <summary>
     /// The floor view's hold on a layout object's light, as on its meshes and flame (<see cref="PlacedEffect.Layout"/>); null for a building's own.
     /// </summary>
     public LayoutObjectView? Layout { get; init; }
@@ -126,6 +132,37 @@ public sealed record WorldLight(
     /// layout object's and where no one set it.
     /// </summary>
     public StandingView? Standing { get; init; }
+
+    /// <summary>
+    /// The joints the light turns about (<see cref="PlacedLight.Joints"/>); <see cref="Position"/> and <see cref="Direction"/> are the building's as
+    /// placed, <see cref="Turned"/> gives them turned. Null for a light that stands still.
+    /// </summary>
+    public IReadOnlyList<TurnJoint>? Joints { get; init; }
+
+    /// <summary>
+    /// How far from <see cref="Position"/> the light reaches however its <see cref="Joints"/> turn: its radius, and twice its distance from each of
+    /// them.
+    /// </summary>
+    public float Reach
+    {
+        get
+        {
+            float reach = Radius;
+            if (Joints is { } joints)
+                foreach (var joint in joints) reach += 2 * Vector3.Distance(Position, joint.Pivot);
+
+            return reach;
+        }
+    }
+
+    /// <summary>
+    /// The light moved by <paramref name="turn"/>, a turn in the world: its place and the way it points.
+    /// </summary>
+    public WorldLight Turned(in Matrix4x4 turn) => this with
+    {
+        Position = Vector3.Transform(Position, turn),
+        Direction = Vector3.Normalize(Vector3.TransformNormal(Direction, turn)),
+    };
 
     /// <summary>
     /// The signature before <c>FloorAnchor</c>, kept for code mods built against it (docs/modding.md "API compatibility").
@@ -294,8 +331,9 @@ public static class WorldLights
     {
         var rule = indoors ? WorldLightRule.WhenBuildingOn : WorldLightRule.Night;
         int floor = p.Holder.Type == FcsRecordType.BuildingPart ? p.Holder.GetInt("building floor") : 0;
+        bool ownFixture = p.Owner.GetReferences("interior").Count == 0 && (p.OpenFire || p.Function == LightFunction);
         return FromRecord(p.Light, p.Position, p.Direction, p.Power, rule, p.PlacementId, p.Owner.StringId, interior, floor, powerOn)
-            with { OpenFire = p.OpenFire };
+            with { OpenFire = p.OpenFire, OwnFixture = ownFixture, Joints = p.Joints };
     }
 
     /// <summary>

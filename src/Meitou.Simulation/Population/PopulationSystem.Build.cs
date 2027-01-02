@@ -20,9 +20,10 @@ public sealed partial class PopulationSystem
     #region Building (pure given the seed; safe on another thread)
 
     /// <summary>
-    /// One character of a built squad: its plan and its rolled look (null: none).
+    /// One character of a built squad: its plan and its rolled look (null: none). <paramref name="Copy"/>: another of a unique character that was made
+    /// already, for a later player's start (<see cref="GateUniques"/>).
     /// </summary>
-    internal sealed record BuiltMember(MemberPlan Plan, CharacterAppearance? Appearance);
+    internal sealed record BuiltMember(MemberPlan Plan, CharacterAppearance? Appearance, bool Copy = false);
 
     /// <summary>
     /// A built squad: its plan, where it stands, its faction and its members.
@@ -72,9 +73,10 @@ public sealed partial class PopulationSystem
         {
             HouseResidents(site, faction, factionIndex, seed, walk, squads, homes, playerOwned, admit, customizers, tick);
         }
-        else
+        else if (!_data.HasTownBuildings)
         {
-            // No building data (headless worlds): every entry's squads at spots round the centre (engine choice).
+            // No building data (headless worlds): every entry's squads at spots round the centre (engine choice). With it, a town without a house
+            // makes no resident squad, as the original (FUN_1409370d0, FUN_14092e870).
             for (int e = 0; e < entries.Count; e++)
             {
                 if (_data.Db.Find(entries[e].Id) is not { } record || !SquadFactory.IsTemplate(record)) continue;
@@ -214,13 +216,13 @@ public sealed partial class PopulationSystem
 
     /// <summary>
     /// One squad: its plan from the factory (cut to <paramref name="cap"/> members when above 0, a code mod's spawn) and a rolled look for every
-    /// human member. Pure given its arguments (any thread).
+    /// human member. <paramref name="states"/>: the world states it is gated by (null: <see cref="States"/>). Pure given its arguments (any thread).
     /// </summary>
     BuiltSquad? BuildOne(SquadTemplate template, int townFactionIndex, FactionData? townFaction, ulong key, ulong seed, Vector2 position,
         int cap = 0, SpawnOptions? spawnOverrides = null, int siteIndex = -1, SpawnCustomizers? customizers = null, long tick = 0,
-        SquadPlan? residentPlan = null)
+        SquadPlan? residentPlan = null, IWorldStates? states = null)
     {
-        var plan = residentPlan ?? SquadFactory.Plan(_data.Db, template, _settings.SquadSizeMultiplier, seed, key, States).Capped(cap);
+        var plan = residentPlan ?? SquadFactory.Plan(_data.Db, template, _settings.SquadSizeMultiplier, seed, key, states ?? States).Capped(cap);
         if (plan.TotalMembers == 0) return null;
 
         // The squad's own faction (its template's) wins over the town's (section 4); its members' races are drawn from it, not from the town's

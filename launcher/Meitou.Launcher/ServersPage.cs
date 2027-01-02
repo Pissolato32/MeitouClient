@@ -5,16 +5,16 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Meitou.Join;
 using Meitou.Online;
 
 namespace Meitou.Launcher;
 
 /// <summary>
-/// What the Servers page takes from the window: the shared HTTP client, the version Play starts (null: none installed) and the start of the
-/// game on a server.
+/// What the Servers page takes from the window: the version Play starts (null: none installed) and the start of the game on a server.
 /// </summary>
-sealed record ServersHost(HttpClient Http, Func<string?> PlayedVersion, Func<JoinTarget, string[]?, Task> Join);
+sealed record ServersHost(Func<string?> PlayedVersion, Func<JoinTarget, string[]?, Task> Join);
 
 /// <summary>
 /// The Servers page (docs/launcher.md "Servers"): the public server list (docs/replication.md "Server list") with favorite toggles,
@@ -40,6 +40,12 @@ public sealed class ServersPage : UserControl
     /// Vector icon (16x16 coordinate space) for password-protected servers.
     /// </summary>
     static readonly Geometry LockGeometry = Geometry.Parse("M4.5,7 V5 A3.5,3.5 0 0 1 11.5,5 V7 M3,7 H13 V14 H3 Z");
+
+    /// <summary>
+    /// Shield with a check cut out, matching the game's vector badge.
+    /// </summary>
+    static readonly Geometry ShieldGeometry = Geometry.Parse(
+        "M9,1 L16,3.5 V8 L15,11.5 L13,14 L9,17 L5,14 L3,11.5 L2,8 V3.5 Z M8,12 L13.5,6.5 L12,5 L8,9 L6,7 L4.5,8.5 Z");
 
     /// <summary>
     /// Brass gold for an active star.
@@ -75,6 +81,16 @@ public sealed class ServersPage : UserControl
     /// The search text.
     /// </summary>
     string _search = "";
+
+    /// <summary>
+    /// The address typed in the direct-connect box.
+    /// </summary>
+    string _directAddress = "";
+
+    /// <summary>
+    /// Whether the saved direct-connect address was loaded from <c>meitou.user.json</c>.
+    /// </summary>
+    bool _directAddressLoaded;
 
     /// <summary>
     /// Active filters: hide full servers, hide other versions, favorites only.
@@ -117,13 +133,21 @@ public sealed class ServersPage : UserControl
     Button? _refresh;
 
     /// <summary>
+    /// The direct-connect Join button, enabled when the typed address parses.
+    /// </summary>
+    Button? _directJoin;
+
+    /// <summary>
     /// Connects the page to the window; called once.
     /// </summary>
     internal void Attach(ServersHost host)
     {
         _host = host;
-        _scan = new ServerScan(host.Http);
-        _timer.Tick += (_, _) => ShowServers();
+        _scan = new ServerScan(ServerList.NewReadClient());
+        _timer.Tick += (_, _) =>
+        {
+            if (!RowInUse()) ShowServers();
+        };
     }
 
     /// <summary>
@@ -139,13 +163,18 @@ public sealed class ServersPage : UserControl
     }
 
     /// <summary>
-    /// Loads favorites and recent join times from the shared <c>meitou.user.json</c>.
+    /// Loads favorites, recent join times and the last direct-connect address from the shared <c>meitou.user.json</c>.
     /// </summary>
     void LoadUserState()
     {
         var settings = GameSettings.Load();
         _favorites = new(settings.GetMultiplayerStrings("favorites"), StringComparer.OrdinalIgnoreCase);
         _recent = settings.GetMultiplayerRecent();
+        if (!_directAddressLoaded)
+        {
+            _directAddress = settings.GetMultiplayerString("address");
+            _directAddressLoaded = true;
+        }
     }
 
     /// <summary>
@@ -159,10 +188,38 @@ public sealed class ServersPage : UserControl
     }
 
     /// <summary>
+    /// Records the gateway or verified IP mapping to <paramref name="entry"/>'s stable address, before the game starts and reads it.
+    /// </summary>
+    static void RememberGateway(ServerEntry entry)
+    {
+        var settings = GameSettings.Load();
+        bool changed = false;
+        if (entry.JoinEndpoint != entry.Address)
+        {
+            settings.SetMultiplayerGateway(entry.JoinEndpoint, entry.Address);
+            changed = true;
+        }
+        else if (settings.ClearMultiplayerGateway(entry.Endpoint))
+        {
+            changed = true;
+        }
+
+        if (entry.Gateway is not null && entry.PublicHost is not null)
+        {
+            settings.SetMultiplayerGateway(entry.Endpoint, entry.Address);
+            changed = true;
+        }
+
+        if (changed) settings.Save(settings.Version ?? 1);
+    }
+
+    /// <summary>
     /// Records <paramref name="address"/> as just joined in <c>meitou.user.json</c>.
     /// </summary>
     internal void RememberServer(string address)
     {
+        var entry = _scan?.Servers.FirstOrDefault(server => server.Entry.JoinEndpoint == address || server.Entry.Endpoint == address)?.Entry;
+        address = entry?.Address ?? address;
         _recent[address] = DateTime.UtcNow;
         var settings = GameSettings.Load();
         settings.RememberMultiplayerServer(address);
@@ -203,7 +260,7 @@ public sealed class ServersPage : UserControl
     }
 
     /// <summary>
-    /// The page's whole content: the header, the search box with the filters and Refresh, and the table.
+    /// The page's whole content: the header, the search box with the filters and Refresh, the direct-connect bar, and the table.
     /// </summary>
     void Rebuild()
     {
@@ -223,13 +280,78 @@ public sealed class ServersPage : UserControl
         tools.Margin = new(0, 0, 12, 10);
         DockPanel.SetDock(tools, Dock.Top);
 
+        var direct = DirectConnectBar();
+        direct.Margin = new(0, 0, 12, 10);
+        DockPanel.SetDock(direct, Dock.Top);
+
         DockPanel.SetDock(headerBar, Dock.Top);
         var page = new DockPanel();
         page.Children.Add(headerBar);
         page.Children.Add(tools);
+        page.Children.Add(direct);
         page.Children.Add(new Border { Classes = { "table" }, Margin = new(0, 0, 12, 6), Child = table });
         Content = page;
         ShowServers();
+    }
+
+    /// <summary>
+    /// The direct-connect row: an address input (<c>host:port</c>, <c>udp://</c>, bare host or invite link) and Join beside it.
+    /// </summary>
+    StackPanel DirectConnectBar()
+    {
+        var address = new TextBox
+        {
+            Text = _directAddress,
+            PlaceholderText = Tr("Direct connect (host:port)"),
+            Width = 320,
+            MaxLength = 300,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _directJoin = new Button
+        {
+            Content = Tr("Join"),
+            VerticalAlignment = VerticalAlignment.Center,
+            IsEnabled = JoinParser.TryParseDirectConnect(_directAddress, out _),
+        };
+        address.TextChanged += (_, _) =>
+        {
+            _directAddress = address.Text ?? "";
+            _directJoin.IsEnabled = JoinParser.TryParseDirectConnect(_directAddress, out _);
+        };
+        address.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+
+            e.Handled = true;
+            _ = JoinDirectAsync();
+        };
+        _directJoin.Click += (_, _) => _ = JoinDirectAsync();
+
+        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { address, _directJoin } };
+    }
+
+    /// <summary>
+    /// Starts the game directly on the address in the direct-connect box, remembering it in <c>meitou.user.json</c>.
+    /// </summary>
+    async Task JoinDirectAsync()
+    {
+        if (_host is not { } host || _directJoin is { IsEnabled: false }) return;
+        if (!JoinParser.TryParseDirectConnect(_directAddress, out var target)) return;
+
+        if (_directJoin is not null) _directJoin.IsEnabled = false;
+        try
+        {
+            var settings = GameSettings.Load();
+            settings.SetMultiplayerString("address", _directAddress.Trim());
+            if (!target.IsLobby) settings.ClearMultiplayerGateway(target.HostAndPort);
+            settings.Save(settings.Version ?? 1);
+
+            await host.Join(target, null);
+        }
+        finally
+        {
+            if (_directJoin is not null) _directJoin.IsEnabled = JoinParser.TryParseDirectConnect(_directAddress, out _);
+        }
     }
 
     /// <summary>
@@ -289,13 +411,18 @@ public sealed class ServersPage : UserControl
     }
 
     /// <summary>
-    /// Toggles favorite state for <paramref name="address"/>, persists it and refreshes rows.
+    /// Toggles favorite state for <paramref name="entry"/>, persists it and refreshes rows.
     /// </summary>
-    void ToggleFavorite(string address)
+    void ToggleFavorite(ServerEntry entry)
     {
-        if (!_favorites.Remove(address)) _favorites.Add(address);
+        entry.ToggleFavorite(_favorites.Contains, Toggle);
         SaveUserState();
         ShowServers();
+
+        void Toggle(string address)
+        {
+            if (!_favorites.Remove(address)) _favorites.Add(address);
+        }
     }
 
     #endregion
@@ -326,9 +453,17 @@ public sealed class ServersPage : UserControl
     }
 
     /// <summary>
+    /// Whether the player is at one of the rows' buttons: over or pressing it, waiting for the Join it began, or reading its popup. Drawing the
+    /// rows again would take that button away, so the timer waits (a click is a press and a release on the same button).
+    /// </summary>
+    bool RowInUse() => _rows is not null && _rows.GetVisualDescendants().OfType<Button>()
+        .Any(button => button.IsPointerOver || button.IsPressed || !button.IsEnabled || button.Flyout is { IsOpen: true });
+
+    /// <summary>
     /// When <paramref name="server"/> was last joined (UTC), or null if never joined.
     /// </summary>
-    DateTime? LastJoinedUtc(ScannedServer server) => _recent.TryGetValue(server.Entry.Address, out var utc) ? utc : null;
+    DateTime? LastJoinedUtc(ScannedServer server) =>
+        server.Entry.LastJoined(address => _recent.TryGetValue(address, out var utc) ? utc : null);
 
     /// <summary>
     /// The line beside the title: that the list is being read, why it could not be, or how many servers and players it has.
@@ -400,7 +535,7 @@ public sealed class ServersPage : UserControl
         bool fav = IsFavorite(server);
         var mods = new ServerMods(server);
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(Columns), Margin = new(12, 5) };
-        grid.Children.Add(RowIcons(server.Entry.Address, fav));
+        grid.Children.Add(RowIcons(server.Entry, fav));
 
         var name = NameCell(server);
         grid.Children.Add(name);
@@ -422,56 +557,63 @@ public sealed class ServersPage : UserControl
     /// <summary>
     /// Favorite toggle in column 0.
     /// </summary>
-    StackPanel RowIcons(string address, bool favorite)
+    StackPanel RowIcons(ServerEntry entry, bool favorite)
     {
         var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        panel.Children.Add(IconToggle(StarGeometry, favorite, favorite ? Tr("Remove favorite") : Tr("Favorite"), () => ToggleFavorite(address)));
+        panel.Children.Add(IconToggle(StarGeometry, favorite, favorite ? Tr("Remove favorite") : Tr("Favorite"), () => ToggleFavorite(entry)));
         Grid.SetColumn(panel, 0);
         return panel;
     }
 
     /// <summary>
-    /// Server name cell in column 1, prefixed with a padlock icon when the server requires a join password.
+    /// Keep the address tooltip on the name and reserve space for each badge before trimming the text.
     /// </summary>
     static Control NameCell(ScannedServer server)
     {
+        var panel = new DockPanel { Margin = new(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+        if (server.IsOfficial) panel.Children.Add(NameIcon(ShieldGeometry, 18, Tr(ScannedServer.OfficialTooltip), filled: true));
+        if (server.Info.PasswordRequired) panel.Children.Add(NameIcon(LockGeometry, 12, Tr("Password required"), filled: false));
+
         var text = new TextBlock
         {
             Classes = { "name" },
-            Text = server.Info.Name,
+            Text = server.DisplayName,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        if (!server.Info.PasswordRequired)
-        {
-            text.Margin = new(0, 0, 10, 0);
-            ToolTip.SetTip(text, server.Entry.Address);
-            Grid.SetColumn(text, 1);
-            return text;
-        }
-
-        var lockIcon = new Avalonia.Controls.Shapes.Path
-        {
-            Data = LockGeometry,
-            Width = 12,
-            Height = 12,
-            Stretch = Stretch.Uniform,
-            Stroke = ActiveIconBrush,
-            StrokeThickness = 1.4,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        ToolTip.SetTip(lockIcon, Tr("Password required"));
-        var panel = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            Margin = new(0, 0, 10, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Children = { lockIcon, text },
-        };
-        ToolTip.SetTip(panel, server.Entry.Address);
+        ToolTip.SetTip(text, server.Entry.Address);
+        panel.Children.Add(text);
         Grid.SetColumn(panel, 1);
+
         return panel;
+    }
+
+    /// <summary>
+    /// An icon before the server name with its own rectangular hover area, including the check cutout.
+    /// </summary>
+    static Control NameIcon(Geometry data, double size, string tooltip, bool filled)
+    {
+        var icon = new Avalonia.Controls.Shapes.Path
+        {
+            Data = data,
+            Width = size,
+            Height = size,
+            Stretch = Stretch.Uniform,
+            Fill = filled ? ActiveIconBrush : null,
+            Stroke = filled ? null : ActiveIconBrush,
+            StrokeThickness = filled ? 0 : 1.4,
+        };
+        var box = new Border
+        {
+            Child = icon,
+            Background = Brushes.Transparent,
+            Margin = new(0, 0, 6, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DockPanel.SetDock(box, Dock.Left);
+        ToolTip.SetTip(box, tooltip);
+
+        return box;
     }
 
     /// <summary>
@@ -507,7 +649,7 @@ public sealed class ServersPage : UserControl
     /// <summary>
     /// Favorites lead every sort and supply the favorites filter.
     /// </summary>
-    bool IsFavorite(ScannedServer server) => _favorites.Contains(server.Entry.Address);
+    bool IsFavorite(ScannedServer server) => server.Entry.IsFavorite(_favorites.Contains);
 
     /// <summary>
     /// Click the count or info glyph to read the server's load order in a dismissible popup.
@@ -562,12 +704,13 @@ public sealed class ServersPage : UserControl
         Grid.SetColumn(join, 8);
         join.Click += async (_, _) =>
         {
-            if (_host is not { } host || JoinTarget.ForAddress(server.Entry.Host, server.Entry.Port) is not { } target) return;
+            if (_host is not { } host || JoinTarget.ForAddress(server.Entry.JoinHost, server.Entry.Port) is not { } target) return;
 
             join.IsEnabled = false;
             var names = await mods.ReadAsync();
             join.IsEnabled = true;
 
+            RememberGateway(server.Entry);
             await host.Join(target, names);
         };
         return join;

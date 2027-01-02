@@ -44,7 +44,10 @@ holy 400, slavers 600, shek 350, `empire SW override` towns 500, swamper 100.
 **Observed** town market factor starts uniform[1-m,1+m), m0.3, then clamps against global-town
 factors/default1 within distance/1e6*m*10. Actual setup-list membership/order remains unknown;
 save factors span0.7..1.3. Only generic items use market factors; save v0=trunc(factor*10000),
-load /10000, accepting legacy goods-key layout (**Verified**).
+load /10000, accepting legacy goods-key layout (**Verified**). A town's saved factors stand over a load, and a town state without a list gets rolled
+ones (**Observed**, 1.0.65 with the harness: the trade goods shop of Stack asks the same for all its 22 kinds of goods after a save, a restart and a
+load). Meitou: `MarketFactors.Load` / `Write`; a loaded list is saved again as it is, and a town or item without a saved factor keeps the one rolled
+from the world seed (the item is an engine choice). An import drops the lists.
 
 **Item construction** (**Verified**, `FUN_14075faf0`; container `FUN_140763810`; `ItemInfo.From`, `ItemFactory.Make`): max charges = record `charges`, lifted to 1 when below 1 (K = 1.0f,
 `.rdata`). Current charges start at 1 and are set to the max for an ITEM only. Item function (saved, `FUN_1407609e0`): WEAPON 5, ARMOUR 6, CONTAINER 4 (set after the base
@@ -88,7 +91,8 @@ source stands in such a town (#1378). Between an open loot and a character other
 bar and trades with the barman; Beep's portrait clicked during the trade shows Beep's window beside the trader's, an item dragged from it to the trader sells for 27 and
 dragged back buys for 27). Meitou: an open trade passes to a knocked-out player character within 1000 whose window is used and stays with them, so stock dragged
 or right-clicked into that window is bought and their goods sell (`TradeSystem.Trades`, `Parties`; `HeldItems.KeepHeld` keeps a stock lift for them); opening a trade
-needs a conscious one, and a dead one does not trade.
+needs a conscious one, and a dead one does not trade. A container's window (`ContainerAccess.ContainerFor`) likewise serves a
+knocked-out, imprisoned or carried character in reach of it.
 
 Which windows trade (**Observed**, `FUN_14070ff10`, asked by the drop `FUN_140715560` and the right click `FUN_140714a20`): a move is a sale or a purchase when one
 of its two windows was opened by the trade (`FUN_1407918a0` flags the customer's and the trader's, `FUN_14070f2a0`) and not both are the player's. So the window of a
@@ -162,8 +166,10 @@ character: within `HeldItems.GiveRange` 1000 of its window's owner, `StealRange`
 - The context menu's pick-up verb tests "not a trader" with `FUN_1405cff70` itself (`FUN_140796f80`, **Verified**), so any member of a trader squad counts, guards included. Meitou: `World.VerbFactsOf` reads the squad template's `is trader`.
 - Shop squads with no such member (8 in the probe load order: bank, armory UC, holy Armoury, holy General storage, farm shop UC, Crab Man Shop, Shop bar black desert, Cannibal
   hunter hq) cannot be bought from in the original either (**Observed**, owner's play); their stock is only in their home's containers.
-- **Wages** (CHARACTER `wages`, 108 non-zero; `Character::giveBirth`, **Verified**; `GameWorld::dailyUpdates` `0x140786900` is an empty `ret` and `Character::dailyUpdate` `0x1405d2790` has no callers in 1.0.68): a character not of the player's faction with wages >= 1 *sets* its squad's money to them
-  when made (the last waged member wins). "Made" is a character born without saved state: `giveBirth` (`FUN_14062b210`) skips the wages, like the bounty
+- **Wages** (CHARACTER `wages`, 108 non-zero; `Character::giveBirth`; `GameWorld::dailyUpdates` `0x140786900` is an empty `ret` and `Character::dailyUpdate` `0x1405d2790` has no callers in 1.0.68): a character not of the player's faction *sets* its squad's money to them
+  when made, to 0 too, so the last one made (leader, squad, squad2, then animals) decides (**Verified**, 1.0.65 live, the squad's money read from memory: `Caravan` and `Caravan NW`, whose Pack Beasts come last, 0; `Bounty hunters
+  wandering between towns` 0 in the 4 that rolled a Bonedog, 2000 in the 4 without; `Police small` and `Holy Army Patrol`, a waged leader and unwaged men, 0; `Slaver caravan`, waged guards last, 2500; The Hub's own mercenaries, an unwaged
+  Mercenary Heavy last, 0). "Made" is a character born without saved state: `giveBirth` (`FUN_14062b210`) skips the wages, like the bounty
   roll and `slave`, when it is given one (**Observed**, decompile), so a character coming back from a save or from out of the world keeps its squad's purse. Meitou
   (`SquadWages.Pay`, run by `TradeSystem`): once for a squad first seen after the system's first pass unless it is `Squad.Restored`; the pass runs before the shop fills, as `giveBirth` precedes a new shop's first fill, whose purse replaces the wages (`FUN_14095b210` sets the platoon's money `+0x88`, **Verified**: a "Shop Guard" (wages 2000) does not leave its trader with 2000, and day rollovers do not overwrite shop purses, #2574).
 - **Spawn money** (CHARACTER `money item prob` / `min` / `max`; `RootObjectFactory::process`, **Verified**): a newly made non-player character gets money items worth U[min, max]
@@ -236,7 +242,7 @@ Goal 118/119 shoppers: the sale is `FUN_14074a630`, called by [`FUN_1409a14b0`](
   Score: 0 when the lock level is above 0 and the item's value is below 10 x the level (not for a money item); else level + 1, for an ITEM container as it is without a
   list, + 150 for a listed item, 0 for an unlisted one; for a container of another type x 1.5 for an item of that record type, else 0; x 100 for a money item (`item function` 14).
   Each later item: the whole list is shuffled again and the item goes into the first that takes it. "Takes" (`FUN_140954480`) is the section's own test
-  ([by hand](buildings-production.md): a WEAPON-limited container only weapons, a listed one only its list), topping up stacks first, then the first free cell row by row. What fits
+  ([by hand](buildings-production.md): a WEAPON-limited container only weapons, an ARMOUR-limited one only armour, a listed one only its list), topping up stacks first, then the first free cell row by row. What fits
   nowhere is destroyed; a stack a container took only part of goes on with the rest to the next one (the placing loops stop only once the item itself is in an
   inventory, its `+0xd8`); then each container holding something is locked. So cheap goods never score
   for a locked container and a Weapon Cabinet ends up with the weapons only. Meitou `HomeStock.Spread` returns what went in, the purse's value.
@@ -343,7 +349,7 @@ town not owned by the player that has a building in a zone made for the first ti
    destroyed (debug log "[Town] Artifact '<name>' has no building to be put in. Value: <v>").
 4. In each building given items, its containers are its interior objects of function 2, 9 or 13 with an inventory: each one's first section is emptied (items destroyed, unique ones
    too), and they are ordered by their lock's level, highest first. The building's items, highest value first, go one by one into a container picked by `uniform_int` among the
-   first 1, 2, 4, ... (doubling per item, at most all); one that does not fit tries the others in an order shuffled (MSVC 2010 `random_shuffle`) by a copy of the generator taken
+   first 1, 2, 4, ... (doubling per item, at most all); one its list or type refuses ([Storage](buildings-production.md)) or that does not fit tries the others in an order shuffled (MSVC 2010 `random_shuffle`) by a copy of the generator taken
    after step 3. Then each container holding something is locked. What is placed nowhere is destroyed.
 
 Ties (equal base values, item values or lock levels) and the order in which the buildings draw follow memory addresses.
@@ -521,9 +527,11 @@ with the amount and no faction row, and has the entry until it expires or the ga
   stamped with the time) the long-term tag 1 MY_INTRUDER ([dialogue](dialogue.md#enums), DC 23); no base-game line reads that tag
   (**Verified** by probe). Not tested when the witness regards the target as an enemy (Character `vfunc 125`, in the caller) or as friendly
   (`vfunc 126`), when the target is in a code-0xb place (outdoors), is an animal, or holds a live access pass. The **access pass** (BountyManager
-  at Character `+0xf0`: `+0x138` the faction, `+0x140` the expiry; names from KenshiLib, **Observed**) is never given: the Character constructor
-  (`FUN_1406223f0`) zeroes it, and its only setter `giveAccessPass` (`FUN_140337c20`) has no caller (**Verified**, a rel32, rip-relative,
-  pointer and image-relative scan of 1.0.68 `kenshi_x64.exe` finds only its unreferenced jump thunk), so the test always passes. Two cases:
+  at Character `+0xf0`: `+0x138` the faction, `+0x140` the expiry; names from KenshiLib, **Observed**) comes from a release only: `Task_ReleasePrisoner`
+  `FUN_1403570a0` writes both for every prisoner it lets out, the releaser's faction and now + 1.0 game hour (`giveAccessPass`
+  `FUN_140337c20` built into it; the function itself has no caller), and the test (`hasAccessPass`, `FUN_140851ae0`) does not read the faction, so
+  for that hour nobody calls the freed prisoner a trespasser or an intruder (the two routines below test it too; **Verified**, decompile). The ledger's savers do not write it; Meitou keeps it over a
+  save (`meitou access pass`, engine choice). Meitou `CharacterCold.AccessPassUntil`, `CrimeSystem.Trespasses`. Two cases:
   the **resident** case (the target is in the witness's own home, ownerships `+0x38`): never a target chained to the witness
   (`FUN_14032e1e0`: target `+0x320` "chained mode" and the chain's hand id = the witness's), nor one of the witness's ownership town (`+0x30`;
   none for both counts as the same) of NPC class 1, 2 or 5; else the residents' **"house locked"** flag (the witness's platoon AI `+0xe8`,
@@ -535,8 +543,8 @@ with the amount and no faction row, and has the entry until it expires or the ga
   event 17 and MY_INTRUDER without a crime at any target (not only the player's) standing in the witness's ownership town (status `+0x88`)
   inside its walls (`amInsideTownWalls` not 0), when that town is not public (Town vfunc `0x298` `isPublic`: a Town's `+0x380`, from TOWN
   `is public`, player towns 0; TownBase, Nest and TownNull 1), the target is no slave (state 1), does not look like one (`FUN_1405a6bb0`) and
-  is not caged. `FUN_1408525c0` cuts in event 9 at a player character standing in the witness's home that is not public, not chained to it,
-  not friendly, no animal and in no bed or cage. Each ends the reaction ([sight](dialogue.md#ambient-conversations)). **Verified** (probe of
+  is not caged and holds no live access pass. `FUN_1408525c0` cuts in event 9 at a player character standing in the witness's home that is not public, not chained to it,
+  not friendly, no animal, in no bed or cage and without a live access pass. Each ends the reaction ([sight](dialogue.md#ambient-conversations)). **Verified** (probe of
   the base data): 36 TOWN records have `is public` false (Black Dog HQ, Cannibal Village, Tengu's Vault, Watchtower, Fort Mirage, ...), 310 true.
   Meitou: `SightCrimes`, `CrimeSystem.Trespasses` (the designation from the building record). What follows is the
   event-17 lines' data (**Verified** by probe: "Intruder!" with DA 6, "Leave my abode" with DA 12 then DA 33/34, "/GUARDS/!" with DA 33).
@@ -606,16 +614,22 @@ arrested, attacking them is still no crime, and the turn-in line is still offere
   (non-`+0x40` player faction), the prisoner says `EV_UNLOCK_MY_CAGE_OR_SHACKLES`. In those two cases the prisoner gets 133
   `GET_OUT_OF_CAGE_LEGIT` (queue cleared; **Verified**, disassembly of the call), which finds the hold cleared by the release that follows and does nothing ([locks](locks.md#cages-and-beds); so the release writes
   no escaped flag, **Verified**). Meitou `LockSystem.FreeBy` does the mark and both events for the Set Free walk and the goal-211 rounds alike (the mark is set for every prisoner, a kidnapped one included, **Verified** `FUN_1403570a0`: byte `+0xea` set with no test; the status update clears it outside towns). Always: the restraint is freed; "{1} has been released from prison." for a player-faction prisoner of status type 0 (not a slave, `FUN_1405c8aa0`; **Verified**). Only this task posts it: bail, trade, recruiting and liberators do not (Meitou `FixtureRegistry.Release` with `jailer`).
-  **Verified** (1.0.68, `FUN_1403570a0`, `FUN_140859680`, `FUN_140852350`): release grants no access pass. The trespass rules in 11.2
-  still apply to a freed character inside a locked home. **Observed** on a Meitou server in Heng after midnight: the same officer gave event 46
-  and then event 17 to the released player 29 ticks later.
+  The prisoner's squad drops its TEMP_ENEMY tags on everyone (`FUN_140671e70`), the releaser's squad every short-term tag on the prisoner
+  (`FUN_1406787d0`), and the prisoner gets an access pass of one game hour, so a jail
+  whose residents have locked up does not charge it with Trespassing on its way out ([11.2](#112-how-a-bounty-is-gained)) (**Verified**, `FUN_1403570a0`).
   Meitou **Release outside locked jails** (`FixJailExit`, on by default): on release by the jail's booking faction or bail,
   a non-slave player character steps outside the first door of an NPC jail if the residents consider it locked or all doors block paths.
   The ordinary cage exit applies if the door has no geometry or no landing is found. Locks and access rules are unchanged.
+- **Caged by oneself** (**Verified**, `FUN_140358040`, `FUN_1408cf3c0`, `FUN_140854d10`): a wanted character that gets into a cage itself has no
+  sentence, so it counts as served and the jailer lets it out, erasing its bounty; the crime it did is still pending until its timer runs out, and
+  a witness that sees it before then has it arrested again (#4206).
 - **Bail** (dialogue action 43 `CHOOSE_PRISONER_BAIL` opens `CharacterTrading_PrisonerBailout` `FUN_1406ab890`, "Pay Bounty", **Observed**): the list
   is the living occupants of `BF_CAGE` furniture in the speaker's home town's buildings that are player-faction, or not hostile to
   the speaker under further tests (`FUN_1405995d0`, `FUN_140599590`, `FUN_14059a920 < 36`; Meitou `ArrestSystem.BailOffers` matches the cage building's town site, no radius: Rebirth's police station is ~1300 from the town centre, #1966). Price `2 * bounty` with a zero faction,
   which through the cage rule of 11.2 is the jail's booking faction; at least 2000 when the prisoner is not of the player's faction.
+  **Observed** (`FUN_1406ab890`, 1.0.68 decompile, confirm caption at `1416ffcd8`): the [character trading window](ui-screens.md#6-inventory-trade-dialogue-build)
+  has a "Pay" button. Each portrait row has the two [slave buying](#12-slaves-prisoners-animals) stat panels with Faction above Strength.
+  The handler appends the lines five times. Meitou shows each once.
   Paying (`FUN_1406ae170`) leaves the cage locked (unlike the buy it writes no cage lock, and neither 133's leave `FUN_1403554b0` nor the hold clear `FUN_140330600` touches one; **Verified** by decompile), erases the jail's entry (`FUN_1408539f0(ledger, 0)`), sets `+0xea = 1` (freed: [perception](perception.md#sense-tags-who-is-an-enemy), Meitou `Freed`), splits it from a squad of more than one into a new squad of the old one's template, a player's character too (`FUN_1405ce4e0`, as the buy in [12](#12-slaves-prisoners-animals); **Verified**), the prisoner says
   `EV_BOUGHT_ME_FROM_SLAVERY` (event 51, `FUN_140684990` with the payer, the conversation's player character, as target; **Verified**), its worn locked shackles are unlocked, still worn (`FUN_1405c8a10`, lock byte `+0x20` = 0, as the buy; **Verified**), and it gets 133 `GET_OUT_OF_CAGE_LEGIT` (**Verified**, `FUN_1405d20d0(prisoner, 0, 0x85, 0)` unconditionally; one whose event call returned 0, who could not speak, first gets 128 `RETREAT_HOMETOWN`);
   its squad's memory also takes the payer as FREED_ME (long tag 3, `FUN_140673930`; **Verified**), for every freed prisoner whose character resolved. Meitou: `ArrestSystem.Bail`
@@ -749,10 +763,10 @@ decompile's `DialogActionEnum` / `DialogConditionEnum` / `EventTriggerEnum`, com
   arm cannot carry gets no lift (68 needs state 80, [ai-tasks](ai-tasks.md) "Arrest chain").
 - **Caging** (goals 112 / 281 "Find and put in cage", subtask 108 `PUT_IN_CAGE`): desire `FUN_1405a1140` (0 unless carrying;
   0.1 / 0.5 / 1.4 / 2.0 by status, death and bounty tests in `FUN_1405a0f10`); cage finder `FUN_1408d0770(ai, wantFree 1, function 8)`
-  over the candidates `FUN_1408cbea0` gathers (interiors included): the town in the character's status (`+0x88`), else its faction's nearest town (`FUN_140927f10`, nest markers left out) when within squared `DAT_14172dd88` = 1.5625e7, the top-level buildings within that town's radius x `DAT_1416b1640` = 1.1 of its position (`FUN_140a00690`, each passing `canIUseThisBuilding` with no character and no parent, so the `isPublic` branch does not fire on the host house: only own faction, occupied town, squad's home town or ally passes, before `FUN_1408d0770` unpacks `interior` `+0x1f0`; only complete ones), plus those of the home building's town when it differs; with no town at all every zone is searched, i.e. every building (**Verified**): usable (`FUN_140621230`, `Ownerships::canIUseThisBuilding`, full rule in [locks](locks.md#beds); **Verified** by decompile), not reserved, free; weight
+  over the candidates `FUN_1408cbea0` gathers (interiors included): the town in the character's status (`+0x88`), else its faction's nearest town (`FUN_140927f10`, nest markers left out) when within squared `DAT_14172dd88` = 1.5625e7, the buildings within that town's radius x `DAT_1416b1640` = 1.1 of its position, interior furniture among them as objects of their own (`FUN_140a00690`, each passing `canIUseThisBuilding` with no character; only complete ones), plus those of the home building's town when it differs; with no town at all every zone is searched, i.e. every building (**Verified**): usable (`FUN_140621230`, `Ownerships::canIUseThisBuilding`, full rule in [locks](locks.md#beds); **Verified** by decompile), not reserved, free; weight
   `clamp(1 - d^2 / 4608^2, 1e-5, 1)`, x100 if the cage is of the carrier's faction (any other must be usable or is skipped), x100 if in the
-  carrier's home (the squad's Ownerships home), x1e-5 for a law-enforcement carrier when the cage stands inside a building that is not public (`isPublic`); the **highest** weight wins (**Verified**, `FUN_1408d0770`). A cage of another faction that passes the usable test thus weighs a hundredth of the carrier's own, so a town's guards fill their faction's cages first and a slave shop's, which are its residents' ([building owner](factions-squads-towns.md#town-residents)), only after. **Observed** (Kenshi harness, Sho-Battai, the Slave Shop not United Cities'): of two rebel squads spawned within 300 of the Slave Shop and downed by the town, five rebels ended in cages of the Police Station Tower, about 1100 away, and none in the shop's; a gate guard was seen carrying one beside the shop (#1026).
-  Meitou: `FixtureRegistry.FindCage` with `CanUseGathered` (the host house test of `FUN_140a00690` plus `CanUse` on the cage itself, #1923: roaming Manhunters in Sho-Battai skip the neutral United Cities Police Station and use the allied Slave Traders' Slave Shop; all callers: arrests, bounty cagings, kidnapping, town duty; a player character's automatic pick skips `CanUseGathered`, as it is the AI's Ownerships test: engine reading) and, for guard arrests, kidnapping and town duty, `CageCandidates` (the gatherer's town rule over the held status town, `AiSystem.HeldStatusTown`, a standing nest included at radius 625: a Fog Prince in its nest eats only on its poles, #2642; the player's put-in-cage order keeps its own range); every caller passes the squad's home (`FixtureRegistry.HomeOf`) for the x100; a building's public flag is its state's `is public day`, public when absent.
+  carrier's home (the squad's Ownerships home), x1e-5 for a law-enforcement carrier when the cage stands inside a building that is not public (`isPublic`); the **highest** weight wins (**Verified**, `FUN_1408d0770`). A cage of another faction that passes the usable test thus weighs a hundredth of the carrier's own, so a town's guards fill their faction's cages first and a slave shop's, which are its residents' ([building owner](factions-squads-towns.md#town-residents)), only after. **Observed** (Kenshi harness, Sho-Battai, the Slave Shop not United Cities'): of two rebel squads spawned within 300 of the Slave Shop and downed by the town, five rebels ended in cages of the Police Station Tower, about 1100 away, and none in the shop's; a gate guard was seen carrying one beside the shop (#1026). A neutral faction's public house serves too (**Observed**, saves loaded in the original): slavers with three captives at Rebirth, relation 0 to the Holy Nation, carried them to the three nearest cages of its public HQ (#4890), and a Manhunter in Sho-Battai locked its captive in the neutral Police Station (#1923).
+  Meitou: `FixtureRegistry.FindCage` with `CanUse` (all callers: arrests, bounty cagings, kidnapping, town duty; a player character's automatic pick skips it, as it is the AI's Ownerships test: engine reading) and, for guard arrests, kidnapping and town duty, `CageCandidates` (the gatherer's town rule over the held status town, `AiSystem.HeldStatusTown`, a standing nest included at radius 625: a Fog Prince in its nest eats only on its poles, #2642; the player's put-in-cage order keeps its own range); every caller passes the squad's home (`FixtureRegistry.HomeOf`) for the x100; a building's public flag is its state's `is public day`, public when absent.
   No free cage: the finder returns nothing.
 
 ### 11.8 Bounty spotting and bounty hunters
@@ -836,7 +850,7 @@ holding the slaver, the customer, the character list and val0.
   (DC 16, 260), so a slave bought from a pen far from the slaver says nothing and its new squad's AI goes on: for the base pens' "slaves 3-7" template, package
   "Slave only squad" (172 finds no cage without an owner; rebirth.mod's 127 Go Home (Run away)) (**Observed**, issue #1017). The split's platoon has no home town (its Ownerships
   `+0x30` stays null: `FUN_1407cb9d0`, no save record, **Verified**), so 127 is wanted wherever it stands and runs it to the gate of the nearest town its faction owns or lives
-  in, the pen's town when its slave squads are housed there ([127](ai-tasks.md#town-goals)); the last slave of a pen is not split (`FUN_1405ce4e0` returns for a
+  in ([127](ai-tasks.md#town-goals)), not the pen's town for its slaves (a slaver's slaves are no residents, [state 95](ai-tasks.md#statetype-ids)); the last slave of a pen is not split (`FUN_1405ce4e0` returns for a
   platoon of one, **Verified** by decompile) and stays in the pen's squad (issue #1386). Then the total is taken from the player faction's money (refused without deduction when it has less; the result is ignored);
   nothing is paid to the slaver.
 - The window's gate (`FUN_1407281c0`) makes such a shortfall unreachable: confirm is enabled only with a row ticked and the total within the buyer's money (the slaver's when
@@ -864,8 +878,6 @@ Meitou's reading: [simulation, slave trading](../simulation.md#arrest-and-jail).
   If it were, its distance to itself is 0, the spread `w` is 0 and its own `p` is 1.0, which would force every factor to 1.0 and
   make the feature inert; so either the town is added after setup or something not yet seen intervenes. The order of the list
   decides which neighbours have factors already.
-- **Whether `Zones_TownSetup` runs on a save load** and, if so, whether the saved `trade goods` factors (section 7.2, saved by `FUN_140376b80`,
-  loaded by `FUN_1403715c0`) overwrite or are overwritten by a fresh roll. (That the factors are saved is settled.)
 - **Arrest and jail gaps** (11.5, 11.7, 11.8): what a guard carrying a captive does when no cage is free (`CAGES_ARE_ALL_FULL` 97 is
   registered but no TaskData row uses it); how `+0x110` decays;
   whether NPC bounty hunters ever cage or hand in a captive.

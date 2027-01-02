@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Numerics;
 using Meitou.Data.World;
+using Meitou.Simulation.Player;
 using Meitou.Simulation.Replication.Protocol;
 using Meitou.Simulation.Replication.Transport;
 
@@ -12,7 +13,7 @@ namespace Meitou.Simulation.Replication.Hub;
 /// <see cref="HubChat"/>), and the drop of connections that closed, stalled or went quiet.
 /// </summary>
 sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, HubReplies replies, HubHost host, HubAdmins admins,
-    HubModeration moderation, HubRules rules, HubChat chat, HubChatChannels chatChannels, HubVoice voice)
+    HubModeration moderation, HubRules rules, HubChat chat, HubChatChannels chatChannels, HubVoice voice, HubTickets tickets)
 {
     #region Connections
 
@@ -42,14 +43,33 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
     IReadOnlyList<HubClient> _clients = [];
 
     /// <summary>
-    /// Takes the connections that were made since the last pump; one beyond <see cref="HubSettings.MaxClients"/> is refused and closed.
+    /// Optional dedicated operator feed of admin actions accepted from connected clients on the tick thread.
+    /// </summary>
+    internal Action<AdminAuditEvent>? AdminAction { get; set; }
+
+    /// <summary>
+    /// Accepts a batch within the total or pending connection budget. Count unseated clients only once, on the first arrival.
     /// </summary>
     public void Accept(IListener listener, List<HubClient> clients)
     {
-        while (listener.TryAccept(out var connection))
+        int remaining = settings.MaxClients > 0 ? settings.MaxClients - clients.Count : int.MaxValue;
+        for (int i = 0; i < IListener.MaxPending && listener.TryAccept(out var connection); i++)
         {
-            if (settings.MaxClients > 0 && clients.Count >= settings.MaxClients) connection.Close(HubProtocol.ServerFullRefusal);
-            else clients.Add(new HubClient(connection));
+            if (i == 0 && settings.MaxUnseated > 0)
+            {
+                int pending = clients.Count(c => c.Seat is null);
+                remaining = Math.Min(remaining, settings.MaxUnseated - pending);
+            }
+
+            if (remaining <= 0)
+            {
+                connection.Close(HubProtocol.LoginQueueFullRefusal);
+                connection.Dispose();
+                continue;
+            }
+
+            remaining--;
+            clients.Add(new HubClient(connection));
         }
     }
 
@@ -74,9 +94,9 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
             }
 
             bool wasSeated = client.Seat is { AwaitingRules: false };
+            if (client.CountedJoin) stats.Activity.Disconnect();
             clients.RemoveAt(i);
             connection.Dispose();
-            if (client.MemberId is { } memberId && !clients.Any(c => c.MemberId == memberId)) world.Players.ClearAwaitingRules(memberId);
             LeaveSeat(world, client, clients);
             if (wasSeated) anyLeftSeat = true;
         }
@@ -85,13 +105,24 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
     }
 
     /// <summary>
+    /// Clear a member's pending rules only after its last connection leaves, even when it never got a seat.
     /// The seat of a client that is gone is marked <see cref="Player.PlayerSeat.Away"/> and stops looking anywhere (so the simulation no longer keeps
     /// what is round its view at full rate and its faction can fall asleep), unless another connection holds the seat now. The players are told it
     /// left when they were told it joined. A faction nobody plays any more sits down (<see cref="AwayRest"/>).
     /// </summary>
     static void LeaveSeat(World world, HubClient client, List<HubClient> rest)
     {
-        if (client.Seat is not { } seat || rest.Any(c => c.Seat == seat)) return;
+        var seat = client.Seat;
+        string? pending = client.MemberId;
+        foreach (var other in rest)
+        {
+            if (other.MemberId == pending) pending = null;
+            if (other.Seat == seat) seat = null;
+            if (pending is null && seat is null) return;
+        }
+
+        if (pending is not null) world.Players.ClearAwaitingRules(pending);
+        if (seat is null) return;
 
         bool awaitingRules = seat.AwaitingRules;
         seat.AwaitingRules = false;
@@ -221,7 +252,7 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
                 ModList(client);
                 break;
             case ClientMessage.Proof:
-                Proof(client);
+                Proof(world.Players, client);
                 break;
             case ClientMessage.Command:
                 Command(world, client);
@@ -250,6 +281,9 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
             case ClientMessage.AdminAuth:
                 AdminAuth(client);
                 break;
+            case ClientMessage.ToggleAdminColour:
+                admins.ToggleColour(client);
+                break;
             case ClientMessage.AdminLogout:
                 admins.LogOut(world, client, _clients);
                 break;
@@ -271,6 +305,9 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
                 break;
             case ClientMessage.Voice:
                 Voice(world, client);
+                break;
+            case ClientMessage.Ticket:
+                tickets.Receive(client, _clients, _reader);
                 break;
             case ClientMessage.WarningSeen:
                 WarningSeen(client);
@@ -324,10 +361,19 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
     {
         string? modsHash = HubProtocol.ReadHelloModsHash(_reader);
         byte[] key = HubProtocol.ReadHelloKey(_reader);
-        if (settings.ModParity is { } parity && modsHash != parity.Hash)
+        if (settings.ModDownloads is not null && modsHash?.StartsWith(ModPublisher.Prefix, StringComparison.Ordinal) == true)
         {
-            replies.RejectMods(client, parity);
-            return;
+            client.Download = modsHash[ModPublisher.Prefix.Length..];
+        }
+        else if (settings.ModParity is { } parity && (modsHash != parity.Hash || CachedModsDiffer()))
+        {
+            if (settings.ModDownloads is null)
+            {
+                replies.RejectMods(client, parity);
+                return;
+            }
+
+            client.OfferMods = true;
         }
 
         if (key.Length == 0)
@@ -342,11 +388,32 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
     }
 
     /// <summary>
+    /// A session using cached assets must refresh when only textures, meshes or sounds changed.
+    /// </summary>
+    bool CachedModsDiffer()
+    {
+        if (settings.ModDownloads is not { } downloads) return false;
+
+        int left = Data.Parity.ModParityManifest.MaxMods;
+        while (!_reader.IsAtEnd)
+        {
+            if (--left < 0) throw new WireException("Too many cached mods.");
+
+            string? name = _reader.ReadString();
+            string? digest = _reader.ReadString();
+            if (name is null || digest is null) return true;
+            if (downloads.Manifest.Packages.TryGetValue(name, out var package) && package.Digest != digest) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// The proof: the challenge must be signed by the hello's key. The player is then who the transport vouches for (a Steam user) or else who holds
     /// the key; a kicked or banned identity, or one that did not prove the server's join password, is refused unless the connection proved the host
     /// token (sent before the proof); else the client is joining.
     /// </summary>
-    void Proof(HubClient client)
+    void Proof(PlayerRoster players, HubClient client)
     {
         byte[] signature = HubProtocol.ReadAnswer(_reader);
         if (client.Phase != ClientPhase.AwaitProof)
@@ -361,6 +428,7 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
             return;
         }
 
+        host.PlayerProven(client);
         client.KeyId = JoinProof.IdentityOf(client.PublicKey);
         string identity = client.Connection.PeerIdentity ?? (client.IsHost && settings.LocalSteamId != 0
             ? JoinProof.SteamIdentity(settings.LocalSteamId)
@@ -368,7 +436,13 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
 
         if (moderation.Refusal(client, identity) is { } refusal) replies.Reject(client, refusal);
         else if (PasswordRefusal(client) is { } passwordRefusal) replies.Reject(client, passwordRefusal);
-        else EnterJoinOrQueue(client, identity);
+        else if (client.OfferMods) replies.RejectMods(client, settings.ModDownloads!.Manifest);
+        else if (client.Download is { } digest)
+        {
+            client.Phase = ClientPhase.Downloading;
+            settings.ModDownloads!.Serve(client.Connection, digest);
+        }
+        else EnterJoinOrQueue(players, client, identity);
     }
 
     /// <summary>
@@ -391,17 +465,22 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
     /// Moves a verified client into <see cref="ClientPhase.Queued"/> when the login queue or join rate limiter is enabled (host and admins bypass),
     /// or directly into <see cref="ClientPhase.Joining"/> otherwise. Rejects when the queue itself is full.
     /// </summary>
-    void EnterJoinOrQueue(HubClient client, string identity)
+    void EnterJoinOrQueue(PlayerRoster players, HubClient client, string identity)
     {
+        admins.Restore(client, identity);
         bool useQueue = !client.IsHost && !client.IsAdmin && (settings.JoinRate > 0 || settings.MaxQueue > 0);
         if (useQueue && settings.MaxQueue > 0 && QueuedCount(client) >= settings.MaxQueue)
         {
-            replies.Reject(client, HubProtocol.ServerFullRefusal);
+            replies.Reject(client, HubProtocol.LoginQueueFullRefusal);
             return;
         }
 
-        moderation.NoteConnection(client, identity);
         client.PlayerId = identity;
+
+        // Refuse a taken name before a long wait. Admission checks again because names can change while queued.
+        if (useQueue && settings.Dedicated && !moderation.CheckName(players, client)) return;
+        if (!settings.Dedicated) moderation.NoteConnection(client);
+
         client.LastQueueSent = null;
         client.LastQueueSentAt = 0;
         client.Phase = useQueue ? ClientPhase.Queued : ClientPhase.Joining;
@@ -480,7 +559,7 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
     void HostAuth(HubClient client)
     {
         byte[] answer = HubProtocol.ReadAnswer(_reader);
-        if (client.Nonce is not { } nonce) client.BadMessages++;
+        if (client.Phase != ClientPhase.AwaitProof || client.Nonce is not { } nonce) client.BadMessages++;
         else host.Authenticate(client, nonce, answer);
     }
 
@@ -499,6 +578,12 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
     /// </summary>
     void HostRequest(World world, HubClient client)
     {
+        if (client.PlayerId is null)
+        {
+            client.BadMessages++;
+            return;
+        }
+
         var kind = (HostRequestKind)_reader.ReadByte();
         string text = _reader.ReadString() ?? "";
         host.Request(world, client, _clients, kind, text);
@@ -526,10 +611,53 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
         {
             seat.LoadingView = null;
             if (admitted is not (Bodies.CameraViewCommand or FocusCommand)) seat.CommandedTick = world.Tick;
+            if (admitted is Construction.DebugRemovePlayerBuilding remove) AuditBuildingRemoval(world, client, remove);
+            stats.Activity.Command(world, seat, admitted);
             world.Commands.Enqueue(admitted);
         }
 
         stats.CountCommand(taken);
+    }
+
+    /// <summary>
+    /// Logs an admin's level-editor deletion of a player-built site (with its children and stored item stacks) to stdout and <see cref="AdminAction"/>.
+    /// </summary>
+    void AuditBuildingRemoval(World world, HubClient client, Construction.DebugRemovePlayerBuilding remove)
+    {
+        if (world.Buildings.Find(remove.Site) is not { LevelPlacement: null } doomed) return;
+
+        var sites = Construction.ConstructionSystem.EditorRemovalSites(world.Buildings, doomed);
+        int items = CountStoredItems(world, sites);
+        int children = sites.Count - 1;
+        string building = !string.IsNullOrEmpty(doomed.CustomName) ? doomed.CustomName : doomed.Name.Length > 0 ? doomed.Name : doomed.Record;
+        string faction = world.Players.Of(doomed.Owner)?.FactionName ?? EventLog.FactionName(world, doomed.Owner);
+        string actor = string.IsNullOrWhiteSpace(client.PlayerName) ? client.PlayerId ?? "admin" : client.PlayerName;
+        string actorTag = string.IsNullOrEmpty(client.PlayerId) ? "" : $" ({client.PlayerId})";
+        string childWord = children == 1 ? "child" : "children";
+        string stackWord = items == 1 ? "item stack" : "item stacks";
+        string detail = $"unbuild {doomed.Id} ({building}) by {actor}{actorTag}, {children} {childWord}, {items} {stackWord}";
+        int x = (int)doomed.Position.X;
+        int z = (int)doomed.Position.Z;
+
+        Console.WriteLine($"admin     {detail} [owner={faction}, X={x}, Z={z}]");
+        AdminAction?.Invoke(new AdminAuditEvent(world, actor, faction, x, z, detail));
+    }
+
+    /// <summary>
+    /// Counts the stored item stacks held in fixtures and machines across <paramref name="sites"/>.
+    /// </summary>
+    static int CountStoredItems(World world, List<Construction.BuildSite> sites)
+    {
+        int items = 0;
+        foreach (var site in sites)
+        {
+            foreach (var fixture in world.Fixtures.OfBuilding(site.Id))
+                if (fixture.Contents is { } grid) items += grid.Items.Count;
+
+            if (world.Machines.Find(site.Id) is { } machine) items += Saving.MachineSave.Items(machine).Count;
+        }
+
+        return items;
     }
 
     /// <summary>
@@ -547,6 +675,17 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
         }
 
         if (!seat.AwaitingRules) seat.LoadingView = null;
+        SetView(seat, view);
+    }
+
+    /// <summary>
+    /// Both view message formats contribute to the same counter. Ignore repeats at the same point.
+    /// </summary>
+    void SetView(PlayerSeat seat, Vector3 view)
+    {
+        if (seat.ViewPosition == view) return;
+
+        stats.Activity.ViewChanged();
         seat.ViewPosition = view;
     }
 
@@ -561,7 +700,7 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
 
         // The game first sends seat interest when the loading screen releases the session clock.
         if (!seat.AwaitingRules) seat.LoadingView = null;
-        if (message.View is { } view && IsInWorld(view)) seat.ViewPosition = view;
+        if (message.View is { } view && IsInWorld(view)) SetView(seat, view);
 
         var highlight = message.HighlightCentre is { } centre && IsInWorld(centre) ? centre : (Vector3?)null;
         bool machinesChanged = !message.ShownMachines.SequenceEqual(seat.ShownMachines);
@@ -584,7 +723,11 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
         seat.SquadFormations = message.SquadFormations;
         seat.VoiceMuted = message.VoiceMuted;
         client.WantedStreams = message.Wanted;
-        if (publishedChanged) world.MarkSeatInterestChanged();
+        if (publishedChanged)
+        {
+            stats.Activity.InterestChanged();
+            world.MarkSeatInterestChanged();
+        }
     }
 
     /// <summary>
@@ -595,6 +738,8 @@ sealed class HubInbound(HubSettings settings, HubStats stats, CommandWire wire, 
     /// </summary>
     void Chat(World world, HubClient client)
     {
+        if (client.Seat is not { AwaitingRules: false }) return;
+
         var (channel, text, customId, items, recipient) = HubProtocol.ReadChatPacket(_reader);
         if (world.Settings.Server?.PlayerQuicksaves == true && HubChat.IsQuickCommand(text, out var kind))
         {

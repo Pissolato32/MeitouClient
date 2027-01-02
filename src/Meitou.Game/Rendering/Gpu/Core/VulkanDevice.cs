@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Text;
+using Silk.NET.Core.Contexts;
 using Silk.NET.Core.Native;
 using Silk.NET.Vulkan;
 using Silk.NET.Vulkan.Extensions.EXT;
@@ -98,6 +99,7 @@ public sealed unsafe class VulkanDevice : IDisposable
     {
         this._options = options;
         Vk = Vk.GetApi();
+        DeviceContext = new LamdaNativeContext(name => Vk.GetDeviceProcAddr(Device, name));
     }
 
     #region Public state
@@ -118,6 +120,11 @@ public sealed unsafe class VulkanDevice : IDisposable
     /// The logical device.
     /// </summary>
     public Device Device { get; private set; }
+    /// <summary>
+    /// Resolves commands on the logical device after feature selection. Silk.NET 2.23's TryGetDeviceExtension enumerates all GPUs again and
+    /// can pass a null handle to the loader if the second call returns fewer GPUs than the first.
+    /// </summary>
+    internal INativeContext DeviceContext { get; }
     /// <summary>
     /// The physical device's properties (limits, type, API version).
     /// </summary>
@@ -717,6 +724,24 @@ public sealed unsafe class VulkanDevice : IDisposable
     /// </summary>
     public bool HasPipelineStatistics { get; private set; }
     /// <summary>
+    /// The device offers <c>VK_KHR_pipeline_executable_properties</c>, whether or not <see cref="VulkanDeviceOptions.PipelineExecutableProperties"/>
+    /// asked for it.
+    /// </summary>
+    public bool OffersPipelineExecutableProperties { get; private set; }
+    /// <summary>
+    /// VK_KHR_pipeline_executable_properties is on (<see cref="VulkanDeviceOptions.PipelineExecutableProperties"/> and the device has it).
+    /// </summary>
+    public bool HasPipelineExecutableProperties { get; private set; }
+    /// <summary>
+    /// With <see cref="HasPipelineExecutableProperties"/>: the pipeline executable properties entry points.
+    /// </summary>
+    public KhrPipelineExecutableProperties? PipelineExecutableProperties { get; private set; }
+    /// <summary>
+    /// When true alongside <see cref="HasPipelineExecutableProperties"/>, pipelines also request internal representations (off by default:
+    /// RADV cache size grows ~51x).
+    /// </summary>
+    internal bool CapturePipelineInternalRepresentations { get; set; }
+    /// <summary>
     /// VK_KHR_fragment_shader_barycentric is on (the device has it): the bench's triangle sizes and the characters' visibility buffer.
     /// </summary>
     public bool HasFragmentBarycentric { get; private set; }
@@ -1032,7 +1057,7 @@ public sealed unsafe class VulkanDevice : IDisposable
             throw new ArgumentOutOfRangeException(nameof(o), "FramesInFlight must be 2..3");
         }
 
-        RequireMacLoader();
+        RequireLoader();
         var d = new VulkanDevice(o);
 
         try
@@ -1048,20 +1073,23 @@ public sealed unsafe class VulkanDevice : IDisposable
     }
 
     /// <summary>
-    /// Reports a missing macOS loader before either GLFW or Silk.NET tries to use Vulkan. A probe releases its own library reference.
+    /// Reports a missing Vulkan loader before either GLFW or Silk.NET tries to use Vulkan: a graphics driver brings it on Windows. A probe releases
+    /// its own library reference.
     /// </summary>
-    internal static void RequireMacLoader()
+    internal static void RequireLoader()
     {
-        if (!OperatingSystem.IsMacOS()) return;
+        string name = OperatingSystem.IsMacOS() ? "libvulkan.1.dylib" : OperatingSystem.IsWindows() ? "vulkan-1.dll" : "libvulkan.so.1";
 
-        // macOS finds this loader through DYLD_LIBRARY_PATH, which SIP-restricted launchers (nohup among them) can strip. Check before GLFW
-        // turns a missing loader into its generic "doesn't support Vulkan" error, or Silk.NET fails deeper in startup.
-        if (NativeLibrary.TryLoad("libvulkan.1.dylib", out nint library))
+        // Check before GLFW turns a missing loader into its generic "doesn't support Vulkan" error, or Silk.NET fails deeper in startup.
+        if (NativeLibrary.TryLoad(name, out nint library))
         {
             NativeLibrary.Free(library);
             return;
         }
 
+        if (!OperatingSystem.IsMacOS()) throw new NoUsableGpuException($"The Vulkan loader ({name}) was not found; install or update the GPU driver");
+
+        // macOS finds this loader through DYLD_LIBRARY_PATH, which SIP-restricted launchers (nohup among them) can strip.
         throw new MoltenVkMissingException("The Vulkan loader (libvulkan.1.dylib) was not found.",
             " If both are installed, start through the Meitou launcher or set DYLD_LIBRARY_PATH to their folder (/usr/local/lib on Intel, "
             + "/opt/homebrew/lib on Apple silicon). Restricted launchers such as nohup can strip that variable. "
@@ -1185,9 +1213,9 @@ public sealed unsafe class VulkanDevice : IDisposable
         bool layerSettings = ValidationEnabled && (_options.SyncValidation || _options.GpuValidation)
             && InstanceExtensionAvailable("VK_EXT_layer_settings", ValidationLayer);
 
-        // A loader without a driver offers no surface either: named as that, not as the extension missing from the ones asked for.
-        if (OperatingSystem.IsMacOS() && _options.CreateSurface is not null && !InstanceExtensionAvailable("VK_KHR_surface"))
-            throw new MoltenVkMissingException(NoMacDriver);
+        // A loader without a driver offers no surface either (Observed on macOS and Windows): named as that, not as the extension missing from the
+        // ones asked for.
+        if (_options.CreateSurface is not null && !InstanceExtensionAvailable("VK_KHR_surface")) throw NoDriver("it offers no VK_KHR_surface");
 
         // Opt in when the Mac loader advertises portability enumeration; requesting it from a loader without it fails instance creation.
         var extensions = VulkanInstanceExtensions.Select(_options, OperatingSystem.IsMacOS(), OperatingSystem.IsWindows(), debugExt,
@@ -1308,12 +1336,18 @@ public sealed unsafe class VulkanDevice : IDisposable
             VulkanException.Check(r, "vkCreateInstance");
             return;
         }
-        if (OperatingSystem.IsMacOS()) throw new MoltenVkMissingException(NoMacDriver);
-
-        const string message = "vkCreateInstance failed: ErrorIncompatibleDriver (the Vulkan loader found no graphics driver that accepts a "
-            + "Vulkan 1.3 instance; install or reinstall the GPU driver)";
-        throw new VulkanException(message, r);
+        throw NoDriver("vkCreateInstance failed: ErrorIncompatibleDriver");
     }
+
+    /// <summary>
+    /// What a loader without a driver it can use throws, so the player is told of the driver (<c>Program.ExplainNoGpu</c>) and not shown a crash;
+    /// <paramref name="sign"/> is how it showed.
+    /// </summary>
+    static VulkanException NoDriver(string sign) =>
+        OperatingSystem.IsMacOS()
+            ? new MoltenVkMissingException(NoMacDriver)
+            : new NoUsableGpuException($"The Vulkan loader found no graphics driver that accepts a Vulkan 1.3 instance ({sign}); "
+                + "install or reinstall the GPU driver");
 
     /// <summary>
     /// The validation messenger: warnings and errors reach <see cref="DebugCallback"/>.
@@ -1403,23 +1437,39 @@ public sealed unsafe class VulkanDevice : IDisposable
     }
 
     /// <summary>
-    /// The instance's physical devices in the driver's order; throws when there are none.
+    /// The instance's physical devices in the driver's order; throws when there are none. They are asked for at once and again with more room while
+    /// the answer is Incomplete: a number asked for first need not hold for the second question.
     /// </summary>
     PhysicalDevice[] PhysicalDevices()
     {
-        uint n = 0;
-        Vk.EnumeratePhysicalDevices(Instance, &n, null);
-
-        if (n == 0) throw new NoUsableGpuException([]);
-
-        var devices = new PhysicalDevice[n];
-
-        fixed (PhysicalDevice* pd = devices)
+        var devices = new PhysicalDevice[16];
+        while (true)
         {
-            Vk.EnumeratePhysicalDevices(Instance, &n, pd);
-        }
+            uint n = (uint)devices.Length;
+            Result result;
+            fixed (PhysicalDevice* pd = devices)
+            {
+                result = Vk.EnumeratePhysicalDevices(Instance, &n, pd);
+            }
 
-        return devices;
+            if (result == Result.Incomplete && n == devices.Length)
+            {
+                devices = new PhysicalDevice[devices.Length * 2];
+                continue;
+            }
+
+            if (result is not (Result.Success or Result.Incomplete))
+                throw new NoUsableGpuException($"vkEnumeratePhysicalDevices failed: {result}");
+
+            var available = devices
+                .Take((int)n)
+                .Where(d => d.Handle != 0)
+                .ToArray();
+
+            if (available.Length == 0) throw new NoUsableGpuException([]);
+
+            return available;
+        }
     }
 
     /// <summary>
@@ -1471,13 +1521,15 @@ public sealed unsafe class VulkanDevice : IDisposable
     HashSet<string> DeviceExtensions(PhysicalDevice d)
     {
         uint n = 0;
-        Vk.EnumerateDeviceExtensionProperties(d, (byte*)null, &n, null);
+        if (Vk.EnumerateDeviceExtensionProperties(d, (byte*)null, &n, null) != Result.Success || n == 0) return [];
+
         var exts = new ExtensionProperties[n];
         var set = new HashSet<string>();
 
         fixed (ExtensionProperties* p = exts)
         {
-            Vk.EnumerateDeviceExtensionProperties(d, (byte*)null, &n, p);
+            var result = Vk.EnumerateDeviceExtensionProperties(d, (byte*)null, &n, p);
+            if (result is not (Result.Success or Result.Incomplete)) return [];
 
             for (int i = 0; i < n; i++)
             {
@@ -1582,6 +1634,10 @@ public sealed unsafe class VulkanDevice : IDisposable
         var eds3 = new PhysicalDeviceExtendedDynamicState3FeaturesEXT { SType = StructureType.PhysicalDeviceExtendedDynamicState3FeaturesExt };
         var vid = new PhysicalDeviceVertexInputDynamicStateFeaturesEXT { SType = StructureType.PhysicalDeviceVertexInputDynamicStateFeaturesExt };
         var bary = new PhysicalDeviceFragmentShaderBarycentricFeaturesKHR { SType = StructureType.PhysicalDeviceFragmentShaderBarycentricFeaturesKhr };
+        var execProps = new PhysicalDevicePipelineExecutablePropertiesFeaturesKHR
+        {
+            SType = StructureType.PhysicalDevicePipelineExecutablePropertiesFeaturesKhr,
+        };
         var accel = new PhysicalDeviceAccelerationStructureFeaturesKHR { SType = StructureType.PhysicalDeviceAccelerationStructureFeaturesKhr };
         var rayQuery = new PhysicalDeviceRayQueryFeaturesKHR { SType = StructureType.PhysicalDeviceRayQueryFeaturesKhr };
         var vrs = new PhysicalDeviceFragmentShadingRateFeaturesKHR { SType = StructureType.PhysicalDeviceFragmentShadingRateFeaturesKhr };
@@ -1600,6 +1656,8 @@ public sealed unsafe class VulkanDevice : IDisposable
         bool extVid = have.Contains("VK_EXT_vertex_input_dynamic_state");
         bool extPush = have.Contains("VK_KHR_push_descriptor");
         bool extBary = have.Contains("VK_KHR_fragment_shader_barycentric");
+        OffersPipelineExecutableProperties = have.Contains("VK_KHR_pipeline_executable_properties");
+        bool extExecProps = _options.PipelineExecutableProperties && OffersPipelineExecutableProperties;
         OffersRayQuery = have.Contains("VK_KHR_acceleration_structure") && have.Contains("VK_KHR_ray_query")
             && have.Contains("VK_KHR_deferred_host_operations");
         bool extRay = _options.RayTracing && OffersRayQuery;
@@ -1640,6 +1698,7 @@ public sealed unsafe class VulkanDevice : IDisposable
         Link(ref eds3, extEds3);
         Link(ref vid, extVid);
         Link(ref bary, extBary);
+        Link(ref execProps, extExecProps);
         Link(ref accel, extRay);
         Link(ref rayQuery, extRay);
         Link(ref vrs, extVrs);
@@ -1659,6 +1718,13 @@ public sealed unsafe class VulkanDevice : IDisposable
 
         ReadFeatures(in v13, in v12, in v11, in eds2, in eds3, in vid, in bary, in accel, in rayQuery, in core, extEds2, extEds3, extVid, extPush,
             extBary, extRay);
+        HasPipelineExecutableProperties = extExecProps && execProps.PipelineExecutableInfo;
+        execProps = new PhysicalDevicePipelineExecutablePropertiesFeaturesKHR
+        {
+            SType = StructureType.PhysicalDevicePipelineExecutablePropertiesFeaturesKhr,
+            PNext = execProps.PNext,
+            PipelineExecutableInfo = HasPipelineExecutableProperties,
+        };
         extVrs = extVrs && vrs.AttachmentFragmentShadingRate && ShadingRateAttachmentFormatOk(pd, Format.R8Uint);
         HasFsr4Fp8Features = AsksFsr4Features && Fsr4Fp8Supported(pd, in upscaler, in v13, in v12, in v11, in core);
         HasFsr4Int8Features = AsksFsr4Features && Fsr4Int8Supported(pd, in upscaler, in v13, in v12, in core);
@@ -1673,6 +1739,7 @@ public sealed unsafe class VulkanDevice : IDisposable
         upscaler.Enable(EnablesFsr4Features, HasFsr4FrameGenerationFeatures);
         f2.Features = EnabledCoreFeatures(in core);
         var names = DeviceExtensionNames(have, extEds2, extEds3, extVid, extPush, extBary, extVrs, extPresentId);
+        if (HasPipelineExecutableProperties) names.Add("VK_KHR_pipeline_executable_properties");
         if (HasDeviceFault) names.Add("VK_EXT_device_fault");
         if (HasAddressBindingReport) names.Add("VK_EXT_device_address_binding_report");
         if (HasMemoryPriority) names.Add("VK_EXT_memory_priority");
@@ -1880,7 +1947,7 @@ public sealed unsafe class VulkanDevice : IDisposable
             PNext = v13.PNext,
             DynamicRendering = true,
             Synchronization2 = true,
-            RobustImageAccess = ValidationEnabled && v13.RobustImageAccess,
+            RobustImageAccess = v13.RobustImageAccess,
             ShaderDemoteToHelperInvocation = HasDemoteToHelperInvocation,
             SubgroupSizeControl = v13.SubgroupSizeControl,
             ComputeFullSubgroups = v13.ComputeFullSubgroups,
@@ -2035,7 +2102,7 @@ public sealed unsafe class VulkanDevice : IDisposable
     PhysicalDeviceFeatures EnabledCoreFeatures(in PhysicalDeviceFeatures core) => new()
     {
         PipelineStatisticsQuery = HasPipelineStatistics,
-        RobustBufferAccess = ValidationEnabled && core.RobustBufferAccess,
+        RobustBufferAccess = core.RobustBufferAccess,
         FillModeNonSolid = FillModeNonSolid,
         DepthClamp = DepthClamp,
         SamplerAnisotropy = SamplerAnisotropy,
@@ -2179,12 +2246,12 @@ public sealed unsafe class VulkanDevice : IDisposable
             }
         }
 
+        if (HasPipelineExecutableProperties)
+            PipelineExecutableProperties = new KhrPipelineExecutableProperties(DeviceContext);
+
         if (HasRayQuery)
         {
-            if (!Vk.TryGetDeviceExtension(Instance, Device, out KhrAccelerationStructure accelerationStructures))
-                throw new VulkanException("VK_KHR_acceleration_structure was enabled but its entry points did not load");
-
-            AccelerationStructures = accelerationStructures;
+            AccelerationStructures = new KhrAccelerationStructure(DeviceContext);
             var asProps = new PhysicalDeviceAccelerationStructurePropertiesKHR
             {
                 SType = StructureType.PhysicalDeviceAccelerationStructurePropertiesKhr,
@@ -2303,14 +2370,27 @@ public sealed unsafe class VulkanDevice : IDisposable
     const ulong MaxPipelineCacheBytes = 64u * 1024 * 1024;
 
     /// <summary>
+    /// Whether the on-disk pipeline cache must be bypassed: capturing statistics changes the driver's cache key (mixing flagged and unflagged
+    /// runs causes full recompiles and ~2x bloat on RADV) and capturing internal representations inflates cache size ~51x.
+    /// </summary>
+    internal static bool ShouldBypassDiskPipelineCache(bool pipelineExecutableProperties, bool captureInternalRepresentations) =>
+        pipelineExecutableProperties || captureInternalRepresentations;
+
+    /// <summary>
     /// Creates the pipeline cache from the saved file when it can be read, fits within <see cref="MaxPipelineCacheBytes"/> and the device takes it;
-    /// else an empty one (throws when even that fails). An oversized or refused file is deleted so the next exit writes a clean cache.
+    /// else an empty one (throws when even that fails). An oversized or refused file is deleted so the next exit writes a clean cache. Bypassed
+    /// when <see cref="ShouldBypassDiskPipelineCache"/> is true so diagnostic flags never touch the normal <c>pipeline-cache.bin</c>.
     /// </summary>
     void CreatePipelineCache()
     {
-        _pipelineCachePath = _options.PipelineCachePath;
-        CleanStalePipelineCacheTemps(_pipelineCachePath);
-        byte[]? data = ReadPipelineCache(_pipelineCachePath);
+        bool bypass = ShouldBypassDiskPipelineCache(_options.PipelineExecutableProperties, CapturePipelineInternalRepresentations);
+        _pipelineCachePath = bypass ? null : _options.PipelineCachePath;
+        byte[]? data = null;
+        if (!bypass)
+        {
+            CleanStalePipelineCacheTemps(_pipelineCachePath);
+            data = ReadPipelineCache(_pipelineCachePath);
+        }
 
         if (data != null && TryCreateCache(data)) return;
 
@@ -2384,6 +2464,7 @@ public sealed unsafe class VulkanDevice : IDisposable
     /// </summary>
     void SavePipelineCache()
     {
+        if (ShouldBypassDiskPipelineCache(_options.PipelineExecutableProperties, CapturePipelineInternalRepresentations)) return;
         if (_pipelineCachePath == null || PipelineCache.Handle == 0) return;
 
         string? tmp = null;

@@ -5,6 +5,7 @@ using Meitou.Data.Fcs;
 using Meitou.Game.Host;
 using Meitou.Simulation;
 using Meitou.Simulation.Construction;
+using Meitou.Simulation.Dialogue;
 using Meitou.Simulation.Player;
 using Meitou.Simulation.Population;
 using Meitou.Simulation.Session;
@@ -32,6 +33,11 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
     /// </summary>
     public static readonly (string Name, string Usage, string Summary)[] HelpEntries =
     [
+        ("raids", "raids", "list active, withdrawing and queued raids with ids and server capacity"),
+        ("raidcatalog", "raidcatalog [filter]", "list hostile campaigns and their issuing factions for raidqueue"),
+        ("raidqueue", "raidqueue <faction-id> <campaign-id> <town-number> [hours]", "schedule a raid on an outpost from towns"),
+        ("raidcancel", "raidcancel <id|all>", "recall active raids or remove waiting requests"),
+        ("raidcleanup", "raidcleanup [--dry-run]", "remove safe released raid reinforcements or preview the counts"),
         ("spawn", "spawn \"<record>\" <place> [--count <n>] [--faction <id|name|hostile> | --player <p>]",
             "spawn a character, animal or squad template: in the record's own faction by default, hostile ones attack, --player's join that player"),
         ("drop", "drop \"<item>\" <place> [--qty <n>] [--quality <n>]", "lay items on the ground (quantity 1-1000, quality 0-100)"),
@@ -39,6 +45,7 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
         ("put", "put <container id> \"<item>\" [--qty <n>]", "put items into a container (ids from 'containers')"),
         ("explode", "explode <x> <z> | <town> | @<player> [--level <1-5|name>]", "a debug blast hitting everyone around the point"),
         ("relation", "relation <faction> <other|all> [value]", "show two factions' relation, or set it both ways (-100 to 100)"),
+        ("calm", "calm <town> | calm <faction> <other>", "clear temporary hostility (TEMP_ENEMY), long-term grudge memory, mutual bounties and active brawls between non-hostile NPCs in a town or between two factions"),
         ("damagemult", "damagemult <0-100>", "the global damage multiplier"),
         ("weather-sim", "weather-sim <none|dust|acid|off>", "what the simulation reads as the weather everywhere; off: the schedule's"),
         ("time", "time <hh:mm> | +<hours>", "move the clock forward to the next hh:mm, or by hours"),
@@ -53,7 +60,7 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
             + "(also finishes pending town reclaims); --list only lists them"),
         ("ruin", "ruin <house id>", "make a town house no player holds a ruin again (reclaim it first)"),
         ("respawnvendor", "respawnvendor <town>|--all [--squads]",
-            "town shops without their vendor get the new one now instead of after a day (vendorRespawn); a wiped shop at the town's next load; "
+            "town shops without their vendor get the new one now instead of waiting (vendorRespawn); a wiped shop at the town's next load; "
             + "--all: every town; --squads: also rebuild missing NPC shop squads"),
         ("build", "build \"<building>\" <x> <z> --player <p> [--yaw <deg>]", "place a finished building owned by a player's faction"),
         ("dismantle", "dismantle <building id> | --all [--player <player|clan>] | <place> --radius <m> [--player <player|clan>]",
@@ -85,12 +92,14 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
     /// </summary>
     string Run(World world, PopulationData data, string cmd, List<string> args) => cmd switch
     {
+        "raids" or "raidcatalog" or "raidqueue" or "raidcancel" or "raidcleanup" => RconRaids.Run(world, cmd, args),
         "spawn" => Spawn(world, data, args),
         "drop" => Drop(world, data, args),
         "containers" => Containers(world, data, args),
         "put" => Put(world, data, args),
         "explode" => Explode(world, data, args),
         "relation" => Relation(world, data, args),
+        "calm" => Calm(world, data, args),
         "damagemult" => DamageMultiplier(world, args),
         "towns" => Towns(world, data, args),
         "buildings" => Buildings(world, data, args),
@@ -288,6 +297,35 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
 
         RconCheats.Apply(world, null, new DebugSetRelation(a, all ? null : b, value) { Tick = world.Tick });
         return $"{relations.Record(a).Name} and {(all ? "every faction" : relations.Record(b).Name)}: {value.ToString("0.#", inv)}";
+    }
+
+    /// <summary>
+    /// The <c>calm</c> command (<see cref="DialogueSystem.CalmTown"/>, <see cref="DialogueSystem.CalmFactions"/>): clears temporary hostility
+    /// (<c>TEMP_ENEMY</c>), long-term grudge memory, mutual bounties and active brawls between non-hostile NPCs in a town or between two factions.
+    /// </summary>
+    static string Calm(World world, PopulationData data, List<string> args)
+    {
+        if (args.Count is < 1 or > 2) return Usage("calm");
+        if (world.SystemOf<DialogueSystem>() is not { } talk) return "error: the world has no dialogue system";
+
+        if (args.Count == 1)
+        {
+            if (PlacedTown(world, data, args, out string error) is not { } town) return $"error: {error}";
+
+            int calmed = 0;
+            world.RunOperatorStep(() => calmed = talk.CalmTown(world, town.Index));
+            return $"calmed {town.Town.Name} ({calmed} squad memory pass(es))";
+        }
+
+        var relations = data.Relations;
+        int a = relations.Find(args[0]), b = relations.Find(args[1]);
+        if (a < 0) return $"error: no faction '{args[0]}'";
+        if (b < 0) return $"error: no faction '{args[1]}'";
+        if (a == b) return "error: the two factions must differ";
+
+        int count = 0;
+        world.RunOperatorStep(() => count = talk.CalmFactions(world, a, b));
+        return $"calmed {relations.Record(a).Name} and {relations.Record(b).Name} ({count} squad(s))";
     }
 
     /// <summary>
@@ -593,7 +631,7 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
         if (query.Owner is not null && site.Owner != query.Owner.Index) return false;
         if (!query.Children && (site.Container is not null || site.WallParent is not null)) return false;
 
-        if (query.Town is { Outpost: { } outpost } && site.Town != outpost.Number) return false;
+        if (query.Town is { Outpost: { } outpost } && TownLookup.MemberKey(world.Buildings, site) != outpost.Number) return false;
         if (query.Town is { Placed: { } placed })
         {
             bool inPlaced = site.TownSiteIndex == placed.Index
@@ -646,7 +684,7 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
     /// </summary>
     static string SiteTownName(World world, PopulationData data, BuildSite site)
     {
-        if (site.Town != 0 && world.Buildings.FindTown(site.Town) is { } outpost) return outpost.Name;
+        if (TownLookup.MemberTown(world, site) is { } outpost) return outpost.Name;
         if (site.LevelTown is { } levelTown) return levelTown.Name;
         if (site.TownSiteIndex >= 0 && site.TownSiteIndex < data.Sites.Count) return data.Sites[site.TownSiteIndex].Town.Name;
         if (world.Fixtures.TownSiteOf(world, site.Id) is { } idx && idx >= 0 && idx < data.Sites.Count) return data.Sites[idx].Town.Name;
@@ -954,7 +992,7 @@ sealed class RconWorldEdits(Func<(World World, PopulationData Data)?> scope, Fun
     /// The name of faction <paramref name="index"/>: a human faction's label (<see cref="Simulation.Factions.ClanMembership.FactionLabel"/>), else
     /// the data's faction name; "nobody" for none.
     /// </summary>
-    static string FactionName(World world, PopulationData data, int index)
+    internal static string FactionName(World world, PopulationData data, int index)
     {
         if (world.Players.Of(index) is { } faction) return Simulation.Factions.ClanMembership.FactionLabel(data, faction);
         return index >= 0 && index < data.Relations.Total ? data.Relations.Record(index).Name : "nobody";

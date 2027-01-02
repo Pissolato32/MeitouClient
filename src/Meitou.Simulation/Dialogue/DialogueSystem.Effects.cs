@@ -20,6 +20,11 @@ public sealed partial class DialogueSystem
     #region Effects
 
     /// <summary>
+    /// DA 43 opens the prisoner's bail window.
+    /// </summary>
+    const int ChoosePrisonerBail = 43;
+
+    /// <summary>
     /// The arrest system the bounty desk's effects pay and hand over through (<c>DA_PAY_BOUNTY</c>, <c>DA_ARREST_TARGETS_CARRIED_PERSON</c>); null:
     /// they do nothing.
     /// </summary>
@@ -58,7 +63,7 @@ public sealed partial class DialogueSystem
         if (tc is not null) GiveItems(world, line, target, tc);
         if (line.TriggerCampaigns.Count > 0) _population?.TriggerFromDialogue(world, me, c.Player, line.TriggerCampaigns);
         if (!RunActions(world, c, line, me, mc, target, tc)) return;
-        RunAiChanges(world, line, mc, target);
+        RunAiChanges(world, c, line, mc, target);
     }
 
     /// <summary>
@@ -97,6 +102,13 @@ public sealed partial class DialogueSystem
     /// </summary>
     bool RunActions(World world, Conversation c, DialogueNode line, CharacterId me, CharacterCold? mc, CharacterId target, CharacterCold? tc)
     {
+        // One the server's vendor respawn replaced serves nobody more (Meitou); check the whole line first so it neither takes money nor grants rank.
+        if (mc is { FormerVendor: true } && line.Effects.Any(e => DialogueSet.IsService(e.Action)))
+        {
+            c.Ended = true;
+            return false;
+        }
+
         bool takeOver = false;
         bool paid = false;
         foreach (var effect in line.Effects)
@@ -151,29 +163,24 @@ public sealed partial class DialogueSystem
 
     /// <summary>
     /// Last, for a speaker squad outside the player's faction (<c>FUN_140273330</c>): change AI replaces its packages, then AI contract starts the
-    /// contract aimed at the target.
+    /// contract aimed at the target, but not the one whose end the line answers (<see cref="DialogueEvent.EndedContract"/>).
     /// </summary>
-    static void RunAiChanges(World world, DialogueNode line, CharacterCold? mc, CharacterId target)
+    static void RunAiChanges(World world, Conversation c, DialogueNode line, CharacterCold? mc, CharacterId target)
     {
+        string? ended = c.EndedContract;
+        c.EndedContract = null;
         if (mc is not { SquadId: >= 0 } || world.Players.IsHumanSide(mc)) return;
         if (line.ChangeAi is { } package) world.Defer(new ChangeAi(mc.SquadId, package) { Tick = world.Tick + 1 });
-        if (line.AiContract is { } contract)
+        if (line.AiContract is { } contract && contract.Package != ended)
             world.Defer(new StartContract(mc.SquadId, contract.Package, contract.Hours, target.IsNone ? null : target) { Tick = world.Tick + 1 });
     }
 
     /// <summary>
-    /// The effects on the conversation itself: the windows that open as it ends (trade, character editor, character trading, bail list) and
+    /// The effects on the conversation itself: the windows that open as it ends (trade, character editor, character trading) and
     /// <c>DA_LOCK_THIS_DIALOG</c>. True: the line ends here.
     /// </summary>
     bool ConversationEffect(World world, Conversation c, DialogueEffect effect, CharacterId me, CharacterCold? mc, CharacterId target)
     {
-        // One the server's vendor respawn replaced serves nobody more (Meitou); its trade does not open either (TradeSystem.CanOpen).
-        if (mc is { FormerVendor: true } && DialogueSet.IsService(effect.Action))
-        {
-            c.Ended = true;
-            return true;
-        }
-
         switch (effect.Action)
         {
             case DialogueActions.Trade:
@@ -208,8 +215,8 @@ public sealed partial class DialogueSystem
                 c.Ended = true;
                 return true;
             case ChoosePrisonerBail when Arrests is not null && IsOpen(c):
+                _characterTrading.OpenAfter(c.Seat, CharacterTradeKind.PrisonerBail, me, target, 0);
                 c.Ended = true;
-                c.BailAfter = (me, target);   // the bail list opens as the conversation closes (OpenBail)
                 return true;
             case DialogueActions.LockThisDialog when mc is not null && c.Root is { } current:
                 Lock(mc, ClanScope(world, mc, Cold(world, target)), current.StringId, true);
@@ -411,6 +418,8 @@ public sealed partial class DialogueSystem
     /// </summary>
     void ArrestEffect(World world, CharacterId me, CharacterCold? mc, CharacterId target, CharacterCold tc)
     {
+        if (mc is not null && Arrests?.KeepsDelivery(mc) == true) return;
+
         bool capture = Arrests?.CapturesInTown(world, me, tc) == true;   // one answer for the memory and the orders
         ArrestMemory(world, me, mc, target, tc, capture);
         Arrests?.ArrestFromDialogue(world, me, target, capture);

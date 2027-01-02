@@ -78,13 +78,13 @@ public static class MachineSave
         var groups = new List<(SaveZone Zone, List<(BuildSite Site, Machine Machine)> Machines)>();
         foreach (var m in world.Machines.All)
         {
-            if (world.Buildings.Find(m.Site) is not { } site || !game.Zones.TryGetValue(site.Zone, out var zone) || zone.BuildingList is null)
-                continue;
+            if (world.Buildings.Find(m.Site) is not { } site) continue;
+            if (!game.Zones.TryGetValue(TownLookup.FileZoneOf(world, site), out var zone) || zone.BuildingList is null) continue;
 
-            if (!byZone.TryGetValue(site.Zone, out var group))
+            if (!byZone.TryGetValue(zone.Coordinate, out var group))
             {
                 group = (zone, []);
-                byZone[site.Zone] = group;
+                byZone[zone.Coordinate] = group;
                 groups.Add(group);
             }
 
@@ -147,7 +147,7 @@ public static class MachineSave
                 continue;
 
             WriteKeys(state, m, gameHours);
-            if (ItemsToWrite(m, file, instance) is { } items) WriteInventory(file, site, instance, items);
+            if (ItemsToWrite(m, file, instance) is { } items) WriteInventory(zone, site, instance, items);
         }
     }
 
@@ -193,10 +193,10 @@ public static class MachineSave
     /// Replaces the building's inventory record with its items, or removes the record when it holds none: the record its instance lists (the
     /// original's own, whatever its id), else <c>&lt;id&gt;-inventory</c>, marked as holding the original's sections.
     /// </summary>
-    static void WriteInventory(SaveFile file, BuildSite site, FcsInstance instance, List<SaveItem> saveItems)
+    static void WriteInventory(SaveZone zone, BuildSite site, FcsInstance instance, List<SaveItem> saveItems)
     {
-        string? id = ListedInventory(file, instance) is null ? site.Id + InventorySuffix : null;
-        if (WriteInventory(file, site.Zone, instance, id, saveItems) is { } inventory && inventory.StringId == site.Id + InventorySuffix)
+        string? id = ListedInventory(zone.File, instance) is null ? site.Id + InventorySuffix : null;
+        if (WriteInventory(zone.File, zone.Coordinate, instance, id, saveItems) is { } inventory && inventory.StringId == site.Id + InventorySuffix)
             inventory.Bools[OriginalSectionsKey] = true;
     }
 
@@ -318,10 +318,11 @@ public static class MachineSave
 
     /// <summary>
     /// The crafting keys (<b>Observed</b>, <c>CraftingBuilding::vfunc_17</c>): <c>num crafts</c> (a float), <c>repeat</c>, and per queued craft k
-    /// <c>current&lt;k&gt;</c> (the item), <c>currentExtraData&lt;k&gt;</c> (a weapon's model, else empty), <c>current prog&lt;k&gt;</c> and
-    /// <c>crit&lt;k&gt;</c>, then the partly drawn items (<b>Verified</b>, <c>FUN_1402b8440</c>): every remembered level above 0, with the sections'
-    /// own levels stored first, as strings <c>craft partial item sid &lt;k&gt;</c> (the item), floats <c>craft partial item val &lt;k&gt;</c> and the
-    /// int <c>craft partial item size</c> (how many).
+    /// <c>current&lt;k&gt;</c> (the item), <c>currentExtraData&lt;k&gt;</c> (a weapon's model; else the original writes the item's material and
+    /// Meitou nothing, which the original accepts), <c>current prog&lt;k&gt;</c> and <c>crit&lt;k&gt;</c>, then the partly drawn items
+    /// (<b>Verified</b>, <c>FUN_1402b8440</c>): every remembered level above 0, with the sections' own levels stored first, as strings
+    /// <c>craft partial item sid &lt;k&gt;</c> (the item), floats <c>craft partial item val &lt;k&gt;</c> and the int
+    /// <c>craft partial item size</c> (how many).
     /// </summary>
     static void WriteCraft(FcsRecord state, Machine m, CraftState c)
     {
@@ -359,6 +360,9 @@ public static class MachineSave
             state.Ints["meitou bill remaining " + n] = bill.Settings.Remaining;
             state.Ints["meitou bill target " + n] = bill.Settings.StockTarget ?? -1;
             state.Ints["meitou bill resume " + n] = bill.Settings.ResumeAt ?? -1;
+            if (bill.Settings.StockGrade != CraftBillSettings.DefaultStockGrade)
+                state.Ints["meitou bill grade " + n] = bill.Settings.StockGrade;
+            if (bill.Settings.ExactGrade) state.Ints["meitou bill exact " + n] = 1;
             state.Ints["meitou bill paused " + n] = bill.StockPaused ? 1 : 0;
         }
 
@@ -441,7 +445,7 @@ public static class MachineSave
         {
             if (site.Owner != world.Player.Faction && !TownPowerSite(world, production, site)) continue;
 
-            var state = states.GetValueOrDefault(BuildingKey.Of(site.Zone, site.Id));
+            var state = states.GetValueOrDefault(site.LoadedKey);
             if (Restore(world, production, site, state) is { } m) ReadInventory(save, site, m, factory);
         }
 
@@ -475,9 +479,8 @@ public static class MachineSave
     /// </summary>
     static void ReadInventory(SaveGame save, BuildSite site, Machine m, ItemFactory factory)
     {
-        if (!save.Zones.TryGetValue(site.Zone, out var zone) || zone.BuildingList?.Instances.FirstOrDefault(i => i.Id == site.Id) is not { } instance)
-            return;
-
+        if (!save.Zones.TryGetValue(site.LoadedZone, out var zone)) return;
+        if (zone.BuildingList?.Instances.FirstOrDefault(i => i.Id == site.Id) is not { } instance) return;
         if (ListedInventory(zone.File, instance) is not { } inventory) return;
 
         bool fromZero = inventory.StringId == site.Id + InventorySuffix && !inventory.Bools.GetValueOrDefault(OriginalSectionsKey);
@@ -586,10 +589,10 @@ public static class MachineSave
             string n = k.ToString(CultureInfo.InvariantCulture);
             if (!state.Strings.TryGetValue("current" + n, out var item)) continue;
 
-            string? model = state.Strings.GetValueOrDefault("currentExtraData" + n) is { Length: > 0 } x ? x : null;
+            string? extra = state.Strings.GetValueOrDefault("currentExtraData" + n) is { Length: > 0 } x ? x : null;
             byte critical = (byte)Math.Clamp(state.Ints.GetValueOrDefault("crit" + n, 2), 0, 2);
             var bill = ReadBill(state, m.Site, n);
-            production.RestoreCraft(m, item, model, state.Floats.GetValueOrDefault("current prog" + n), critical, bill);
+            production.RestoreCraft(m, item, extra, state.Floats.GetValueOrDefault("current prog" + n), critical, bill);
         }
 
         if (state.Strings.TryGetValue("meitou bill bound", out var bound)) production.RestoreCraftBinding(m, bound);
@@ -610,8 +613,14 @@ public static class MachineSave
 
         int target = state.Ints.GetValueOrDefault("meitou bill target " + index, -1);
         int resume = state.Ints.GetValueOrDefault("meitou bill resume " + index, -1);
+        sbyte grade = (sbyte)state.Ints.GetValueOrDefault("meitou bill grade " + index, CraftBillSettings.DefaultStockGrade);
+        bool exact = state.Ints.GetValueOrDefault("meitou bill exact " + index) != 0;
         var settings = new CraftBillSettings(state.Strings.GetValueOrDefault("meitou bill name " + index, ""), remaining,
-            target >= 0 ? target : null, resume >= 0 ? resume : null);
+            target >= 0 ? target : null, resume >= 0 ? resume : null)
+        {
+            StockGrade = grade,
+            ExactGrade = exact,
+        };
         return new(id, settings.Normalize(), state.Ints.GetValueOrDefault("meitou bill paused " + index) != 0);
     }
 

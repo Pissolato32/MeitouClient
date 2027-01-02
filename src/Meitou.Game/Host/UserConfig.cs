@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -8,6 +8,7 @@ using Meitou.Game.Effects;
 using Meitou.Game.Settings;
 using Meitou.Game.Ui;
 using Meitou.Modding;
+using Meitou.Simulation.Movement.GroupTravel;
 
 namespace Meitou.Game.Host;
 
@@ -507,7 +508,7 @@ sealed class UserConfig
     public string LevelEditorMod { get; set; } = "";
     /// <summary>
     /// The unit of the run speed in the information panel (Interface settings): mph as the game, or km/h; weapon ranges and bolt velocities follow it
-    /// (yards and ft/s with mph, metres and m/s with km/h, <see cref="Ui.WeaponUnits"/>).
+    /// (yards and ft/s with mph, metres and m/s with km/h, <see cref="Ui.WeaponUnits"/>) and wind speeds too (<see cref="Ui.WindUnits"/>).
     /// </summary>
     public SpeedUnit SpeedUnit { get; set; } = SpeedUnit.Mph;
     /// <summary>
@@ -557,7 +558,8 @@ sealed class UserConfig
     public bool ShowModInformation { get; set; } = true;
 
     /// <summary>
-    /// Hovering an unequipped item shows the matching worn item (Interface settings, off by default).
+    /// Hovering an unequipped item shows the matching worn item; holding Shift also shows it while off
+    /// (Interface settings, off by default).
     /// </summary>
     public bool ItemComparison { get; set; }
 
@@ -577,6 +579,13 @@ sealed class UserConfig
     /// </summary>
     [BenchmarkNeutral]
     public float PlayerTagRange { get; set; } = DefaultPlayerTagRange;
+
+    /// <summary>
+    /// Hide other clans' name tags behind terrain and buildings in multiplayer (Interface settings, on by default).
+    /// </summary>
+    [BenchmarkNeutral]
+    public bool HideObscuredPlayerTags { get; set; } = true;
+
     /// <summary>
     /// On-screen player character threshold above which overlapping multiplayer overhead name tags collapse to small faction dots (Interface
     /// settings, <see cref="MinPlayerTagDots"/> = always … <see cref="MaxPlayerTagDots"/> = off; default <see cref="DefaultPlayerTagDots"/>).
@@ -608,10 +617,14 @@ sealed class UserConfig
     [BenchmarkNeutral]
     public bool NoAnimations { get; set; }
     /// <summary>
-    /// The FEEDBACK button at the top right during play (Interface settings, default on); off, it shows only on the title and with the game menu
+    /// The Help &amp; Reports button at the top right during play (Interface settings, default on); off, it shows only on the title and with the game menu
     /// open.
     /// </summary>
     public bool FeedbackButton { get; set; } = true;
+    /// <summary>
+    /// Legacy config member retained for compatibility. The combined shortcut follows FeedbackButton.
+    /// </summary>
+    public bool AdminHelpButton { get; set; } = true;
     /// <summary>
     /// Check the player's submitted GitHub feedback issues for new comments or state changes on the main menu (Interface settings, default on;
     /// <see cref="FeedbackActivity"/>).
@@ -647,6 +660,11 @@ sealed class UserConfig
     /// Whether the multiplayer chat panel is collapsed to its compact toggle button (both UIs; default expanded).
     /// </summary>
     public bool ChatCollapsed { get; set; }
+
+    /// <summary>
+    /// Whether the private-message tab is shown; private delivery and the All view remain available when hidden.
+    /// </summary>
+    public bool ChatWhisperTab { get; set; } = true;
     /// <summary>
     /// Saved width of the Faithful UI chat panel as a fraction of the screen width (null: default).
     /// </summary>
@@ -744,6 +762,15 @@ sealed class UserConfig
     /// </summary>
     public float CharacterFlightSeconds { get; set; } = DefaultFlightSeconds;
     /// <summary>
+    /// Keeps a rolling instant-replay buffer in RAM during single-player and multiplayer play so Photo Mode can scrub back and clips can be saved
+    /// on demand (Advanced settings; on by default).
+    /// </summary>
+    public bool InstantReplay { get; set; } = true;
+    /// <summary>
+    /// Length of the rolling instant-replay buffer in game seconds (30 .. 300, default 120).
+    /// </summary>
+    public float InstantReplaySeconds { get; set; } = 120;
+    /// <summary>
     /// Full screen (the Display page's Full screen row, Alt+Enter): borderless, or with <see cref="ExclusiveFullScreen"/> at a video mode of its
     /// own; <c>--windowed</c> starts in a window for one run.
     /// </summary>
@@ -768,6 +795,17 @@ sealed class UserConfig
     [BenchmarkNeutral]
     public int Monitor { get; set; }
     /// <summary>
+    /// The name of the monitor <see cref="Monitor"/> counted to when it had the value <see cref="MonitorNamed"/>, by which the game finds it again when
+    /// the monitors are listed in another order; null: not known yet (<see cref="Rendering.Display.RememberedMonitor"/>).
+    /// </summary>
+    [BenchmarkNeutral]
+    public string? MonitorName { get; set; }
+    /// <summary>
+    /// The value of <see cref="Monitor"/> that <see cref="MonitorName"/> belongs to: another one now was set elsewhere, as the launcher does.
+    /// </summary>
+    [BenchmarkNeutral]
+    public int MonitorNamed { get; set; }
+    /// <summary>
     /// The graphics card the game draws on, by its name (Display settings, read at start-up; <c>--gpu</c> and <c>MEITOU_GPU</c> win); null or one no
     /// longer there is automatic: the best hardware GPU (<see cref="Rendering.Gpu.Core.GpuChoice"/>, docs/renderer-native.md "Which GPU").
     /// </summary>
@@ -783,8 +821,8 @@ sealed class UserConfig
     /// </summary>
     public TickAheadMode TickAhead { get; set; } = TickAheadMode.Always;
     /// <summary>
-    /// Drops the local simulation rate to 15 ticks per game second under sustained load (Display settings, next to <see cref="TickAhead"/>): on by
-    /// default on Medium quality and below, off on High and above.
+    /// Drops the local simulation rate to 15 or 10 ticks per game second under sustained load (Display settings, next to <see cref="TickAhead"/>).
+    /// On by default on Medium quality and below, off on High and above.
     /// </summary>
     public bool Downshift { get; set; }
     /// <summary>
@@ -1157,6 +1195,12 @@ sealed class UserConfig
     [WorldSetting]
     public bool FixFreedSlaves { get; set; } = true;
     /// <summary>
+    /// At most two NPC medics treat one patient at a time (Fixes settings, <see cref="Simulation.World.MedicsPerPatientFix"/>; off: a whole squad
+    /// may treat one prisoner, as the game does; docs/optional-fixes.md "A whole squad treats one prisoner").
+    /// </summary>
+    [WorldSetting]
+    public bool FixMedicsPerPatient { get; set; } = true;
+    /// <summary>
     /// An NPC lying in its bed stays there for its bed hours, also after a load (Fixes settings, <see cref="Simulation.World.SleepersStayFix"/>;
     /// off: a goal that outscores the bed, as a leader's throne, gets it up, as the game does; docs/optional-fixes.md "Leaders get up from bed to
     /// reign").
@@ -1212,6 +1256,11 @@ sealed class UserConfig
     [WorldSetting]
     public bool FixRobotReply { get; set; } = true;
     /// <summary>
+    /// Let Fogmen use prisoner poles in other nests of their faction (Fixes settings, <see cref="Simulation.World.FogmenPolesFix"/>).
+    /// </summary>
+    [WorldSetting]
+    public bool FixFogmenPoles { get; set; } = true;
+    /// <summary>
     /// A prisoner you free thanks you even while its last line to you is still showing (Fixes settings, <see cref="Simulation.World.FreedThanksFix"/>;
     /// off: it says nothing and stays put, as the game does; docs/optional-fixes.md "Freed prisoners talked to just before stay silent").
     /// </summary>
@@ -1224,6 +1273,20 @@ sealed class UserConfig
     /// </summary>
     [WorldSetting]
     public bool FixCaptiveLeader { get; set; } = true;
+    /// <summary>
+    /// Raids and visits stop outside a player outpost's nearest outer gate instead of picking inner partition gates, announcing from inside walls,
+    /// or activating inside sealed player bases (Fixes settings, <see cref="Simulation.World.RaidGateFix"/>; off: the original's last-built gate
+    /// lookup, inside-gate announcement reach, and anchor-only spawn repair; docs/optional-fixes.md "Raids activate and announce inside bases").
+    /// </summary>
+    [WorldSetting]
+    public bool FixRaidGate { get; set; } = true;
+    /// <summary>
+    /// A regenerating town or nest squad that still has someone alive keeps its survivors and spawns only its missing members (Fixes settings,
+    /// <see cref="Simulation.World.RegenerateMembersOnlyFix"/>; off: it drops its old characters and builds the squad afresh, as the game does;
+    /// docs/optional-fixes.md "Regenerating squads replace survivors").
+    /// </summary>
+    [WorldSetting]
+    public bool FixRegenerateMembersOnly { get; set; } = true;
     /// <summary>
     /// Characters kept fed by the game stop draining at their hunger floor instead of dipping below it and bouncing back every tick (Fixes settings,
     /// <see cref="Simulation.World.HungerFloorFix"/>; off: a slave at 100 hunger flickers between Starving and Hungry or Wounded, as in the game;
@@ -1273,6 +1336,13 @@ sealed class UserConfig
     [WorldSetting]
     public bool FixLimbUnarmedDamage { get; set; } = true;
     /// <summary>
+    /// Taking off or swapping a prosthetic leg while standing drops the character straight into crawling without the 3 s knock-out timer (Fixes
+    /// settings, <see cref="Simulation.World.ProstheticLegKoFix"/>; off: posture 0 to 2 writes the 3 s knock-out, as in the game;
+    /// docs/optional-fixes.md "Removing a prosthetic leg knocks the character out").
+    /// </summary>
+    [WorldSetting]
+    public bool FixProstheticLegKo { get; set; } = true;
+    /// <summary>
     /// The player's dogs play with severed limbs near their squad and leave them alone on Hold (Fixes settings,
     /// <see cref="Simulation.World.DogPlayLeashFix"/>; off: they run off far with a limb whatever their orders, as in the game;
     /// docs/optional-fixes.md "Dogs run off with limbs").
@@ -1286,6 +1356,14 @@ sealed class UserConfig
     /// </summary>
     [WorldSetting]
     public bool FixLeftoverSkip { get; set; } = true;
+    /// <summary>
+    /// Town guards defend non-hostile resident shops of another faction in their own town, witness crimes against them, answer their alarms, and
+    /// neighbouring shops treat goods stolen from them as local (Fixes settings, <see cref="Simulation.World.TownProtectsShopsFix"/>; off: guards
+    /// ignore them and neighbouring shops fence their goods at 100% chance when the shop's faction is <c>Adventurer</c>, as in the game;
+    /// docs/optional-fixes.md "Town guards ignore resident shops of another faction").
+    /// </summary>
+    [WorldSetting]
+    public bool FixTownProtectsShops { get; set; } = true;
     /// <summary>
     /// A shopkeeper at its counter is talked to from the counter's front (Gameplay settings, Meitou; off: the game's talk reach, so the customer
     /// walks round behind the counter; <c>World.CounterTalk</c>).
@@ -1306,7 +1384,7 @@ sealed class UserConfig
     public bool FullHaulLoads { get; set; } = true;
     /// <summary>
     /// An operator at a full machine whose output no storage takes carries it and works on (Advanced settings, a Faithful / Meitou switch;
-    /// Faithful: it stands idle, as the game does; <c>World.CarryUnstoredOutput</c>).
+    /// Faithful: it stands idle, as the game does; <c>World.CarryUnstoredOutput</c>), unless it has a hauling job for a full storage that takes it.
     /// </summary>
     [WorldSetting]
     public bool CarryUnstoredOutput { get; set; } = true;
@@ -1323,6 +1401,12 @@ sealed class UserConfig
     /// </summary>
     [WorldSetting]
     public bool StockBuildings { get; set; }
+    /// <summary>
+    /// Adds the Traders Backpack Large to backpack vendors' stock (Advanced settings, off by default and left alone by the Faithful and Meitou
+    /// looks; <c>World.TraderBackpacksInShops</c>).
+    /// </summary>
+    [WorldSetting]
+    public bool TraderBackpacksInShops { get; set; }
     /// <summary>
     /// Other buildings' parts (the Hub's wall in the Shinobi Thieves tower) are cut inside a building in the interior view (Fixes settings; off:
     /// drawn, as the game does; docs/render-interior-cut.md).
@@ -1557,10 +1641,20 @@ sealed class UserConfig
     /// </summary>
     public float HighlightReach { get; set; } = Simulation.Player.PlayerSeat.DefaultHighlightReach;
     /// <summary>
+    /// A press of the Highlight key shows its view (lit signs, character outlines, ground item labels) until the next press, instead of while it
+    /// is held (Advanced settings; Meitou only, default off). Orders still read the held key.
+    /// </summary>
+    public bool HighlightToggles { get; set; }
+    /// <summary>
     /// Outline and tint the selected building, and the one under the cursor, the same way, except while its interior is shown (Advanced settings;
     /// Meitou only).
     /// </summary>
     public bool BuildingOutline { get; set; } = true;
+    /// <summary>
+    /// Tint the visible parts of outlined characters, buildings and objects (hover, Highlight key, selection, code mods' outlines) in the outline's
+    /// colour; off keeps only the outline (Advanced settings; Meitou only, default on).
+    /// </summary>
+    public bool OutlineTint { get; set; } = true;
     /// <summary>
     /// A left click on the ground (nothing picked) ends the building's selection (Advanced settings; Faithful off: it stays selected, as in the
     /// game).
@@ -1697,6 +1791,11 @@ sealed class UserConfig
     /// </summary>
     [WorldSetting]
     public int GroundItemLimit { get; set; } = Simulation.Items.GroundItems.DefaultLimit;
+    /// <summary>
+    /// How the player's characters travel together (Fixes settings; <see cref="World.GroupTravel"/>, docs/game/group-travel.md).
+    /// </summary>
+    [WorldSetting]
+    public GroupTravelRules GroupTravel { get; set; } = new();
     /// <summary>
     /// The <c>--sandbox</c> debug panel at the top right is folded to its button (a down arrow); a click on the button toggles it.
     /// </summary>
@@ -2507,6 +2606,7 @@ sealed class UserConfig
         ModSettings ??= [];
         ModSettingPresets ??= [];
         AdoptedMods ??= [];
+        GroupTravel = (GroupTravel ?? new()).Bounded();
         AttackSlots = Math.Clamp(AttackSlots, FaithfulAttackSlots, Simulation.Combat.CombatSystem.MaxAttackSlots);
         SquadXp = float.IsFinite(SquadXp) ? Math.Clamp(SquadXp, MinXpRate, MaxXpRate) : 1;
         OthersXp = float.IsFinite(OthersXp) ? Math.Clamp(OthersXp, MinXpRate, MaxXpRate) : 1;

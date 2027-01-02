@@ -12,7 +12,8 @@ Not built, by design: the original's developer key tools listed in [UI input](ga
 
 - [animation](animation.md)
 - [bench](bench.md)
-- [dedicated-server](dedicated-server.md): the dedicated server's Docker image on GHCR: mounts, port, arguments, persistence
+- [server-bench](server-bench.md) for running and measuring local dedicated servers with active clients
+- [dedicated-server](dedicated-server.md): the dedicated server's Docker image on GHCR: mounts, port, arguments, persistence; Linux ARM64 from source
 - [engine](engine.md)
 - [KenshiHarness](../tools/KenshiHarness/README.md): `kh`, driving the original game (screenshots, GUI as text, state JSON, input, Re_Dev) to check its behaviour
 - [faithful-ui-parity](faithful-ui-parity.md)
@@ -52,6 +53,7 @@ Not built, by design: the original's developer key tools listed in [UI input](ga
 - [render-water](render-water.md)
 - [renderer-native](renderer-native.md)
 - [replication](replication.md): zone-chunked replication of a server world to replica clients: which snapshot members are public, per faction or per seat; the wire format, the generic record codec, commands and their server gate; the client session seam; the transports (TCP, UDP), the hub that seats clients and fans frames out, bot clients; Steam, mod parity, responsiveness; player identity (keys, proofs, server join password); moderation (kick, ban, mute, the players window); text chat (Global, Local, Faction); hosting and joining from the title in the same process, and the host menu; the public server list and the server browsers
+- [replay](replay.md): `.mrep` replay recording (single-player and multiplayer), rolling instant-replay buffer, standalone playback, Photo Mode live rewind and Cinema sync
 - [resource-layer](resource-layer.md): the resources and the commands between the renderers and the API - the proposed neutral vocabulary
 - [simulation](simulation.md)
 - [audio](audio.md): what the game sends to Wwise, Meitou's player, ambience rules
@@ -111,6 +113,7 @@ Not built, by design: the original's developer key tools listed in [UI input](ga
 - [dialogue](game/dialogue.md): packages, line choice, conditions, effects, conversation window
 - [economy](game/economy.md)
 - [factions-squads-towns](game/factions-squads-towns.md)
+- [group-travel](game/group-travel.md): how the player's characters on one order share a route and wait for each other (Meitou's)
 - [formations](game/formations.md): Meitou's formation drag and per-squad shapes (Advanced settings)
 - [game-loop](game/game-loop.md)
 - [character-stats](game/character-stats.md)

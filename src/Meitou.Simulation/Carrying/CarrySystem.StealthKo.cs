@@ -142,14 +142,9 @@ public sealed partial class CarrySystem
     }
 
     /// <summary>
-    /// Maximum extra attempts stacked by repeated clicks during one stealth knock-out swing (caps rapid packet bursts in multiplayer).
-    /// </summary>
-    const int MaxKnockoutExtra = 8;
-
-    /// <summary>
     /// Gives the stealth knock-out order to the first of the order's attackers (the selection's order) that can run it, so the chance the interface
-    /// showed is the one rolled; nothing when the target cannot be knocked out. Clicking again on the same target while already swinging stacks an
-    /// extra attempt instead of restarting the swing (#3719).
+    /// showed is the one rolled; nothing when the target cannot be knocked out. Clicking again on the same target while already running its stealth
+    /// knock-out keeps the running task untouched instead of restarting the swing (<c>FUN_1405c6ec0</c>, #3719).
     /// </summary>
     void BeginKnockOut(World world, StealthKoOrder order)
     {
@@ -162,9 +157,12 @@ public sealed partial class CarrySystem
             if (table.TryResolveNext(id, out int attacker) && PlayerOrders.CanRun(world, attacker, entry).CanRun)
             {
                 if (!order.Queued && table.Next[attacker].Task == (byte)CharacterTask.StealthKo
-                    && table.Cold(attacker) is { } cold && cold.CarryTarget == order.Target)
+                    && table.Cold(attacker) is { } cold && cold.CarryTarget == order.Target
+                    && cold.OrderQueue.Front is { Row: Meitou.Data.Gameplay.Ai.TaskType.StealthKnockout, Started: true } front
+                    && front.Target == order.Target)
                 {
-                    if (cold.LiftTime >= 0) cold.KnockoutExtra = Math.Min(cold.KnockoutExtra + 1, MaxKnockoutExtra);
+                    cold.OrderQueue.ClearAfterFront();
+                    PlayerOrders.ClearSecond(cold);
                     return;
                 }
 
@@ -265,19 +263,11 @@ public sealed partial class CarrySystem
                 End(world, i);
                 continue;
             }
-            if (cold.LiftTime >= 0)
-            {
-                n.Flags &= (ushort)~MoveFlags.AnyPath;
-                n.PathCursor = 0;
-                cold.PathRequest = 0;
-                n.TaskTime = 0;
-                continue;
-            }
 
             var aim = KnockoutGoal(world, target, next[t], n);
             var goal = new Vector2(aim.X, aim.Z);
             bool sameFloor = MathF.Abs(n.Position.Y - aim.Y) <= MovementSystem.FloorSlack;   // not swung at through a floor (#292)
-            if (sameFloor && Vector2.Distance(new Vector2(n.Position.X, n.Position.Z), goal) < KnockoutStartRange)
+            if (cold.LiftTime < 0 && sameFloor && Vector2.Distance(new Vector2(n.Position.X, n.Position.Z), goal) < KnockoutStartRange)
             {
                 // The target's sense entry: heard on this last step (the sneaking hearing roll at the step's speed; the original's pass cadence is
                 // not traced).
@@ -287,18 +277,13 @@ public sealed partial class CarrySystem
                         Orders.SneakNoise(stealth, WeatherSystem.NoiseFactor(cold)), stealth, !Asleep(table, t))
                     : 0;
                 cold.KnockoutHeard = hear > 0
-                    && Rng.Float(Rng.Hash(world.Seed, Rng.Key(table.IdOf(i)), RngPurpose.KnockoutHear, (ulong)world.Tick)) < hear;
+                    && Rng.Float(Rng.Hash(world.RollSeed, Rng.Key(table.IdOf(i)), RngPurpose.KnockoutHear, (ulong)world.Tick)) < hear;
                 cold.LiftTime = 0;
-                n.Flags &= (ushort)~MoveFlags.AnyPath;
-                n.PathCursor = 0;
-                cold.PathRequest = 0;
-                n.TaskTime = 0;
                 Face(ref n, next[t]);
-                continue;
             }
             n.TaskTime -= dt;
             bool asking = (n.Flags & (ushort)(MoveFlags.NeedPath | MoveFlags.Pending)) != 0;
-            if (!asking && Unreachable(cold, n))
+            if (cold.LiftTime < 0 && !asking && Unreachable(cold, n))
             {
                 cold.PathFailed = false;
                 End(world, i);
@@ -448,8 +433,7 @@ public sealed partial class CarrySystem
             return;
         }
         Face(ref table.Next[i], table.Next[t]);
-        float strikeAt = KnockoutStrikeAt * length;
-        if (before < strikeAt && cold.LiftTime >= strikeAt)
+        if (before < KnockoutStrikeAt * length && cold.LiftTime >= KnockoutStrikeAt * length)
         {
             // The swing has no distance end: a target that walked off mid-swing is still rolled (FUN_14034cd80); one that went down is not.
             if (!CanBeSwungAt(target))
@@ -459,19 +443,8 @@ public sealed partial class CarrySystem
             }
             Strike(world, table, i, t);
         }
-        else if (before >= strikeAt && cold.KnockoutExtra > 0)
-        {
-            if (!CanBeSwungAt(target))
-            {
-                cold.KnockoutExtra = 0;
-                End(world, i);
-                return;
-            }
-            cold.KnockoutExtra--;
-            Strike(world, table, i, t);
-        }
 
-        if (cold.LiftTime >= KnockoutDoneAt * length && cold.KnockoutExtra == 0) End(world, i);
+        if (cold.LiftTime >= KnockoutDoneAt * length) End(world, i);
     }
 
     /// <summary>
@@ -490,7 +463,7 @@ public sealed partial class CarrySystem
         // entry has not decayed. Spotted is never true here (the swing ends before the roll when the target senses the attacker); the hearing
         // roll of the last step and the target's own fight on the attacker stand in for an entry the look has not written yet.
         var (chance, aware) = EvaluateChance(world, Aggro, i, t);
-        float roll = Rng.Float(Rng.Hash(world.Seed, Rng.Key(attackerId), RngPurpose.StealthKo, (ulong)world.Tick)) * 100;
+        float roll = Rng.Float(Rng.Hash(world.RollSeed, Rng.Key(attackerId), RngPurpose.StealthKo, (ulong)world.Tick)) * 100;
         bool success = chance > roll;
 
         // XP: assassination through the generic entry with dt 1, 100 on a hit and 300 on a miss (Verified literals); x0.07 on a target in prison,
@@ -508,22 +481,8 @@ public sealed partial class CarrySystem
         // with code 5, called unconditionally first, Verified), so a missed target that notices the attacker witnesses it.
         Crimes?.SetPending(world, i, Crime.CrimeCode.Assault, target.Faction, targetId, Crime.CrimeSystem.MinTimer);
 
-        if (success)
-        {
-            KnockOutTarget(table, t, cold, target);
-            cold.KnockoutExtra = 0;
-            cold.KnockoutMissed = false;
-        }
-        else if (!target.Medical!.Incapacitated)
-        {
-            // Defer retaliation until stacked extra clicks finish so Aggro.Force doesn't immediately set Seen=true and abort them (#3719).
-            if (cold.KnockoutExtra > 0) cold.KnockoutMissed = true;
-            else
-            {
-                cold.KnockoutMissed = false;
-                Missed(world, i, t, attackerId, targetId);
-            }
-        }
+        if (success) KnockOutTarget(world, table, t, cold, target);
+        else if (!target.Medical!.Incapacitated) Missed(world, i, t, attackerId, targetId);
 
         // The floater over the attacker, shown to anyone (Verified): "*Thunk*" or "Failed!" + " (No XP)".
         world.Floaters?.Enqueue(Floater.Strike(attackerId, table.Next[i].Position, success, noXp));
@@ -533,7 +492,7 @@ public sealed partial class CarrySystem
     /// <summary>
     /// A hit: the target is knocked out for the put-down time its toughness and the attacker's assassination give, and stands still; one in a bed lies on in it.
     /// </summary>
-    void KnockOutTarget(CharacterTable table, int t, CharacterCold cold, CharacterCold target)
+    void KnockOutTarget(World world, CharacterTable table, int t, CharacterCold cold, CharacterCold target)
     {
         if (target.Medical is { } medical && target.Race is { } targetRace)
         {
@@ -542,6 +501,7 @@ public sealed partial class CarrySystem
                 Toughness = target.Stats?.ScaledToughness ?? 0,
                 Strength = target.Stats?.Strength ?? 50,
                 HasStats = target.Stats is not null,
+                MaxKoSeconds = world.MaxKoSeconds,
             };
             float assassination = StatGetter.Get(cold, StatsEnumerated.Assassination, unmodified: false);
             medical.KnockOut(medical.PutDownKoSeconds(ctx, assassination * 0.01f));

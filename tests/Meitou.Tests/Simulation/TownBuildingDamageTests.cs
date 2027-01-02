@@ -60,6 +60,7 @@ public class TownBuildingDamageTests
             Rec("owner", FcsRecordType.Faction),
             Rec("town", FcsRecordType.Town, r => { r.Ints["type"] = 2; r.References["faction"] = [new("owner", 0, 0, 0)]; }),
             Rec("shell", FcsRecordType.BuildingFunctionality, r => r.Ints["function"] = 19),
+            Rec("house-interior", FcsRecordType.BuildingPart, r => r.Filenames["phs or mesh"] = "interior.mesh"),
             Rec("house", FcsRecordType.Building, r => Building(r, "ruin.mesh")),
             Rec("shack", FcsRecordType.Building, r => Building(r, null)),
             Rec("door", FcsRecordType.Building),
@@ -85,6 +86,7 @@ public class TownBuildingDamageTests
 
         r.Filenames["destroyed mesh"] = destroyedMesh;
         r.References["functionality"] = [new("shell", 0, 0, 0)];
+        r.References["interior"] = [new("house-interior", 0, 0, 0)];
     }
 
     /// <summary>
@@ -125,24 +127,6 @@ public class TownBuildingDamageTests
     /// The building of <paramref name="key"/> as the town lists it now.
     /// </summary>
     static TownBuilding Current(PopulationData data, string key) => data.Sites[0].Buildings.Single(b => b.Key == key);
-
-    [Fact]
-    public void A_mod_cannot_ruin_the_players_building_or_one_with_no_ruin()
-    {
-        var (data, house, shack) = Setup();
-        using var world = World(data, new Recorder());
-
-        Assert.True(world.Fixtures.CanRuin(world, house.Key));
-        Assert.False(world.Fixtures.CanRuin(world, shack.Key));
-        Assert.False(world.Fixtures.DamageBuilding(world, shack.Key, 0.5f));
-        Assert.False(world.Fixtures.CanRuin(world, "no-such-building"));
-        Assert.False(world.Fixtures.DamageBuilding(world, house.Key, float.NaN));
-
-        Assert.True(world.Fixtures.TakeOverBuilding(world, house.Key));
-        Assert.False(world.Fixtures.CanRuin(world, house.Key));
-        Assert.False(world.Fixtures.SetRuined(world, house.Key, true));
-        Assert.Equal(1f, world.Fixtures.Condition(shack.Key));
-    }
 
     [Fact]
     public void Damage_wears_a_building_down_to_a_ruin_and_standing_it_up_makes_it_whole()

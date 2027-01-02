@@ -50,7 +50,9 @@ dialog input{width:100%;flex:auto}
 #tabs button:hover{color:var(--ink);background:#201c18}
 #ranges button:hover,#econRanges button:hover{color:var(--ink)}
 #tabs [aria-selected=true],#ranges [aria-pressed=true],#econRanges [aria-pressed=true]{color:var(--ink);background:#494542;border-color:#918b85}
-#unread{display:inline-block;width:3ch;margin-left:5px;font-variant-numeric:tabular-nums;font-weight:bold;color:#edb68d}
+#unread,#openTickets{display:inline-block;margin-left:5px;font-variant-numeric:tabular-nums;font-weight:bold;color:#edb68d}
+#unread{width:3ch}
+#openTickets:empty{display:none}
 #feedback{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);max-width:90vw;max-height:30vh;overflow:auto;z-index:6;
     border:1px solid #795b42;background:#29211b;color:var(--ink);box-shadow:0 4px 24px #0008;padding:12px 20px;overflow-wrap:anywhere}
 .mapHead{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
@@ -83,6 +85,7 @@ dialog input{width:100%;flex:auto}
 #layers label:before{content:"";width:9px;height:9px;border-radius:50%;background:var(--olive);order:1}
 #layers label:has([data-layer=outposts]):before{background:#c98a4b}
 #layers label:has([data-layer=houses]):before{background:#7fa3c9}
+#layers label:has([data-layer=labels]):before{display:none}
 #places{align-self:start}
 #property{max-height:60vh}
 #world:has(.large) #property{max-height:260px}
@@ -138,6 +141,8 @@ dialog input{width:100%;flex:auto}
     color:#f3f1ee;font-size:12px;white-space:nowrap;max-width:180px;overflow:hidden;text-overflow:ellipsis;border-radius:3px}
 .pin:hover,.pin:focus{z-index:2}
 .pin:hover span,.pin:focus span{background:#59231a}
+#markers.no-labels .pin span{display:none;pointer-events:none}
+#markers.no-labels .pin:hover span,#markers.no-labels .pin:focus span{display:block}
 #legend{display:block;margin-top:8px}
 select{font:inherit;background:#0b0908;color:inherit;padding:9px;border:1px solid #514539}
 #history h2{margin-bottom:4px}
@@ -171,8 +176,10 @@ select{font:inherit;background:#0b0908;color:inherit;padding:9px;border:1px soli
 #load text{font-size:11px;fill:#b8ad9e;font-variant-numeric:tabular-nums}
 #load text.note{paint-order:stroke;stroke:var(--panel);stroke-width:4px;stroke-linejoin:round}
 #live .shift dd{color:var(--brass)}
+#live .over dd{color:#ff9883}
 .key{display:flex;align-items:center;flex-wrap:wrap;gap:6px 20px;margin:8px 0 14px;color:var(--muted);font-size:12px}
 .key span+span:before{display:inline-block;content:"";width:17px;border-bottom:2px dashed #d0b680;margin:0 7px 3px 0}
+.key span.limit:before{border-bottom-color:#ed8873}
 .key span:last-child:before{height:10px;width:10px;margin-bottom:0;border:1px solid #efad5577;background:#efad5533}
 #tip{position:fixed;display:none;pointer-events:none;z-index:3;background:#0b0908;border:1px solid #514539;padding:6px 10px;
     font-size:13px;line-height:1.45;max-width:95vw;overflow-wrap:anywhere;box-shadow:0 6px 16px #08060588}
@@ -212,6 +219,79 @@ select{font:inherit;background:#0b0908;color:inherit;padding:9px;border:1px soli
 #moderation>div+div{border-top:1px solid #493e32;padding-top:16px}
 #bans,#warnings{flex:1;overflow:auto;max-height:340px}
 #warnings .unseen{color:#ed8873}
+#inbox{grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);align-items:start}
+#ticketFilters{margin-bottom:10px}
+#ticketStatus{flex:none;padding:6px 8px}
+#ticketList{max-height:calc(100dvh - 210px);min-height:260px;overflow:auto;scrollbar-color:#51483e transparent;scrollbar-width:thin}
+#ticketList button{display:block;width:100%;text-align:left;background:none;border:0;border-top:1px solid #34302b;border-radius:4px;
+    padding:10px 8px;color:inherit;font-weight:400}
+#ticketList button:hover{background:#211b18}
+#ticketList button[aria-current=true]{background:#332a23;box-shadow:inset 0 0 0 1px #6e6559}
+#ticketList button[aria-current=true] strong{color:var(--ink)}
+.ticketHead{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.ticketMeta{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;margin-top:2px;color:var(--muted);font-size:12px}
+.ticketPreview{display:block;margin-top:4px;color:#cfc4ae;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ticketPill{font-size:11px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;padding:1px 6px;border-radius:3px;
+    border:1px solid var(--rim);color:var(--brass)}
+.ticketPill.resolved{color:var(--olive);border-color:#a8b77455}
+.ticketPill.unread{color:#ffab94;border-color:#ed887355}
+#ticketDetail{display:flex;flex-direction:column;gap:14px}
+#ticketDetail h3{font-size:12px;font-weight:600;letter-spacing:.8px;text-transform:uppercase;color:#cfc4ae;margin:0 0 6px}
+#ticketDetail .ticketBox{background:#100e0c;border:1px solid #37312b;border-radius:4px;padding:12px;
+    white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
+#ticketDetail .ticketId{color:var(--muted);font-size:12px;user-select:all}
+#ticketReplyForm{display:flex;flex-direction:column;align-items:stretch;gap:8px}
+#ticketReply{width:100%;min-height:96px;resize:vertical;font:inherit;font-size:14px;padding:8px 11px;
+    border:1px solid #4b433b;border-radius:4px;background:#12110f;color:var(--ink)}
+#ticketReplyActions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#ticketError{color:#ff9883;font-size:13px}
+#hub{display:grid;gap:10px}
+#hub h3{font-weight:600;font-size:13px;line-height:1.5;letter-spacing:1px;text-transform:uppercase;color:#cfc4ae;margin:0 0 10px}
+#hubSummary dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:12px;margin:0}
+#hubSummary dt{font-size:13px;color:var(--muted)}
+#hubSummary dd{margin:0;font-size:17px;color:#f3f1ee;font-variant-numeric:tabular-nums}
+#hubSummary .ok dd{color:var(--olive)}
+#hubSummary .shift dd{color:var(--brass)}
+#hubSummary .warn dd{color:#ff9883}
+.hubBadges{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.hubPill{font-size:11px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;padding:2px 7px;border-radius:3px;border:1px solid var(--rim);color:var(--brass)}
+.hubPill.done{color:var(--olive);border-color:#a8b77455}
+.hubPill.warn{color:#ffab94;border-color:#ed887355}
+.hubPill.muted{color:var(--muted)}
+#hubStepper{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-top:14px}
+.hubStep{padding:9px 10px;border-radius:4px;border:1px solid #3a342e;background:#12100e;text-align:center;color:var(--muted);font-size:12px;font-weight:600;letter-spacing:.4px;text-transform:uppercase}
+.hubStep small{display:block;font-weight:400;text-transform:none;letter-spacing:0;margin-top:2px;font-size:11px}
+.hubStep.done{background:#182419;border-color:#a8b77466;color:var(--olive)}
+.hubStep.active{background:#2a2218;border-color:#baa87f88;color:var(--ink)}
+.hubStep.active small{color:var(--brass)}
+#hubNotice{display:block;margin-top:10px}
+#hubBillList{display:grid;gap:8px}
+.hubCost{padding:10px 12px;border:1px solid #34302b;border-radius:4px;background:#12100e}
+.hubCost.done{background:#141d15;border-color:#a8b77455}
+.hubCostHead{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:7px;font-variant-numeric:tabular-nums}
+.hubCostHead strong{color:var(--ink);font-weight:600}
+.hubCost.done .hubCostHead strong,.hubCost.done .hubCostHead span{color:var(--olive)}
+.hubBar{height:8px;border-radius:4px;background:#26211d;overflow:hidden}
+.hubBar b{display:block;height:100%;border-radius:4px;background:var(--brass)}
+.hubCost.done .hubBar b{background:var(--olive)}
+.hubScroll{overflow:auto;max-height:360px;scrollbar-color:#51483e transparent;scrollbar-width:thin}
+#hub table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+#hub th{text-align:left;color:var(--muted);font-weight:600;padding:6px 8px;border-bottom:1px solid #493e32;white-space:nowrap}
+#hub td{padding:6px 8px;border-bottom:1px solid #2b2621;white-space:nowrap}
+#hub td.num,#hub th.num{text-align:right}
+#hub tr.done td:first-child{color:var(--olive)}
+#hub tr.active td:first-child{color:var(--ink);font-weight:600}
+#hubBoard{display:grid;grid-template-columns:minmax(200px,260px) minmax(0,1fr);gap:12px;align-items:start}
+#hubBoardRes{display:grid;gap:5px;max-height:360px;overflow:auto;scrollbar-color:#51483e transparent;scrollbar-width:thin}
+#hubBoardRes button{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;text-align:left;background:#12100e;border:1px solid #34302b;border-radius:4px;padding:8px 10px;color:#d9ceb8;font-weight:400;font-variant-numeric:tabular-nums}
+#hubBoardRes button:hover{background:#211b18;color:var(--ink)}
+#hubBoardRes button[aria-current=true]{background:#332a23;border-color:#baa87f88;color:var(--ink);font-weight:600}
+#hubBoardRes button small{color:var(--brass);white-space:nowrap}
+#hubBoardRes button span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#hubBoardHead{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+#hubBoardHead strong{color:var(--ink)}
+#hubBoardHead small{font-variant-numeric:tabular-nums;color:var(--brass)}
+@media(max-width:980px){#hubBoard{grid-template-columns:minmax(0,1fr)}#hubStepper{grid-template-columns:repeat(auto-fit,minmax(110px,1fr))}}
 @media(max-width:1200px){#load .charts{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:980px){
     #liveStats,.grid,#operations{grid-template-columns:minmax(0,1fr)}
@@ -286,9 +366,11 @@ select{font:inherit;background:#0b0908;color:inherit;padding:9px;border:1px soli
     <nav id="tabs" aria-label="Server" role="tablist">
         <button role="tab" id="tab-overview" aria-controls="overview" data-tr>Overview</button>
         <button role="tab" id="tab-economy" aria-controls="economy" data-tr>Economy</button>
+        <button role="tab" id="tab-hub" aria-controls="hub" hidden data-tr>Hub</button>
         <button role="tab" id="tab-world" aria-controls="world" data-tr>Map</button>
         <button role="tab" id="tab-chat" aria-controls="messages" data-tr>Chat<span id="unread"></span></button>
         <button role="tab" id="tab-players" aria-controls="roster" data-tr>Players</button>
+        <button role="tab" id="tab-tickets" aria-controls="inbox" data-tr>Tickets<span id="openTickets"></span></button>
         <button role="tab" id="tab-history" aria-controls="events" data-tr>History</button>
         <button role="tab" id="tab-server" aria-controls="operations" data-tr>Server</button>
     </nav>
@@ -330,7 +412,7 @@ select{font:inherit;background:#0b0908;color:inherit;padding:9px;border:1px soli
             <div class="plot" id="chatChart"></div>
         </figure>
     </div>
-    <div class="key"><span data-tr>10 s samples</span><span data-tr>Cadence threshold, 1x reference or send target</span><span data-tr>Slowshift</span></div>
+    <div class="key"><span data-tr>10 s samples</span><span data-tr>Cadence threshold, 1x reference or send target</span><span class="limit" data-tr>Budget at 1x</span><span data-tr>Slowshift</span></div>
 </section>
 <section id="live">
     <div id="liveStats"><small data-tr>Collecting live stats…</small></div>
@@ -413,6 +495,63 @@ select{font:inherit;background:#0b0908;color:inherit;padding:9px;border:1px soli
     <div class="econScroll" id="econAlerts"></div>
 </section>
 </div>
+<div id="hub" role="tabpanel" aria-labelledby="tab-hub" hidden>
+<section id="hubSummary">
+    <div class="sectionHead">
+        <h2 data-tr>The Hub</h2>
+        <div class="hubBadges" id="hubBadges"></div>
+    </div>
+    <dl id="hubKpis"><small data-tr>Loading Hub progress…</small></dl>
+    <div id="hubStepper"></div>
+    <small id="hubNotice" role="status"></small>
+</section>
+<section id="hubArena" hidden>
+    <div class="sectionHead"><h3 data-tr>Arena</h3><span id="arenaStatus"></span></div>
+    <div id="arenaLive"></div>
+    <form id="arenaSetup" class="hubBadges">
+        <label><span data-tr>Tournament</span> <input id="arenaName" maxlength="48" value="Hub Open" required></label>
+        <label><span data-tr>Players</span> <input type="number" id="arenaLimit" min="2" max="64" value="64" required></label>
+        <label>c. <input type="number" id="arenaCats" min="0" max="10000000" value="0" required></label>
+        <button data-tr>Create</button>
+    </form>
+    <form id="arenaRules" class="hubBadges">
+        <select id="arenaMode"><option value="melee" data-tr>Melee</option><option value="unarmed" data-tr>Unarmed</option></select>
+        <label><input id="arenaLength" type="number" min="15" max="1800" value="180" required> s</label>
+        <label><span data-tr>Clan</span> ≤ <input type="number" id="arenaCap" min="0" max="64" value="0" required></label>
+        <select id="arenaFinal"><option value="1">BO1</option><option value="3">BO3</option></select>
+        <button data-tr>Apply</button>
+    </form>
+    <div class="hubBadges" id="arenaActions"></div>
+    <form class="hubBadges" id="arenaCommand">
+        <code>arena</code>
+        <input id="arenaInput" maxlength="128" placeholder="npc 1 4" required>
+        <button data-tr>Apply</button>
+    </form>
+    <small>draw random / seeded / manual / swap 1 2 / remove 1 / npc 1 4 / schedule START DEADLINE (UTC Unix) / dq 2 AFK / win 1 KO</small>
+    <details><summary data-tr>Bracket</summary><pre id="arenaList"></pre></details>
+</section>
+<section id="hubBill">
+    <div class="sectionHead">
+        <h3 data-tr>Current bill</h3>
+        <small id="hubBillSummary"></small>
+    </div>
+    <div id="hubBillList"></div>
+</section>
+<section>
+    <h3 data-tr>Milestones</h3>
+    <div class="hubScroll" id="hubMilestones"></div>
+</section>
+<section>
+    <h3 data-tr>Contributor leaderboard</h3>
+    <div id="hubBoard">
+        <div id="hubBoardRes"></div>
+        <div>
+            <div id="hubBoardHead"></div>
+            <div class="hubScroll" id="hubBoardTable"></div>
+        </div>
+    </div>
+</section>
+</div>
 <div class="grid" id="world" role="tabpanel" aria-labelledby="tab-world" hidden>
 <section id="mapPanel">
     <div class="mapHead">
@@ -430,6 +569,7 @@ select{font:inherit;background:#0b0908;color:inherit;padding:9px;border:1px soli
         <label data-tr><input type="checkbox" data-layer="players"> Players</label>
         <label data-tr><input type="checkbox" data-layer="outposts"> Player towns</label>
         <label data-tr><input type="checkbox" data-layer="houses"> Owned city buildings</label>
+        <label data-tr><input type="checkbox" data-layer="labels"> Nametags</label>
     </div>
     <input id="findDot" type="search" aria-label="Filter map markers by name" placeholder="Filter markers by name">
     <h2 data-tr>Player property</h2>
@@ -446,7 +586,6 @@ select{font:inherit;background:#0b0908;color:inherit;padding:9px;border:1px soli
         <div class="sectionHead"><h2 data-tr>Server chat</h2><small data-tr>Last 100 messages</small></div>
         <div id="chatFilters" role="group" aria-label="Show chat channels">
             <label data-tr><input type="checkbox" value="Global" autocomplete="off" checked>Global</label>
-            <label data-tr><input type="checkbox" value="Trade" autocomplete="off" checked>Trade</label>
             <label data-tr><input type="checkbox" value="Faction" autocomplete="off">Faction</label>
             <label data-tr><input type="checkbox" value="Local" autocomplete="off">Local</label>
             <label data-tr><input type="checkbox" value="Coalition" autocomplete="off">Coalition</label>
@@ -467,7 +606,11 @@ select{font:inherit;background:#0b0908;color:inherit;padding:9px;border:1px soli
 </div>
 <div class="grid" id="roster" role="tabpanel" aria-labelledby="tab-players" hidden>
     <section id="directory">
-        <div class="sectionHead"><h2 data-tr>Players</h2><small id="playerCount"></small></div>
+        <div class="sectionHead">
+            <h2 data-tr>Players</h2>
+            <small id="playerCount"></small>
+            <strong id="playerTotal" title="Distinct logins recorded by this server, including offline players"></strong>
+        </div>
         <form id="playerFilters" role="search">
             <input id="findPlayer" type="search" aria-label="Filter players" placeholder="Search players and factions">
             <select id="presence" aria-label="Connection status"><option data-tr>All players</option><option data-tr>Online</option><option data-tr>Away</option></select>
@@ -478,6 +621,21 @@ select{font:inherit;background:#0b0908;color:inherit;padding:9px;border:1px soli
         <div><h2 data-tr>Bans</h2><div id="bans"></div></div>
         <div><h2 id="warningsTitle" data-tr>Warnings</h2><div id="warnings"></div></div>
     </section>
+</div>
+<div class="grid" id="inbox" role="tabpanel" aria-labelledby="tab-tickets" hidden>
+    <section id="ticketQueue">
+        <div class="sectionHead"><h2 data-tr>Tickets</h2><small id="ticketCount"></small></div>
+        <form id="ticketFilters" role="search">
+            <select id="ticketStatus" aria-label="Ticket status">
+                <option value="open" data-tr>Open</option>
+                <option value="resolved" data-tr>Resolved</option>
+                <option value="all" data-tr>All</option>
+            </select>
+            <input id="findTicket" type="search" aria-label="Filter tickets" placeholder="Search tickets">
+        </form>
+        <div id="ticketList"></div>
+    </section>
+    <section id="ticketDetail"></section>
 </div>
 <div id="tip"></div>
 <div class="grid" id="operations" role="tabpanel" aria-labelledby="tab-server" hidden>
@@ -923,6 +1081,8 @@ function actionReply(reply) {
     switch (command) {
         case "mute": return tr("Muted {1}.", identity);
         case "unmute": return tr("Unmuted {1}.", identity);
+        case "grantadmin": return tr("Granted admin to {1}.", identity);
+        case "revokeadmin": return tr("Removed admin from {1}.", identity);
         case "kick": return tr("Kicked {1}.", identity);
         case "warn": return tr("Warned {1}.", identity);
         case "ban": return tr("Banned {1}.", identity);
@@ -970,9 +1130,13 @@ for (const button of document.querySelectorAll("#terminal nav button")) {
 }
 
 
-// The titles and commands of the moderation dialog: a kick asks nothing more, a ban its length and a reason, a warning its reason (required).
+// The titles and commands of the moderation dialog: a kick asks nothing more, a mute its length, a ban its length and a reason, a warning its reason (required).
 const moderations = {
     kick: {title: name => tr("Kick {1} for 10 minutes?", name), command: player => "kick " + player.identity},
+    mute: {
+        title: name => tr("Mute {1}?", name),
+        command: player => "mute " + player.identity + " " + find("#minutes").value
+    },
     ban: {
         title: name => tr("Ban {1}?", name),
         command: player => "ban " + player.identity + " " + find("#minutes").value + " " + find("#reason").value
@@ -985,8 +1149,8 @@ function moderate(player, kind) {
     const moderation = moderations[kind];
     form.reset();
     find("#title").textContent = moderation.title(player.name);
-    find("#duration").hidden = kind !== "ban";
-    find("#reason").hidden = kind === "kick";
+    find("#duration").hidden = kind !== "ban" && kind !== "mute";
+    find("#reason").hidden = kind === "kick" || kind === "mute";
     find("#reason").required = kind === "warn";
     form.onsubmit = event => {
         event.preventDefault();
@@ -1020,12 +1184,17 @@ function action(label, handler) {
 
 function playerRow(player) {
     const state = player.connected ? tr("{1} ms", num(player.ping)) : tr("Away");
-    const article = row(player, player.faction + " · " + state);
+    const role = player.host ? " · " + tr("Host") : player.admin ? " · " + tr("Admin") : "";
+    const article = row(player, player.faction + role + " · " + state);
     article.dataset.identity = player.identity;
     article.classList.toggle("selected", player.identity === selected?.identity);
     article.onclick = () => select(player);
+    if (!player.host) {
+        const adminLabel = player.admin ? tr("Remove admin") : tr("Make admin");
+        article.append(action(adminLabel, () => run((player.admin ? "revokeadmin " : "grantadmin ") + player.identity)));
+    }
     const mute = player.muted ? tr("Unmute") : tr("Mute");
-    article.append(action(mute, () => run((player.muted ? "unmute " : "mute ") + player.identity)));
+    article.append(action(mute, () => player.muted ? run("unmute " + player.identity) : moderate(player, "mute")));
     if (player.connected) article.append(action(tr("Kick"), () => moderate(player, "kick")));
     article.append(action(tr("Warn"), () => moderate(player, "warn")));
     const ban = action(tr("Ban"), () => moderate(player, "ban"));
@@ -1395,7 +1564,9 @@ function draw() {
     const groups = filteredProperty(query);
     const players = shown("players") ? locations.filter(player => matchesDot(player.name, query)) : [];
     const pins = [...players.map(playerPin), ...groups.map(groupPin)];
-    find("#markers").replaceChildren(...pins);
+    const markers = find("#markers");
+    markers.classList.toggle("no-labels", !shown("labels"));
+    markers.replaceChildren(...pins);
     layoutLabels();
     render("#property", groups, propertyRow, tr("No matching property."));
 }
@@ -1435,7 +1606,7 @@ const clamp = (value, least, most) => Math.max(least, Math.min(most, value));
 // Each nameplate goes to the free spot nearest its pin (spots on a fine grid around it, nearest first, above before below), never over another
 // nameplate or pin, so a crowd's names pack around it. Every position is read before any is written, so the page lays out once.
 function layoutLabels() {
-    if (!active("world")) return;
+    if (!active("world") || !shown("labels")) return;
     const size = atlas.clientWidth;
     const pins = [...find("#markers").children].map(node => {
         const label = node.firstElementChild;
@@ -1627,7 +1798,7 @@ function showPlayers() {
 
     const presence = find("#presence").selectedIndex;
     const players = filterPlayers(roster, "#findPlayer").filter(p => !presence || p.connected === (presence === 1));
-    find("#playerCount").textContent = tr("{1} of {2}", num(players.length), num(roster.length));
+    find("#playerCount").textContent = tr("{1} of {2} in this world", num(players.length), num(roster.length));
     render("#players", players, playerRow, tr("No players found"));
     showSelection();
 }
@@ -1635,13 +1806,645 @@ function showPlayers() {
 find("#playerFilters").onsubmit = event => event.preventDefault();
 find("#findPlayer").oninput = find("#findOnline").oninput = find("#presence").onchange = showPlayers;
 
+let ticketData = null, ticketVersion = "", selectedTicketId = 0, ticketSending = false, ticketRenderedKey = "";
+const ticketDrafts = new Map();
+
+function updateTickets(data) {
+    ticketData = data;
+    ticketVersion = String(data.version);
+    const badge = find("#openTickets");
+    badge.textContent = data.enabled && data.open > 0 ? num(data.open) : "";
+    renderTickets();
+}
+
+function ticketPill(label, cls = "") {
+    const pill = element("span", label);
+    pill.className = cls ? "ticketPill " + cls : "ticketPill";
+    return pill;
+}
+
+function ticketResponder(ticket) {
+    if (ticket.by === "server") return tr("Server");
+    return ticket.byName || ticket.by || tr("Unknown");
+}
+
+function filteredTickets() {
+    if (!ticketData?.items) return [];
+    const mode = find("#ticketStatus").value;
+    const query = find("#findTicket").value.trim().toLowerCase();
+    return ticketData.items.filter(ticket => {
+        const resolved = ticket.reply.length > 0;
+        if (mode === "open" && resolved) return false;
+        if (mode === "resolved" && !resolved) return false;
+        if (!query) return true;
+        return ("#" + ticket.id).includes(query)
+            || ticket.name.toLowerCase().includes(query)
+            || ticket.identity.toLowerCase().includes(query)
+            || ticket.details.assignee.toLowerCase().includes(query)
+            || ticket.details.context.toLowerCase().includes(query)
+            || ticket.details.messages.some(m => m.text.toLowerCase().includes(query))
+            || ticket.request.toLowerCase().includes(query)
+            || ticket.reply.toLowerCase().includes(query);
+    });
+}
+
+function ticketRow(ticket) {
+    const resolved = ticket.reply.length > 0;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("aria-current", ticket.id === selectedTicketId ? "true" : "false");
+    button.onclick = () => {
+        selectedTicketId = ticket.id;
+        renderTickets();
+    };
+
+    const head = document.createElement("div");
+    head.className = "ticketHead";
+    const title = element("strong", "#" + ticket.id + " · " + (ticket.name || ticket.identity));
+    const badge = ticketState(ticket);
+    head.append(title, badge);
+
+    const meta = document.createElement("div");
+    meta.className = "ticketMeta";
+    meta.append(element("time", new Date(ticket.at).toLocaleString(locale)));
+    if (ticket.details.assignee) meta.append(element("strong", ticket.details.assignee));
+    if (resolved && !ticket.read) meta.append(ticketPill(tr("Unread"), "unread"));
+
+    const preview = element("span", ticket.request);
+    preview.className = "ticketPreview";
+    button.append(head, meta, preview);
+    return button;
+}
+
+function renderTicketDetail(ticket) {
+    const detail = find("#ticketDetail");
+    if (!ticketData) {
+        ticketRenderedKey = "loading";
+        detail.replaceChildren(element("small", tr("Loading tickets…")));
+        return;
+    }
+    if (!ticketData.enabled) {
+        ticketRenderedKey = "disabled";
+        detail.replaceChildren(element("small", tr("Tickets are not enabled on this server.")));
+        return;
+    }
+    if (!ticketData.available) {
+        ticketRenderedKey = "unavailable";
+        detail.replaceChildren(element("small", tr("Ticket history unavailable. Try again.")));
+        return;
+    }
+    if (!ticket) {
+        ticketRenderedKey = "empty";
+        detail.replaceChildren(element("small", tr("Select a ticket to view details.")));
+        return;
+    }
+
+    const key = JSON.stringify([ticket, ticketData.items.filter(t => t.details.incident === ticket.id).map(t => t.id)]);
+    if (key === ticketRenderedKey || ticketSending) return;
+    ticketRenderedKey = key;
+
+    const resolved = ticket.reply.length > 0;
+    const header = document.createElement("div");
+    const headRow = document.createElement("div");
+    headRow.className = "ticketHead";
+    headRow.append(
+        element("h2", tr("Ticket #{1}", num(ticket.id))),
+        ticketState(ticket)
+    );
+    const meta = document.createElement("div");
+    meta.className = "ticketMeta";
+    const who = element("strong", ticket.name || tr("Unknown"));
+    who.title = ticket.identity;
+    const idText = element("span", ticket.identity);
+    idText.className = "ticketId";
+    meta.append(who, idText, element("time", new Date(ticket.at).toLocaleString(locale)));
+    header.append(headRow, meta);
+
+    const reqSection = document.createElement("div");
+    const reqBox = element("div", ticket.request);
+    reqBox.className = "ticketBox";
+    reqSection.append(element("h3", tr("Request")), reqBox);
+    const error = element("small", "");
+    error.id = "ticketError";
+    error.setAttribute("role", "status");
+    ticketTools(ticket, header, reqSection, error);
+
+    if (resolved) {
+        const replySection = document.createElement("div");
+        const replyBox = element("div", ticket.reply);
+        replyBox.className = "ticketBox";
+        const replyMeta = document.createElement("div");
+        replyMeta.className = "ticketMeta";
+        replyMeta.append(element("span", tr("Answered by {1}", ticketResponder(ticket))));
+        if (ticket.resolved) replyMeta.append(element("time", new Date(ticket.resolved).toLocaleString(locale)));
+        replyMeta.append(element("span", ticket.read ? tr("Read by player") : tr("Unread by player")));
+        replySection.append(element("h3", tr("Reply")), replyBox, replyMeta);
+        detail.replaceChildren(header, reqSection, replySection, error);
+        return;
+    }
+
+    const form = document.createElement("form");
+    form.id = "ticketReplyForm";
+    const label = element("label", tr("Reply"));
+    label.htmlFor = "ticketReply";
+    const input = document.createElement("textarea");
+    input.id = "ticketReply";
+    input.maxLength = 1000;
+    input.rows = 4;
+    input.required = true;
+    input.value = ticketDrafts.get(ticket.id) ?? "";
+
+    const actions = document.createElement("div");
+    actions.id = "ticketReplyActions";
+    const counter = element("small", num(input.value.length) + " / " + num(input.maxLength));
+    actions.append(counter);
+    for (const [action, title] of [["Reply", tr("Reply")], ["Ask", tr("Ask for details")], ["Resolve", tr("Reply and resolve")]]) {
+        const button = element("button", title);
+        button.type = "submit";
+        button.value = action;
+        actions.append(button);
+    }
+
+    input.oninput = () => {
+        ticketDrafts.set(ticket.id, input.value);
+        counter.textContent = num(input.value.length) + " / " + num(input.maxLength);
+        error.textContent = "";
+    };
+    form.onsubmit = event => {
+        event.preventDefault();
+        const button = event.submitter || actions.querySelector("button");
+        submitTicketReply(ticket, input, button, error, button.value);
+    };
+
+    form.append(label, input, actions, error);
+    detail.replaceChildren(header, reqSection, form);
+}
+
+function ticketState(ticket) {
+    if (ticket.reply) return ticketPill(tr("Resolved"), "resolved");
+    if (ticket.details.waiting) return ticketPill(tr("Awaiting player"), "unread");
+    if (ticket.details.assignee) return ticketPill(tr("Investigating"));
+    return ticketPill(tr("Open"));
+}
+
+function ticketTools(ticket, header, section, error) {
+    const data = ticket.details;
+    if (data.context) section.append(element("small", data.context));
+    for (const m of data.messages) {
+        const box = element("div", m.text);
+        box.className = "ticketBox";
+        const actor = m.admin ? tr("Admin") : ticket.name;
+        section.append(element("small", actor + " · " + new Date(m.at).toLocaleString(locale)), box);
+    }
+
+    const tools = document.createElement("div");
+    tools.className = "ticketMeta";
+    header.append(tools);
+    if (data.assignee) tools.append(element("strong", data.assignee));
+    if (ticket.reply) command("Reopen", tr("Reopen"));
+    else {
+        command("Assign", tr("Assign"), tr("Admin"), data.assignee);
+        command("Merge", tr("Merge duplicate"), tr("Open ticket number"));
+    }
+
+    const issues = "https://github.com/VlcekM/MeitouClient/issues/";
+    if (data.issue) {
+        const issue = element("a", "#" + data.issue);
+        issue.href = issues + data.issue;
+        issue.target = "_blank";
+        issue.rel = "noreferrer";
+        tools.append(issue);
+    }
+    const escalate = element("button", tr("Draft public issue"));
+    escalate.onclick = () => {
+        // Only a new, explicitly public summary leaves the dashboard. Never include request text, URLs, logs or player data.
+        const title = prompt(tr("Public summary without player details"));
+        if (!title?.trim()) return;
+
+        const query = new URLSearchParams({template: "bug.yml", title: title.trim()});
+        window.open(issues + "new?" + query, "_blank", "noopener,noreferrer");
+    };
+    tools.append(escalate);
+    command("Link", tr("Link GitHub issue"), tr("GitHub issue number"), data.issue || "");
+    for (const t of ticketData.items) {
+        if (t.id !== data.incident && t.details.incident !== ticket.id) continue;
+
+        const related = element("button", tr("Ticket #{1}", num(t.id)));
+        related.onclick = () => {
+            selectedTicketId = t.id;
+            renderTickets();
+        };
+        tools.append(related);
+    }
+
+    function command(action, title, question, initial = "") {
+        const button = element("button", title);
+        button.onclick = () => {
+            if (ticketSending) return;
+            const value = question ? prompt(question, initial) : "";
+            if (value === null) return;
+            if (action === "Merge" && !confirm(tr("Merge duplicate") + " #" + ticket.id + " → #" + value + "?")) return;
+
+            submitTicketReply(ticket, {value}, button, error, action);
+        };
+        tools.append(button);
+    }
+}
+
+async function submitTicketReply(ticket, input, send, error, action) {
+    const text = input.value.trim();
+    if (ticketSending) return;
+    if (!text && action !== "Reopen" && action !== "Assign") {
+        error.textContent = tr("Reply cannot be empty.");
+        return;
+    }
+
+    ticketSending = true;
+    input.disabled = send.disabled = true;
+    error.textContent = "";
+    try {
+        const response = await fetch("/api/tickets/" + ticket.id + "/reply", {
+            method: "POST",
+            headers: {"Content-Type": "application/json", "X-Meitou": "admin"},
+            body: JSON.stringify({reply: text, action})
+        });
+        const body = await response.text();
+        if (response.ok) {
+            if (["Reply", "Ask", "Resolve"].includes(action)) ticketDrafts.delete(ticket.id);
+            ticketSending = false;
+            ticketRenderedKey = "";
+            updateTickets(JSON.parse(body));
+            feedback(tr("Ticket updated"));
+            return;
+        }
+        let message = tr("Request failed ({1})", response.status);
+        try {
+            const parsed = JSON.parse(body);
+            if (parsed?.error) message = tr(parsed.error);
+        } catch {
+            // Keep the HTTP status message.
+        }
+        error.textContent = message;
+        if (response.status === 404 || response.status === 409) ticketVersion = "";
+    } catch {
+        error.textContent = tr("Server unreachable.");
+    } finally {
+        ticketSending = false;
+        input.disabled = send.disabled = false;
+    }
+}
+
+function renderTickets() {
+    if (!active("inbox")) return;
+
+    const list = filteredTickets();
+    const all = ticketData?.items ?? [];
+    find("#ticketCount").textContent = ticketData?.enabled && ticketData?.available
+        ? tr("{1} open", num(ticketData.open))
+        : "";
+
+    const kept = selectedTicketId ? all.find(t => t.id === selectedTicketId) : null;
+    const activeTicket = kept || list[0] || null;
+    selectedTicketId = activeTicket?.id ?? 0;
+
+    const empty = !ticketData
+        ? tr("Loading tickets…")
+        : !ticketData.enabled
+            ? tr("Tickets are not enabled on this server.")
+            : !ticketData.available
+                ? tr("Ticket history unavailable. Try again.")
+                : tr("No tickets found");
+    render("#ticketList", ticketData?.enabled && ticketData?.available ? list : [], ticketRow, empty);
+    renderTicketDetail(activeTicket);
+}
+
+find("#ticketFilters").onsubmit = event => event.preventDefault();
+find("#ticketStatus").onchange = () => {
+    selectedTicketId = 0;
+    renderTickets();
+};
+find("#findTicket").oninput = renderTickets;
+
+let hubData = null, hubVersion = "", hubEnabled = false, hubSelectedResource = "", hubRenderedKey = "";
+let hubRequestedFromHash = location.hash === "#view=hub";
+const hubTab = find("#tab-hub");
+
+function hubResourceName(item) {
+    return item.id === "cats" ? tr("Cats") : item.name || item.id;
+}
+
+function hubStatusInfo(data) {
+    if (!data) return {label: tr("Loading…"), cls: "muted", note: ""};
+    if (data.status === "disabled") return {label: tr("Disabled"), cls: "muted", note: tr("Hub restoration is not enabled on this server.")};
+    if (data.status === "loading") return {label: tr("Loading…"), cls: "muted", note: tr("Loading world…")};
+    if (data.status === "not_clans") return {label: tr("Unavailable"), cls: "warn", note: tr("Hub restoration requires Clans mode.")};
+    if (data.status === "unavailable") return {label: tr("Unavailable"), cls: "warn", note: tr("The Hub site is overridden by a mod or unavailable.")};
+    if (data.paused) return {label: tr("Paused"), cls: "warn", note: ""};
+    if (data.tier >= data.maxTier) return {label: tr("Completed"), cls: "done", note: ""};
+    if (data.due > 0) return {label: tr("Under construction"), cls: "", note: tr("Construction ends {1}", new Date(data.due * 1000).toLocaleString(locale))};
+    return {label: tr("Funding"), cls: "", note: ""};
+}
+
+function hubPill(label, cls = "") {
+    const pill = element("span", label);
+    pill.className = cls ? "hubPill " + cls : "hubPill";
+    return pill;
+}
+
+function updateHub(data) {
+    hubData = data;
+    hubVersion = String(data.version);
+    hubEnabled = Boolean(data.enabled);
+    hubTab.hidden = !hubEnabled;
+    if (hubRequestedFromHash) {
+        hubRequestedFromHash = false;
+        if (hubEnabled) {
+            openTab(hubTab, false);
+            return;
+        }
+    }
+    if (!hubEnabled && active("hub")) {
+        openTab(find("#tab-overview"), false);
+        return;
+    }
+    renderHub();
+}
+
+function arenaForm(selector, build) {
+    find(selector).onsubmit = event => {
+        event.preventDefault();
+        run("arena " + build(id => find("#arena" + id).value.trim()));
+    };
+}
+
+arenaForm("#arenaSetup", v => ["create", v("Limit"), v("Cats"), v("Name")].join(" "));
+arenaForm("#arenaRules", v => ["rules", v("Length"), v("Cap"), v("Mode"), v("Final")].join(" "));
+arenaForm("#arenaCommand", v => v("Input"));
+
+function arenaPit(pit, fighter) {
+    const row = document.createElement("div");
+    row.className = "hubBadges";
+    row.append(element("strong", tr("Pit {1}", pit.number)));
+    if (pit.left) {
+        const score = [pit.left, pit.leftHp, "×", pit.rightHp, pit.right, pit.remaining + " s"];
+        row.append(element("span", score.join(" ")));
+    } else if (pit.first) {
+        const side = (n, mask) => fighter(n) + (pit.ready & mask ? " ✓" : "");
+        row.append(element("span", side(pit.first, 1) + " × " + side(pit.second, 2)));
+    }
+    if (pit.second) {
+        const replay = element("button", tr("Replay"));
+        replay.onclick = () => run(["arena pit", pit.number, pit.first, pit.second, "replay"].join(" "));
+        row.append(replay);
+    } else if (pit.waiting || !pit.left) {
+        row.append(element("span", tr("Queue") + " " + pit.waiting));
+    }
+    return row;
+}
+
+function renderArena(a) {
+    find("#hubArena").hidden = !a;
+    if (!a) return;
+
+    const open = a.phase === "open", running = a.phase === "running", paused = a.phase === "paused";
+    find("#arenaSetup").hidden = a.phase !== "closed";
+    find("#arenaRules").hidden = !open;
+    const phase = {open: tr("Open"), closed: tr("Closed"), running: tr("In progress"), paused: tr("Paused")};
+    const event = [a.name, phase[a.phase], a.roster.length + "/" + a.capacity, "c." + num(a.prize), a.draw, a.seconds + " s"];
+    if (a.start) event.push(new Date(a.start * 1000).toLocaleString());
+    find("#arenaStatus").textContent = event.filter(Boolean).join(" / ");
+
+    const fighter = n => n ? "#" + n + " " + a.roster[n - 1] : "—";
+    const pairs = [];
+    for (let i = 0; i < a.pairs.length; i += 2) pairs.push(fighter(a.pairs[i]) + " × " + fighter(a.pairs[i + 1]));
+    find("#arenaLive").replaceChildren(...a.pits.map(pit => arenaPit(pit, fighter)));
+    const roster = a.roster.map((_, i) => fighter(i + 1));
+    find("#arenaList").textContent = [...pairs, "", ...roster, "", ...a.results, "", ...a.champions].join("\n");
+    const actions = [];
+    for (const [command, label, visible] of [
+        ["start", tr("Start"), open], ["pause", tr("Pause"), running], ["resume", tr("Resume"), paused],
+        ["cancel", tr("Cancel"), open || running || paused]
+    ]) {
+        if (!visible) continue;
+        const button = element("button", label);
+        button.onclick = () => {
+            if (command !== "cancel" || confirm(label + " / " + a.name + "?")) run("arena " + command);
+        };
+        actions.push(button);
+    }
+    find("#arenaActions").replaceChildren(...actions);
+}
+
+function renderHub() {
+    if (!active("hub")) return;
+
+    const data = hubData;
+    renderArena(data?.arena);
+    const status = hubStatusInfo(data);
+    const badges = [];
+    badges.push(hubPill(status.label, status.cls));
+    if (data?.adminHubTier) badges.push(hubPill(tr("F10 tier control enabled"), "muted"));
+    find("#hubBadges").replaceChildren(...badges);
+
+    const notice = find("#hubNotice");
+    notice.textContent = status.note;
+    notice.hidden = !status.note;
+
+    if (!data || !data.active) {
+        const empty = status.note || tr("Loading Hub progress…");
+        find("#hubKpis").replaceChildren(element("small", empty));
+        find("#hubStepper").replaceChildren();
+        find("#hubBillSummary").textContent = "";
+        find("#hubBillList").replaceChildren(element("small", empty));
+        find("#hubMilestones").replaceChildren();
+        find("#hubBoardRes").replaceChildren();
+        find("#hubBoardHead").replaceChildren();
+        find("#hubBoardTable").replaceChildren();
+        hubRenderedKey = "";
+        return;
+    }
+
+    const countdown = data.due > 0
+        ? lasted(Math.max(0, data.due - Math.floor(Date.now() / 1000)))
+        : data.tier >= data.maxTier ? tr("Completed") : tr("Funding");
+    const bonus = data.tier > 0 ? tr("+{1} Cats", num(data.tier * 10000)) : tr("None");
+    find("#hubKpis").replaceChildren(
+        econTile(tr("Tier"), num(data.tier) + " / " + num(data.maxTier), data.tier >= data.maxTier ? "ok" : "shift"),
+        econTile(tr("Status"), countdown, data.due > 0 ? "shift" : data.tier >= data.maxTier ? "ok" : ""),
+        econTile(tr("Contributing clans"), num(data.contributors)),
+        econTile(tr("Restored ruins"), num(data.restoredHomes)),
+        econTile(tr("Built plots"), num(data.builtPlots)),
+        econTile(tr("Vendor bonus"), bonus),
+    );
+
+    const key = [data.version, hubSelectedResource].join("|");
+    if (key === hubRenderedKey) return;
+    hubRenderedKey = key;
+
+    const steps = data.milestones.map(m => {
+        const box = document.createElement("div");
+        const state = m.completed ? "done" : m.building || (data.due === 0 && m.tier === data.tier + 1) ? "active" : "";
+        box.className = state ? "hubStep " + state : "hubStep";
+        const sub = m.completed ? tr("Completed")
+            : m.building ? tr("Building")
+            : data.due === 0 && m.tier === data.tier + 1 ? tr("Funding")
+            : tr("Locked");
+        box.append(tr("Tier {1}", num(m.tier)), element("small", sub));
+        return box;
+    });
+    find("#hubStepper").replaceChildren(...steps);
+
+    renderHubBill(data);
+    renderHubMilestones(data);
+    renderHubBoard(data);
+    hubRenderedKey = [data.version, hubSelectedResource].join("|");
+}
+
+function renderHubBill(data) {
+    const summary = find("#hubBillSummary");
+    const list = find("#hubBillList");
+    if (data.tier >= data.maxTier) {
+        summary.textContent = tr("Completed");
+        list.replaceChildren(element("small", tr("All five tiers completed.")));
+        return;
+    }
+    if (!data.costs.length) {
+        summary.textContent = "";
+        list.replaceChildren(element("small", tr("No active bill.")));
+        return;
+    }
+
+    const funded = data.costs.filter(c => c.paid >= c.target).length;
+    summary.textContent = tr("{1} / {2} funded", num(funded), num(data.costs.length));
+    const cards = data.costs.map(cost => {
+        const done = cost.paid >= cost.target;
+        const pct = cost.target > 0 ? Math.min(100, cost.paid * 100 / cost.target) : 100;
+        const card = document.createElement("div");
+        card.className = done ? "hubCost done" : "hubCost";
+
+        const head = document.createElement("div");
+        head.className = "hubCostHead";
+        const right = num(cost.paid) + " / " + num(cost.target) + (done ? "  ✓" : "  (" + num(Math.floor(pct)) + "%)");
+        head.append(element("strong", hubResourceName(cost)), element("span", right));
+
+        const bar = document.createElement("div");
+        bar.className = "hubBar";
+        const fill = document.createElement("b");
+        fill.style.width = pct.toFixed(1) + "%";
+        bar.append(fill);
+
+        card.append(head, bar);
+        return card;
+    });
+    list.replaceChildren(...cards);
+}
+
+function renderHubMilestones(data) {
+    const host = find("#hubMilestones");
+    const table = document.createElement("table");
+    const thead = document.createElement("thead");
+    const hrow = document.createElement("tr");
+    for (const [label, isNum] of [
+        [tr("Tier"), false], [tr("State"), false], [tr("Guards"), true], [tr("Walkers"), true],
+        [tr("Homes"), true], [tr("Merchants"), true], [tr("Vendor bonus"), true],
+    ]) {
+        const th = element("th", label);
+        if (isNum) th.className = "num";
+        hrow.append(th);
+    }
+    thead.append(hrow);
+
+    const tbody = document.createElement("tbody");
+    for (const m of data.milestones) {
+        const isCurrent = data.due === 0 && m.tier === data.tier + 1;
+        const trNode = document.createElement("tr");
+        if (m.completed) trNode.className = "done";
+        else if (m.building || isCurrent) trNode.className = "active";
+
+        const stateText = m.completed ? tr("Completed")
+            : m.building ? tr("Building")
+            : isCurrent ? tr("Funding")
+            : tr("Locked");
+        const cells = [
+            [tr("Tier {1}", num(m.tier)), ""],
+            [stateText, ""],
+            [num(m.guards), "num"],
+            [num(m.walkers), "num"],
+            [num(m.homes), "num"],
+            [num(m.merchants), "num"],
+            [tr("+{1} Cats", num(m.vendorBonus)), "num"],
+        ];
+        for (const [text, cls] of cells) {
+            const td = element("td", text);
+            if (cls) td.className = cls;
+            trNode.append(td);
+        }
+        tbody.append(trNode);
+    }
+    table.append(thead, tbody);
+    host.replaceChildren(table);
+}
+
+function renderHubBoard(data) {
+    const resList = find("#hubBoardRes");
+    const head = find("#hubBoardHead");
+    const tableHost = find("#hubBoardTable");
+    const boards = data.leaderboard || [];
+    if (!boards.length) {
+        resList.replaceChildren();
+        head.replaceChildren();
+        tableHost.replaceChildren(element("small", tr("No contributions recorded yet.")));
+        return;
+    }
+
+    const activeBoard = boards.find(b => b.id === hubSelectedResource) || boards[0];
+    hubSelectedResource = activeBoard.id;
+
+    const buttons = boards.map(board => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("aria-current", board.id === activeBoard.id ? "true" : "false");
+        button.append(element("span", hubResourceName(board)), element("small", board.total > 0 ? num(board.total) : tr("None")));
+        button.onclick = () => {
+            hubSelectedResource = board.id;
+            renderHub();
+        };
+        return button;
+    });
+    resList.replaceChildren(...buttons);
+
+    head.replaceChildren(
+        element("strong", hubResourceName(activeBoard)),
+        element("small", tr("Total") + ": " + num(activeBoard.total)),
+    );
+
+    const rows = activeBoard.ranks.map((r, i) => {
+        const share = activeBoard.total > 0 ? econPct(r.amount / activeBoard.total) : tr("N/A");
+        return [
+            {text: num(i + 1), cls: "num muted"},
+            {text: r.clan},
+            {text: num(r.amount), cls: "num"},
+            {text: share, cls: "num"},
+        ];
+    });
+    econTable(tableHost, [["#", true], [tr("Clan"), false], [tr("Total"), true], [tr("Share"), true]], rows,
+        tr("No contributors for this resource yet."));
+}
+
 async function refresh() {
     const online = find("#online");
     try {
-        const tasks = [rcon("players --json"), request("/api/chat" + (newest ? "?latest=" + newest : ""))];
+        const tasks = [
+            rcon("players --json --total"),
+            request("/api/chat" + (newest ? "?latest=" + newest : "")),
+            request("/api/tickets" + (ticketVersion !== "" ? "?version=" + ticketVersion : "")),
+            request("/api/hub" + (hubVersion !== "" ? "?version=" + hubVersion : ""))
+        ];
         if (active("roster")) tasks.push(rcon("bans --json"), rcon("warnings --json"));
-        const [players, chat, bans, warned] = await Promise.all(tasks);
-        roster = JSON.parse(players);
+        const [players, chat, tickets, hubText, bans, warned] = await Promise.all(tasks);
+        const directory = JSON.parse(players);
+        roster = directory.players;
+        find("#playerTotal").textContent = tr("Total players: {1}", num(directory.total));
         online.textContent = tr("{1} online", num(roster.filter(p => p.connected).length));
         online.dataset.state = "connected";
         if (bans) {
@@ -1649,6 +2452,9 @@ async function refresh() {
             warnings = JSON.parse(warned);
         }
         showPlayers();
+        if (tickets) updateTickets(JSON.parse(tickets));
+        if (hubText) updateHub(JSON.parse(hubText));
+        else if (active("hub") && hubData?.due > 0) renderHub();
         if (chat && (newest || !snapshot || chat !== "[]")) transcript(JSON.parse(chat));
     } catch {
         online.textContent = tr("Disconnected · retrying");
@@ -1716,16 +2522,18 @@ function hourMinute(seconds) {
 
 // Each point represents the whole interval ending at its timestamp. Keep pauses as gaps in the tick line.
 function chartLines(points, x, y, top, bottom) {
-    let line = "", budget = "", shade = "", gap = true, budgetGap = true;
+    let line = "", budget = "", limit = "", shade = "", gap = true, budgetGap = true, limitGap = true;
     for (const p of points) {
         const left = x(p.start).toFixed(2), right = x(p.at).toFixed(2);
         if (p.shift) shade += "M" + left + " " + top + "H" + right + "V" + bottom + "H" + left + "Z";
         if (p.reference !== null) budget += (budgetGap ? "M" + left + " " : "V") + y(p.reference).toFixed(2) + "H" + right;
         budgetGap = p.reference === null;
+        if (p.limit !== null) limit += (limitGap ? "M" + left + " " : "V") + y(p.limit).toFixed(2) + "H" + right;
+        limitGap = p.limit === null;
         if (p.value !== null) line += (gap ? "M" + left + " " : "V") + y(p.value).toFixed(2) + "H" + right;
         gap = p.value === null;
     }
-    return {line, budget, shade};
+    return {line, budget, limit, shade};
 }
 
 // The top of a value axis: three steps of 1, 2 or 5 times a power of ten that hold the largest value.
@@ -1747,7 +2555,7 @@ function steps(from, to, width) {
 }
 
 // One chart: the points as a line over a value axis from zero, with the reference value drawn across and named by the note.
-function plot(host, points, note, label) {
+function plot(host, points, note, label, limitNote = "") {
     host.replaceChildren();
     if (!points.length) {
         host.append(element("small", tr("Collecting the first samples")));
@@ -1756,7 +2564,7 @@ function plot(host, points, note, label) {
 
     const width = host.clientWidth, height = 150, left = 34, right = 10, top = 10, bottom = 20;
     const from = points[0].start, to = Math.max(points[points.length - 1].at, from + 600);
-    const most = ceiling(Math.max(...points.map(p => Math.max(p.reference * 1.25, p.value ?? 0))));
+    const most = ceiling(Math.max(...points.map(p => Math.max((p.reference ?? 0) * 1.25, (p.limit ?? 0) * 1.25, p.value ?? 0))));
     const x = at => left + (at - from) / (to - from) * (width - left - right);
     const y = value => height - bottom - value / most * (height - top - bottom);
     const svg = shape("svg", {width, height, role: "img", "aria-label": label}, host);
@@ -1774,9 +2582,15 @@ function plot(host, points, note, label) {
     const paths = chartLines(points, x, y, top, height - bottom);
     shape("path", {d: paths.shade, fill: "#efad55", opacity: 0.16}, svg);
     shape("path", {d: paths.budget, fill: "none", stroke: "#d0b680", "stroke-dasharray": "4 3", "stroke-width": 1.3}, svg);
+    if (paths.limit) shape("path", {d: paths.limit, fill: "none", stroke: "#ed8873", "stroke-dasharray": "4 3", "stroke-width": 1.3}, svg);
     shape("path", {d: paths.line, fill: "none", stroke: "var(--series)", "stroke-width": 2, "stroke-linejoin": "round"}, svg);
     const first = points.find(p => p.reference !== null);
     if (first) shape("text", {x: left + 4, y: y(first.reference) - 5, class: "note"}, svg).textContent = note;
+    const firstLimit = points.find(p => p.limit !== null);
+    if (firstLimit && limitNote) {
+        const anchorY = y(firstLimit.limit) - 5;
+        shape("text", {x: width - right - 4, y: Math.max(top + 10, anchorY), "text-anchor": "end", class: "note", fill: "#ed8873"}, svg).textContent = limitNote;
+    }
 
     trackChart(svg, points, x, y, {left, top, width: width - left - right, height: height - bottom, from, to});
 }
@@ -1830,7 +2644,8 @@ function pointAt(point, event) {
         tr("Players: {1}", num(tick.players))
     ];
     if (work.value !== null) {
-        lines.unshift(tr("{1} ms loop work per tick", rate(work.value, 2)), tr("{1} ms cadence threshold", rate(work.reference, 2)));
+        const share = tick.reference > 0 ? [tr("Loop work at 1x: {1}%", num(100 * work.value / tick.reference))] : [];
+        lines.unshift(tr("{1} ms loop work per tick", rate(work.value, 2)), ...share, tr("{1} ms cadence threshold", rate(work.reference, 2)));
     }
     tip.replaceChildren(head, ...lines.map(text => element("div", text)));
     tip.style.display = "block";
@@ -1851,12 +2666,12 @@ function drawLoad() {
     load.pointers = [];
     const cutoff = (load.samples.at(-1)?.[0] ?? 0) - load.hours * 3600;
     const samples = load.samples.filter(row => row[0] > cutoff);
-    const series = (column, reference) => samples.map((row, i) => ({
+    const series = (column, reference, limit = () => null) => samples.map((row, i) => ({
         at: row[0], start: i ? samples[i - 1][0] : row[0] - load.every,
-        players: row[3], value: row[column], reference: reference(row), shift: row[4] > load.budget,
+        players: row[3], value: row[column], reference: reference(row), limit: limit(row), shift: row[4] > load.budget,
     }));
     load.points = {
-        work: series(6, row => row[7]),
+        work: series(6, row => row[7], row => row[4] !== null && (row[7] === null || Math.abs(row[4] - row[7]) > 0.01) ? row[4] : null),
         ticks: series(1, row => row[4]),
         sends: series(2, () => load.target),
         speed: series(5, () => 1),
@@ -1865,7 +2680,7 @@ function drawLoad() {
     const last = load.samples.at(-1);
     if (!load.hasLive) showRates(last?.[1], last?.[5], last?.[2], last?.[6]);
 
-    plot(find("#workChart"), load.points.work, tr("Cadence threshold"), tr("Smoothed loop work per tick and active threshold in milliseconds"));
+    plot(find("#workChart"), load.points.work, tr("Cadence threshold"), tr("Smoothed loop work per tick and active threshold in milliseconds"), tr("Budget at 1x"));
     plot(find("#tickChart"), load.points.ticks, tr("Budget at 1x"), tr("Simulation time per tick in milliseconds"));
     plot(find("#speedChart"), load.points.speed, "1x", tr("Game seconds advanced per real second"));
     plot(find("#sendsChart"), load.points.sends, tr("{1} a second", num(load.target, 2)), tr("Updates sent to the players a second"));
@@ -2022,19 +2837,20 @@ function tiers(c) {
 
 function showCadence(t, work) {
     const box = find("#cadence");
-    box.hidden = !work;
-    if (!work) return;
+    box.hidden = !work || work.fixedCadence;
+    if (box.hidden) return;
 
-    const {reduced, slowshiftEnabled, thresholdMs, settleSeconds, pendingSeconds} = work;
+    const {reduced, slowshiftEnabled, nextRate, thresholdMs, settleSeconds, pendingSeconds} = work;
     const mode = t.slowshift ? tr("Slowshift")
         : t.reducedBackground ? tr("Reduced background work")
         : tr("Normal");
     const action = slowshiftEnabled
-        ? (reduced ? tr("Resume normal cadence") : tr("Enter Slowshift"))
+        ? tr("{1} Hz", num(nextRate, 2))
         : (reduced ? tr("Restore background work") : tr("Reduce background work"));
     const threshold = rate(thresholdMs, 2);
     const duration = num(settleSeconds, 2);
-    const rule = reduced ? tr("{1} below {2} ms for {3} s", action, threshold, duration)
+    const recovering = slowshiftEnabled ? nextRate > t.targetRate : reduced;
+    const rule = recovering ? tr("{1} below {2} ms for {3} s", action, threshold, duration)
         : tr("{1} above {2} ms for {3} s", action, threshold, duration);
     const remaining = Math.ceil((settleSeconds - pendingSeconds) * 10) / 10;
 
@@ -2069,7 +2885,7 @@ function backgroundLabel() {
     const name = tr("Background NPCs");
     const label = element("span", name + " ");
     const content = [
-        element("b", tr("Normal")), " — ", tr("Routine NPC checks follow the world clock, including 15 Hz during Slowshift."),
+        element("b", tr("Normal")), " — ", tr("Routine NPC checks follow the world clock, including 15 or 10 Hz during Slowshift."),
         document.createElement("br"), element("b", tr("Reduced")), " — ",
         tr("With Slowshift disabled, sustained load slows routine NPC decisions and searches. Player actions and combat stay at 30 Hz.")
     ];
@@ -2116,16 +2932,37 @@ function clockTiles(t) {
     ];
 }
 
-function measurementTiles(t) {
-    const used = t.budgetMs ? num(100 * t.ms / t.budgetMs) + "%" : "\u2014";
-    const budget = tile("used", tr("Simulation at 1x"), used, "", tr("Share of the 1x budget used by simulation alone"));
-    budget.className = t.budgetMs && t.ms > t.budgetMs ? "shift" : "";
+function measurementTiles(t, work) {
+    const budget = t.budgetMs ?? (t.targetRate ? 1000 / t.targetRate : null);
+    const workMs = work?.workMs ?? null;
+    const used = t.budgetMs && t.ms !== null ? num(100 * t.ms / t.budgetMs) + "%" : "\u2014";
+    const simShare = tile("used", tr("Simulation at 1x"), used, "", tr("Share of the 1x budget used by simulation alone"));
+    simShare.className = t.budgetMs && t.ms > t.budgetMs ? "shift" : "";
+
+    const loopPct = budget && workMs !== null ? 100 * workMs / budget : null;
+    const loopShare = tile("loopUsed", tr("Loop work at 1x"), loopPct === null ? "\u2014" : num(loopPct) + "%", "",
+        tr("Share of the 1x budget used by all main-thread loop work"));
+    loopShare.className = loopPct === null ? "" : loopPct >= 100 ? "over" : loopPct >= 85 ? "shift" : "";
+
+    const headroomMs = budget && workMs !== null ? budget - workMs : null;
+    const headroom = tile("headroom", tr("1x headroom"), headroomMs === null ? "\u2014" : rate(headroomMs, 2),
+        headroomMs === null ? "" : tr("ms"), tr("Main-thread time left per tick before effective speed drops below 1x"));
+    headroom.className = headroomMs === null ? "" : headroomMs <= 0 ? "over" : headroomMs <= budget * 0.15 ? "shift" : "";
+
+    const effective = tile("effective", tr("Effective speed"), t.effectiveSpeed === null ? "..." : rate(t.effectiveSpeed, 2) + "x", "");
+    const targetSpeed = Math.min(1, t.speed);
+    effective.className = !t.paused && t.effectiveSpeed !== null && targetSpeed > 0
+        ? (t.effectiveSpeed < targetSpeed * 0.95 ? "over" : t.effectiveSpeed < targetSpeed * 0.99 ? "shift" : "")
+        : "";
+
     return [
         tile("tickMs", tr("Simulation / tick"), t.ms === null ? "\u2014" : rate(t.ms, 2), t.ms === null ? "" : tr("ms")),
         tile("ticks", tr("Ticks a second"), rate(t.perSecond, 1), ""),
-        tile("effective", tr("Effective speed"), t.effectiveSpeed === null ? "..." : rate(t.effectiveSpeed, 2) + "x", ""),
+        effective,
         tile("budget", tr("Mean budget at 1x"), t.budgetMs === null ? "\u2014" : rate(t.budgetMs, 2), t.budgetMs === null ? "" : tr("ms")),
-        budget,
+        simShare,
+        loopShare,
+        headroom,
     ];
 }
 
@@ -2191,7 +3028,7 @@ function drawLive(s) {
     if (t.at && t.at > (load.samples.at(-1)?.[0] ?? 0)) sample();
 
     const tick = w ? clockTiles(t) : loading("clock");
-    const measured = measurementTiles(t);
+    const measured = measurementTiles(t, s.workload);
     const lists = t.window ? [
         shares(tr("By phase"), t.window.phases, t.window.ms, phaseLabels),
         shares(tr("By system, the largest"), t.window.systems, t.window.ms),
@@ -2754,6 +3591,8 @@ function openTab(tab, push = true) {
     window.scrollTo(0, 0);
     tip.style.display = "none";
     showPlayers();
+    if (active("inbox")) renderTickets();
+    if (active("hub")) renderHub();
     if (active("messages") && following) follow();
     if (active("overview")) drawLoad();
     if (active("economy")) loadEconomy();
@@ -2767,17 +3606,25 @@ function tabAddress(tab) {
 }
 
 function restoreTab() {
-    openTab(tabs.find(tab => tabAddress(tab) === location.hash) || tabs[0], false);
+    const target = tabs.find(tab => tabAddress(tab) === location.hash && !tab.hidden);
+    if (!target && location.hash === "#view=hub" && !hubData) {
+        hubRequestedFromHash = true;
+        openTab(tabs[0], false);
+        return;
+    }
+    openTab(target || tabs[0], false);
 }
 
-tabs.forEach((tab, index) => {
+tabs.forEach(tab => {
     tab.onclick = () => openTab(tab);
     tab.onkeydown = event => {
-        const keys = {ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1};
+        const visible = tabs.filter(item => !item.hidden);
+        const index = visible.indexOf(tab);
+        const keys = {ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: visible.length - 1};
         if (!Object.hasOwn(keys, event.key)) return;
 
         event.preventDefault();
-        const next = tabs[(keys[event.key] + tabs.length) % tabs.length];
+        const next = visible[(keys[event.key] + visible.length) % visible.length];
         openTab(next);
         next.focus({preventScroll: true});
     };

@@ -367,6 +367,10 @@ sealed partial class InteriorView(GameHost host)
         if (!Rendering.Objects.ClosedBuildings.HideInside) return;
 
         PruneCover(characters.Count);
+
+        // For a crowd in open country, checking the loaded zones once saves a room lookup for every character.
+        if (characters.Count >= 256 && !objects.LoadedInteriors().Any()) return;
+
         foreach (var c in characters)
         {
             if (IsOpener(c)) continue;
@@ -519,8 +523,8 @@ sealed partial class InteriorView(GameHost host)
     /// the viewed floor, so the piece can be placed inside one with nobody there, as the original's opener does (<c>FUN_1407f7230</c>: with the
     /// build-mode ghost's <c>is interior furniture</c> set, the nearest town to the cursor's ground point within its radius, <c>FUN_140928890</c>,
     /// and each of its buildings the player's faction owns; docs/render-objects.md "Closed interiors"). The towns are the level's (their radius, <see
-    /// cref="Meitou.Data.Gameplay.TownData.Radius"/>) and the player's outposts; the player's buildings are its complete sites within the town's
-    /// radius and the town houses it owns. They take no keep-open: the original's branch writes no timer. Per frame, only while such a ghost is out.
+    /// cref="Meitou.Simulation.Population.TownSite.Radius"/>) and the player's outposts; the player's buildings are its complete
+    /// sites within the town's radius and the town houses it owns. They take no keep-open: the original's branch writes no timer. Per frame, only while such a ghost is out.
     /// </summary>
     void OpenForFurniture(Rendering.Objects.IObjectSpace objects)
     {
@@ -554,7 +558,7 @@ sealed partial class InteriorView(GameHost host)
         foreach (var o in snapshot.Outposts) ConsiderTown(o.Position, o.Radius, at, ref best, ref nearest);
         if (host.PopData is not { } data) return best;
 
-        foreach (var site in data.Sites) ConsiderTown(site.Position, site.Town.Radius, at, ref best, ref nearest);
+        foreach (var site in data.Sites) ConsiderTown(site.Position, site.Radius, at, ref best, ref nearest);
         return best;
     }
 
@@ -668,14 +672,26 @@ sealed partial class InteriorView(GameHost host)
     }
 
     /// <summary>
-    /// The viewed or held-open building <paramref name="at"/> is in (a loop: a lambda here made a closure and a delegate per character per frame).
+    /// The viewed or held-open building <paramref name="at"/> is in, the smaller where one stands within another
+    /// (<see cref="InteriorVolume.Within"/>).
     /// </summary>
     internal InteriorVolume? ViewedAt(System.Numerics.Vector3 at)
     {
-        foreach (var b in _viewed) if (b.Contains(at, InsideMargin)) return b;
-        foreach (var b in _furnished) if (b.Contains(at, InsideMargin)) return b;
-        foreach (var b in _held) if (b.Contains(at, InsideMargin)) return b;
-        return null;
+        InteriorVolume? best = null;
+        InnermostAt(_viewed, at, ref best);
+        InnermostAt(_furnished, at, ref best);
+        InnermostAt(_held, at, ref best);
+        return best;
+    }
+
+    /// <summary>
+    /// <see cref="ViewedAt"/>'s step over one list: a building of <paramref name="list"/> that holds <paramref name="at"/> and stands within
+    /// <paramref name="best"/> becomes it (a loop: a lambda here made a closure and a delegate per character per frame).
+    /// </summary>
+    static void InnermostAt(List<InteriorVolume> list, System.Numerics.Vector3 at, ref InteriorVolume? best)
+    {
+        foreach (var b in list)
+            if (b.Within(best) && b.Contains(at, InsideMargin)) best = b;
     }
 
     /// <summary>

@@ -431,6 +431,11 @@ public sealed class CharacterAppearance
     public string? BodyMask { get; private set; }
 
     /// <summary>
+    /// Whether a code mod's body stands in for the race's (<see cref="LookExtras.Body"/>): a file it leaves out is none, not the race's default.
+    /// </summary>
+    public bool ModBody { get; private set; }
+
+    /// <summary>
     /// Race <c>part map male</c> / <c>part map female</c>: the image whose colours mark the body regions worn items' <c>hide parts</c> hide
     /// (<see cref="HiddenParts"/>).
     /// </summary>
@@ -654,6 +659,11 @@ public sealed class CharacterAppearance
     /// The colour tints code mods lay over the skin (<see cref="ModLooks.Extras"/>, docs/modding.md "Look extras"); none without them.
     /// </summary>
     public IReadOnlyList<LookTint> Tints { get; private set; } = [];
+
+    /// <summary>
+    /// The images code mods lay over the skin (<see cref="LookExtras.Decals"/>, docs/modding.md "Look extras"), in order; none without them.
+    /// </summary>
+    public IReadOnlyList<LookDecal> Decals { get; private set; } = [];
 
     /// <summary>
     /// The combined radial edits code mods apply to this look (<see cref="LookExtras.Bulges"/> and <see cref="WithBulges"/>); empty when none.
@@ -942,7 +952,8 @@ public sealed class CharacterAppearance
 
     /// <summary>
     /// The code mods' extras for a person's look (docs/modding.md "Look extras"): their pose weights set over the body's (0 takes one off), their
-    /// tints, their body in place of the race's, their radial bulges and the body regions they hide; asked with the ARMOUR worn.
+    /// tints and images over the skin, their body in place of the race's, their radial bulges and the body regions they hide; asked with the
+    /// ARMOUR worn.
     /// </summary>
     static void AddExtras(CharacterAppearance result, AppearanceFile body, GameRecord race, bool female, List<GameRecord> worn)
     {
@@ -959,6 +970,7 @@ public sealed class CharacterAppearance
         }
 
         result.Tints = extras.Tints;
+        result.Decals = extras.Decals;
         if (extras.Bulges.Count > 0)
         {
             result.Bulges = extras.Bulges.AsReadOnly();
@@ -980,6 +992,7 @@ public sealed class CharacterAppearance
         BodyNormalStrong = null;
         BodyNormalSkinny = null;
         BodyMask = body.Mask;
+        ModBody = true;
         PartMap = body.PartMap;
     }
 
@@ -1227,6 +1240,7 @@ public sealed class CharacterAppearance
         {
             weapons.AddRange(loadout.Weapons.Select(w => (w.Weapon, w.Point, w.Model)));
             if (loadout.Crossbow is { } bow) weapons.Add((bow.Weapon, bow.Point, bow.Model));
+            weapons.AddRange(loadout.SpareCrossbows.Select(b => (b.Weapon, b.Point, b.Model)));
         }
         else if (character is not null && !options.Naked)
         {
@@ -1610,7 +1624,8 @@ public sealed class CharacterAppearance
     /// A crossbow (docs/characters.md "Crossbows", <b>Observed</b>): its <c>mesh</c>, <c>extra mesh loaded</c> / <c>extra mesh unloaded</c> and a
     /// <c>live ammo</c> bolt per shot (by <see cref="CharacterPart.ShownShots"/>) at <paramref name="slot"/>, pushed out by its <c>equip offset</c>
     /// (default 1.2) along the point's z, and, for the one a fight draws (<paramref name="drawable"/>), the same in the <c>hands</c> point without
-    /// the offset while shooting (<see cref="WeaponShown.RangedDrawn"/>): the original moves the whole crossbow there.
+    /// the offset while shooting (<see cref="WeaponShown.RangedDrawn"/>): the original moves the whole crossbow there. Any other hangs unloaded: a
+    /// crossbow starts with no bolt in it, and only the one a fight draws is loaded.
     /// </summary>
     void AddCrossbow(GameRecord bow, string slot, bool drawable, GameRecord? model = null)
     {
@@ -1632,8 +1647,10 @@ public sealed class CharacterAppearance
                 new() { Record = bow, Mesh = file, Field = field, Mode = AttachMode.Bone, Slot = AttachSlot.Weapon, Point = point, PointOffset = at,
                         Shown = shown, ShownShots = whenShots, Local = local, Material = model };
             Parts.Add(Part(mesh, "mesh", 0));
+            if (unloaded.Length > 0) Parts.Add(Part(unloaded, "extra mesh unloaded", drawable ? -1 : 0));
+            if (!drawable) continue;
+
             if (loaded.Length > 0) Parts.Add(Part(loaded, "extra mesh loaded", 1));
-            if (unloaded.Length > 0) Parts.Add(Part(unloaded, "extra mesh unloaded", -1));
             if (bolt.Length > 0)
                 for (int i = 0; i < shots; i++) Parts.Add(Part(bolt, "live ammo", i + 1, boltAt));
         }
@@ -1824,6 +1841,7 @@ public sealed class CharacterAppearance
             BodyNormalStrong = BodyNormalStrong,
             BodyNormalSkinny = BodyNormalSkinny,
             BodyMask = BodyMask,
+            ModBody = ModBody,
             PartMap = PartMap,
             Head = Head,
             Hair = Hair,
@@ -1835,6 +1853,7 @@ public sealed class CharacterAppearance
             BeardColour = BeardColour,
             SkinToneParameter = SkinToneParameter,
             Tints = Tints,
+            Decals = Decals,
             Bulges = Bulges,
             BaseBulgeCount = BaseBulgeCount,
             HideableBulges = HideableBulges,

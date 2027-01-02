@@ -80,10 +80,11 @@ public static class CombatTuning
 
     /// <summary>
     /// A fighter runs at its target out of the combat stance (plain run clips, full speed) once the gap between the two bodies is over
-    /// <see cref="RunGap"/>, and goes back to its footwork once it is under <see cref="FootworkGap"/> (<b>Observed</b>, the fight steering
-    /// FUN_1402af1e0, docs/game/combat.md "Combat stance").
+    /// <see cref="RunGap"/> (<see cref="WaitRunGap"/> in fight state 6, waiting), and goes back to its footwork once it is under
+    /// <see cref="FootworkGap"/> (<b>Verified</b>, <c>CombatMovementController::combatMovementUpdate</c> <c>FUN_1402af1e0</c>, docs/game/combat.md
+    /// "Combat stance").
     /// </summary>
-    public const float RunGap = 90, FootworkGap = 70;
+    public const float RunGap = 90, WaitRunGap = 160, FootworkGap = 70;
 
     /// <summary>
     /// The top speed (units per second) of a fighter in its footwork, closing in on its target (<b>Observed</b>, FUN_1402af1e0).
@@ -128,7 +129,8 @@ public static class CombatTuning
         inCombat ? position : position + velocity * AimLeadSeconds;
 
     /// <summary>
-    /// A running fighter stops this much farther out (<b>Verified</b> literal, <c>CircleStateAI</c> FUN_1402b3180).
+    /// Extra standoff added in <c>CircleStateAI</c> when a non-enemy blocker stands within 20 units inside a 60-degree cone ahead
+    /// (<b>Verified</b> literal 12, <c>0x1402b327e</c> -&gt; <c>0x1402aebf0</c>).
     /// </summary>
     public const float RunningGap = 12;
 

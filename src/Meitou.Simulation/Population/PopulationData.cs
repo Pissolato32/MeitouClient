@@ -11,6 +11,7 @@ using Meitou.Simulation.Factions;
 using Meitou.Simulation.Items;
 using Meitou.Simulation.Perception;
 using Meitou.Simulation.Player;
+using Meitou.Simulation.Publishing;
 using Meitou.Simulation.Towns;
 
 namespace Meitou.Simulation.Population;
@@ -311,9 +312,73 @@ public sealed record TownSite(int Index, TownData Record, Vector3 Position, Zone
     /// <summary>
     /// The TOWN the town is now, as the original's <c>Town::getGameData</c> (its replacement, else its own record): <see cref="Replacement"/> with
     /// the placement's id and names (engine choice: the override records' names are editor labels; KenshiExtensionPlugin's <c>town name
-    /// override</c> takes the replacement's name) and, when it names no faction, the faction the town had; else <see cref="Record"/>.
+    /// override</c> takes the replacement's name) and, when it names no faction, the faction the town had; else <see cref="Record"/>. A code
+    /// mod's claim lies over it (<see cref="Claim"/>).
     /// </summary>
     public TownData Town { get; private set; } = Record;
+
+    /// <summary>
+    /// The one way to read how far a placed town reaches in the world (<c>Town::getRadius</c>, <b>Verified</b>, <c>FUN_140926eb0</c>); never read
+    /// <see cref="Town"/>'s own, which a human faction's town outgrows with its buildings (<see cref="RefitRadius"/>).
+    /// </summary>
+    public float Radius => RefitRadius > 0 ? RefitRadius : Town.Radius;
+
+    /// <summary>
+    /// The radius a human faction's town was refitted to (<see cref="TownTwins.Measure"/>); 0 for any other and until its first refit. Written in
+    /// serial phases, saved with its twin.
+    /// </summary>
+    internal float RefitRadius { get; set; }
+
+    /// <summary>
+    /// <see cref="Town"/> without a code mod's claim: the version in place, with its own owner and squads.
+    /// </summary>
+    internal TownData Version { get; private set; } = Record;
+
+    /// <summary>
+    /// The owner and squads a code mod gave the town over its version (<see cref="PopulationSystem.ClaimTown"/>); null: none.
+    /// </summary>
+    public TownClaim? Claim => Held?.Claim;
+
+    /// <summary>
+    /// <see cref="Claim"/> with the mod it belongs to; null: none.
+    /// </summary>
+    internal HeldTownClaim? Held { get; private set; }
+
+    /// <summary>
+    /// <see cref="ClearedCamps"/>; null: none.
+    /// </summary>
+    SortedSet<string>? _clearedCamps;
+
+    /// <summary>
+    /// The homes whose residents' camps the town's owner or the mod claiming it cleared, by building key, and <see cref="TownCamps.Centre"/> for the
+    /// one at the town's centre: none is laid there until the town has another owner or its claim ends.
+    /// </summary>
+    internal IReadOnlyCollection<string> ClearedCamps => _clearedCamps is { } cleared ? cleared : [];
+
+    /// <summary>
+    /// Lists or unlists a home among the <see cref="ClearedCamps"/>; false when it already was as asked.
+    /// </summary>
+    internal bool MarkCamp(string home, bool cleared) =>
+        cleared ? (_clearedCamps ??= new SortedSet<string>(StringComparer.Ordinal)).Add(home) : _clearedCamps?.Remove(home) == true;
+
+    /// <summary>
+    /// No camp is cleared any more.
+    /// </summary>
+    internal void ForgetClearedCamps() => _clearedCamps = null;
+
+    /// <summary>
+    /// Whether the claim's faction is in the game data (false: a removed mod's, and the version's own owner stands).
+    /// </summary>
+    bool _claimantKnown;
+
+    /// <summary>
+    /// Set a project's absolute radius multiplier from the original record. Reused population data must start the next world at the original size.
+    /// </summary>
+    internal void SetRadiusMultiplier(float multiplier)
+    {
+        Version = Version with { TownRadiusMult = multiplier };
+        Town = Claimed();
+    }
 
     /// <summary>
     /// The <c>override town</c> that took the town's place (docs/game/factions-squads-towns.md "Town overrides"; saved as <c>replacementTown</c>);
@@ -333,11 +398,33 @@ public sealed record TownSite(int Index, TownData Record, Vector3 Position, Zone
     /// </summary>
     internal void Replace(TownData? replacement)
     {
-        Town = replacement is null ? Record : TakenOver(replacement);
+        string? owner = Town.Faction;
+        Version = replacement is null ? Record : TakenOver(replacement);
+        Town = Claimed();
+        if (Town.Faction != owner) ForgetClearedCamps();
         SwapsTaken = false;
         Replacement = replacement;
         UnknownReplacement = null;
     }
+
+    /// <summary>
+    /// Lays a claim over the version in place, or takes it off (null). <paramref name="claimantKnown"/>: whether its faction is in the game data. A
+    /// new owner has building swaps of its own to take.
+    /// </summary>
+    internal void Hold(HeldTownClaim? held, bool claimantKnown)
+    {
+        string? owner = Town.Faction;
+        Held = held;
+        _claimantKnown = claimantKnown;
+        Town = Claimed();
+        if (held is null || Town.Faction != owner) ForgetClearedCamps();
+        if (Town.Faction != owner) SwapsTaken = false;
+    }
+
+    /// <summary>
+    /// The version in place with the claim over it.
+    /// </summary>
+    TownData Claimed() => Held is null ? Version : Held.Claim.Over(Version, _claimantKnown);
 
     /// <summary>
     /// Keeps a saved <c>replacementTown</c> the data has no TOWN for (<see cref="UnknownReplacement"/>).
@@ -348,31 +435,26 @@ public sealed record TownSite(int Index, TownData Record, Vector3 Position, Zone
     /// <paramref name="replacement"/> as the town from its own <see cref="Record"/> without changing <see cref="Town"/> (for read-only save
     /// inspection before a load replaces the world).
     /// </summary>
-    internal TownData WithReplacement(TownData replacement) => replacement with
+    internal TownData WithReplacement(TownData replacement) => WithReplacement(Record, replacement);
+
+    /// <summary>
+    /// <paramref name="replacement"/> as the town whose own record is <paramref name="record"/>: the record's id and names (the replacement's name
+    /// when it sets <c>town name override</c>) and, when the replacement names no faction, the record's.
+    /// </summary>
+    internal static TownData WithReplacement(TownData record, TownData replacement) => replacement with
     {
-        Id = Record.Id,
-        Name = replacement.NameOverride ? replacement.Name : Record.Name,
-        NameRecord = replacement.NameOverride ? replacement.Id : Record.NameRecord,
-        UnexploredName = Record.UnexploredName,
-        Faction = replacement.Faction ?? Record.Faction,
+        Id = record.Id,
+        Name = replacement.NameOverride ? replacement.Name : record.Name,
+        NameRecord = replacement.NameOverride ? replacement.Id : record.NameRecord,
+        UnexploredName = record.UnexploredName,
+        Faction = replacement.Faction ?? record.Faction,
     };
 
     /// <summary>
     /// <paramref name="replacement"/> as the town: the placement's id and names (the replacement's name when it sets <c>town name override</c>)
     /// and, when it names no faction, the faction the town had.
     /// </summary>
-    TownData TakenOver(TownData replacement)
-    {
-        bool renamed = replacement.NameOverride;
-        return replacement with
-        {
-            Id = Record.Id,
-            Name = renamed ? replacement.Name : Record.Name,
-            NameRecord = renamed ? replacement.Id : Record.NameRecord,
-            UnexploredName = Record.UnexploredName,
-            Faction = replacement.Faction ?? Town.Faction,
-        };
-    }
+    TownData TakenOver(TownData replacement) => WithReplacement(Record with { Faction = Version.Faction }, replacement);
 
     /// <summary>
     /// The placement's instance id in the level data (<c>9-rebirth-INGAME</c>), which the save's town state names.
@@ -460,6 +542,11 @@ public sealed record TownSite(int Index, TownData Record, Vector3 Position, Zone
     internal IReadOnlyDictionary<string, TownBuilding>? SwappedOut => _swapped?.Gone;
 
     /// <summary>
+    /// Level pieces temporarily displaced by municipal works. Keep these out of the save's permanent faction swaps.
+    /// </summary>
+    internal IReadOnlyList<TownBuilding> UnderWorks { get; set; } = [];
+
+    /// <summary>
     /// The town as its building swaps see it.
     /// </summary>
     internal SwappedTown ForSwaps => new(InstanceId, Position, Zone, Town, Record.Faction);
@@ -491,7 +578,7 @@ public sealed record TownSite(int Index, TownData Record, Vector3 Position, Zone
 
         var now = _buildings.ToDictionary(b => b.Key, StringComparer.Ordinal);
         var before = swapped.Before
-            .Where(b => now.ContainsKey(b.Key) || swapped.Gone.ContainsKey(b.Key))
+            .Where(b => now.ContainsKey(b.Key) || swapped.Gone.ContainsKey(b.Key) || UnderWorks.Contains(b))
             .Select(b => now.GetValueOrDefault(b.Key, b));
         var levels = swapped.Before.Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
         var placed = _buildings.Where(b => !levels.Contains(b.Key) && !swapped.Made.Contains(b.Key));
@@ -522,6 +609,7 @@ public sealed record TownSite(int Index, TownData Record, Vector3 Position, Zone
         if (_booted.Count == 0 && _swapped is null) return false;
 
         SetBuildings(BootedBuildings());
+        UnderWorks = [];
         _booted.Clear();
         _swapped = null;
         return true;
@@ -584,6 +672,24 @@ public sealed class PopulationData
         }
 
         return index.Entries[instance];
+    }
+
+    /// <summary>
+    /// The one way to find which level building a bare instance id means: of the buildings with instance id or key <paramref name="instance"/>
+    /// (instance ids are unique only within a zone), the one nearest <paramref name="near"/> (X/Z) with its town's centre; null when no town has one.
+    /// Never qualify the id with the zone <paramref name="near"/> lies in, as a house on a zone border can be the next zone's.
+    /// </summary>
+    internal (TownBuilding Building, Vector3 Town)? NearestBuilding(string instance, Vector3 near)
+    {
+        (TownBuilding, Vector3)? nearest = null;
+        float best = float.MaxValue;
+        foreach (var (building, town) in BuildingsNamed(instance))
+        {
+            float d = Vector2.DistanceSquared(new(building.Position.X, building.Position.Z), new(near.X, near.Z));
+            if (d < best) (best, nearest) = (d, (building, town));
+        }
+
+        return nearest;
     }
 
     /// <summary>
@@ -670,6 +776,12 @@ public sealed class PopulationData
     /// The world event states the squads' conditions read (<see cref="IWorldStates.None"/>: none answered).
     /// </summary>
     public IWorldStates States { get; init; } = IWorldStates.None;
+
+    /// <summary>
+    /// Whether the host gave the towns' buildings (<see cref="Create"/>). Never tell it from a town's empty <see cref="TownSite.Buildings"/>: a camp
+    /// in the open has none either.
+    /// </summary>
+    internal bool HasTownBuildings { get; init; }
 
     /// <summary>
     /// The player's faction (FACTION <see cref="FactionData.PlayerId"/>, Nameless), a position in <see cref="Factions"/>; -1 when there is none.
@@ -777,34 +889,49 @@ public sealed class PopulationData
     int[] _siteFactions = [];
 
     /// <summary>
-    /// How many times a site's faction was set (<see cref="SetReplacement"/>): what <see cref="_ownedSites"/> is checked against.
+    /// How many times a site's faction was set (<see cref="OwnerSet"/>): what <see cref="_ownedSites"/> is checked against.
     /// </summary>
     int _siteFactionsVersion;
 
     /// <summary>
-    /// Monotonic version bumped whenever a site's town or replacement changes (<see cref="SetReplacement"/>).
+    /// Monotonic version bumped whenever a site's town, replacement or claim changes (<see cref="OwnerSet"/>).
     /// </summary>
     internal int SitesVersion => _siteFactionsVersion;
 
     /// <summary>
-    /// The placed towns in a grid for the nearest-town question (<see cref="TownSiteIndex"/>), made again when a site's town was replaced. The parallel
-    /// phases may ask: two threads at worst make it twice.
+    /// The placed towns but the nest markers and the null ones in a grid for the nearest-town question (<see cref="TownSiteIndex"/>), made again when
+    /// a site's town was replaced. The parallel phases may ask: two threads at worst make it twice.
     /// </summary>
-    internal TownSiteIndex TownIndex
-    {
-        get
-        {
-            var made = _townIndex;
-            if (made is not null && made.Version == _siteFactionsVersion) return made;
+    internal TownSiteIndex TownIndex =>
+        IndexOf(ref _townIndex, static town => town.Type is not (TownType.NestMarker or TownType.Null));
 
-            return _townIndex = new TownSiteIndex(Sites, _siteFactionsVersion);
-        }
+    /// <summary>
+    /// <see cref="TownIndex"/> over the placed towns that are no nest, the null ones among them: the towns a building may belong to
+    /// (<see cref="Construction.TownLookup.NearestKey"/>).
+    /// </summary>
+    internal TownSiteIndex NonNestIndex =>
+        IndexOf(ref _nonNestIndex, static town => town.Type is not (TownType.Nest or TownType.NestMarker) && !town.Removed);
+
+    /// <summary>
+    /// The index kept in <paramref name="kept"/>, made again when a site's town was replaced since.
+    /// </summary>
+    TownSiteIndex IndexOf(ref TownSiteIndex? kept, Predicate<TownData> counts)
+    {
+        var made = kept;
+        if (made is not null && made.Version == _siteFactionsVersion) return made;
+
+        return kept = new TownSiteIndex(Sites, _siteFactionsVersion, counts);
     }
 
     /// <summary>
     /// The last <see cref="TownIndex"/>.
     /// </summary>
     TownSiteIndex? _townIndex;
+
+    /// <summary>
+    /// The last <see cref="NonNestIndex"/>.
+    /// </summary>
+    TownSiteIndex? _nonNestIndex;
 
     /// <summary>
     /// The last answer of <see cref="PlacedSitesOwnedBy"/>.
@@ -828,21 +955,60 @@ public sealed class PopulationData
     /// </summary>
     public void SetReplacement(int site, TownData? replacement)
     {
-        var s = Sites[site];
-        s.Replace(replacement);
-        if (site < _siteFactions.Length) _siteFactions[site] = FactionOfTown(s);
+        Sites[site].Replace(replacement);
+        OwnerSet(site);
+    }
+
+    /// <summary>
+    /// Lays a code mod's claim over the version of town <paramref name="site"/>, or takes it off (null). A claimed faction the data lacks (a removed
+    /// mod's) leaves the version's own, and a save writes it back.
+    /// </summary>
+    internal void SetClaim(int site, HeldTownClaim? held)
+    {
+        Sites[site].Hold(held, held?.Claim.Faction is { } id && FactionIndex(id) >= 0);
+        OwnerSet(site);
+    }
+
+    /// <summary>
+    /// A town's faction follows what the town is now, and what was made from the towns is made again.
+    /// </summary>
+    void OwnerSet(int site)
+    {
+        if (site < _siteFactions.Length) _siteFactions[site] = FactionOfTown(Sites[site]);
         _siteFactionsVersion++;
     }
 
     /// <summary>
-    /// Every town back to its own record and unflagged for guests (a new game or a save starting; the data outlives the worlds, as
+    /// A home has another key, <paramref name="to"/> in the place of <paramref name="from"/>: its camp stays cleared when it was.
+    /// </summary>
+    internal void MoveClearedCamp(string from, string to)
+    {
+        foreach (var s in Sites)
+            if (s.MarkCamp(from, cleared: false)) s.MarkCamp(to, cleared: true);
+    }
+
+    /// <summary>
+    /// No town claimed by a code mod.
+    /// </summary>
+    internal void ClearClaims()
+    {
+        foreach (var s in Sites)
+            if (s.Held is not null) SetClaim(s.Index, null);
+    }
+
+    /// <summary>
+    /// Every town back to its own record, unclaimed and unflagged for guests (a new game or a save starting; the data outlives the worlds, as
     /// <see cref="Relations"/> does).
     /// </summary>
     public void ClearReplacements()
     {
+        ClearClaims();
         foreach (var s in Sites)
         {
-            if (s.Replacement is not null || s.UnknownReplacement is not null) SetReplacement(s.Index, null);
+            s.ForgetClearedCamps();
+            s.RefitRadius = 0;
+            if (s.Replacement is not null || s.UnknownReplacement is not null || s.Town.TownRadiusMult != s.Record.TownRadiusMult)
+                SetReplacement(s.Index, null);
         }
 
         Guests.Clear();
@@ -894,9 +1060,28 @@ public sealed class PopulationData
     }
 
     /// <summary>
+    /// Lays building <paramref name="b"/> of town <paramref name="site"/> out with the furniture <paramref name="owner"/>'s swaps give it
+    /// (<see cref="TownBuildings.Furnish"/>): the new building takes its place in <see cref="TownSite.Buildings"/> and is returned;
+    /// <paramref name="b"/> itself when there are no layouts.
+    /// </summary>
+    internal TownBuilding Refurnish(int site, TownBuilding b, string owner)
+    {
+        if (Layouts is null) return b;
+
+        var furnished = TownBuildings.Furnish(Db, Layouts, b, owner);
+        if (!ReferenceEquals(furnished, b)) Replace(site, b, furnished);
+        return furnished;
+    }
+
+    /// <summary>
     /// The replaced towns' building swaps; null without level data.
     /// </summary>
     public TownSwaps? Swaps { get; set; }
+
+    /// <summary>
+    /// Collision hulls for siting municipal buildings, shared by worlds using the same game data.
+    /// </summary>
+    internal Navigation.BuildingFootprints? Footprints { get; set; }
 
     /// <summary>
     /// The buildings of town <paramref name="site"/> and those not made there (<see cref="TownSwaps"/>).
@@ -934,6 +1119,15 @@ public sealed class PopulationData
             if (!targets.TryGetValue(zone, out var ofZone)) targets[zone] = ofZone = new(StringComparer.Ordinal);
             return ofZone;
         }
+    }
+
+    /// <summary>
+    /// Refresh the published town limits even if all the building plots were blocked.
+    /// </summary>
+    internal void ResizeTown(TownSite site, float multiplier)
+    {
+        site.SetRadiusMultiplier(multiplier);
+        Interlocked.Increment(ref _buildingsRevision);
     }
 
     /// <summary>
@@ -1036,17 +1230,78 @@ public sealed class PopulationData
 
     /// <summary>
     /// Takes a town of the level editor off the map: its place in the list stays, as a town without a name, a faction, a radius or residents, which
-    /// everything that looks for towns passes over (<see cref="TownType.Null"/>). Its index, -1 when no town has the instance id.
+    /// everything that looks for towns passes over (<see cref="TownData.Removed"/>). Its index, -1 when no town has the instance id.
     /// </summary>
     internal int RemoveTown(string instance)
     {
         int index = SiteNamed(instance);
-        if (index < 0) return -1;
-
-        var gone = Sites[index];
-        var nothing = new TownData { Id = gone.Record.Id, Name = "", Type = TownType.Null };
-        SetSite(new TownSite(index, nothing, gone.Position, gone.Zone) { Buildings = gone.Buildings });
+        if (index >= 0) SetSite(Removed(Sites[index]));
         return index;
+    }
+
+    /// <summary>
+    /// The place <paramref name="gone"/> leaves in the list.
+    /// </summary>
+    static TownSite Removed(TownSite gone)
+    {
+        var nothing = new TownData { Id = gone.Record.Id, Name = "", Type = TownType.Null, Removed = true };
+        return new TownSite(gone.Index, nothing, gone.Position, gone.Zone) { Buildings = gone.Buildings };
+    }
+
+    /// <summary>
+    /// Stands the town at <paramref name="index"/> where the server's level editor left it (<paramref name="view"/>: moved, taken off the map, or
+    /// new after all others), for a client, whose own list is its boot's. Another TOWN than the one known there (the server loaded another save) is
+    /// <paramref name="boot"/>'s when that has it at the index, with its buildings, else a new one. Whether that changed anything.
+    /// </summary>
+    internal bool FollowSite(int index, SiteView view, IReadOnlyList<TownSite> boot)
+    {
+        var known = index < Sites.Count ? Sites[index] : null;
+        if (view.Id.Length == 0)
+        {
+            if (known is null || known.Record.Removed) return false;
+
+            SetSite(Removed(known));
+            return true;
+        }
+
+        var zone = WorldLayout.ZoneOf(view.Position.X, view.Position.Z);
+        if (known is { Record.Removed: false } && known.Record.Id == view.Id)
+        {
+            if (Vector3.DistanceSquared(known.Position, view.Position) < 1) return false;
+
+            SetSite(known with { Position = view.Position, Zone = zone });
+            return true;
+        }
+
+        if (index < boot.Count && boot[index].Record.Id == view.Id)
+        {
+            SetSite(boot[index].Separate() with { Position = view.Position, Zone = zone });
+            return true;
+        }
+
+        if (index > Sites.Count || Db.Find(view.Id) is not { Type: FcsRecordType.Town } record) return false;
+
+        SetSite(new TownSite(index, TownData.From(record), view.Position, zone));
+        return true;
+    }
+
+    /// <summary>
+    /// Gives the town at <paramref name="index"/> the version and owner the server's snapshot names (<paramref name="view"/>), for a client.
+    /// </summary>
+    internal void FollowVersion(int index, SiteView view)
+    {
+        var version = view.ReplacementIn(Db);
+        var known = Sites[index];
+        if (known.Replacement?.Id != version?.Id || version is not null && known.Version.Faction != version.Faction) SetReplacement(index, version);
+
+        // A version's owner comes with it; one without a version is a code mod's claim.
+        string? claimant = version is null ? view.Faction : null;
+        if (known.Claim?.Faction == claimant) return;
+
+        // The server has the faction, though this data may not (a clan founded there): the map finds it in the snapshot's directory.
+        var claim = claimant is null ? null : new HeldTownClaim("", new TownClaim { Faction = claimant }, Furnished: false);
+        known.Hold(claim, claimantKnown: true);
+        OwnerSet(index);
     }
 
     /// <summary>
@@ -1119,7 +1374,7 @@ public sealed class PopulationData
         float bestD = float.MaxValue;
         for (int s = 0; s < Sites.Count; s++)
         {
-            float r = Sites[s].Town.Radius, d = Vector2.DistanceSquared(new(p.X, p.Z), new(Sites[s].Position.X, Sites[s].Position.Z));
+            float r = Sites[s].Radius, d = Vector2.DistanceSquared(new(p.X, p.Z), new(Sites[s].Position.X, Sites[s].Position.Z));
             if (d <= r * r && d < bestD) (best, bestD) = (s, d);
         }
 
@@ -1516,7 +1771,8 @@ public sealed class PopulationData
     /// <summary>
     /// The AI_TASK and AI_PACKAGE records with their inheritance resolved (<see cref="Ai.AiSystem"/>).
     /// </summary>
-    public Meitou.Data.Gameplay.Ai.AiDatabase Ai => LazyInitializer.EnsureInitialized(ref _ai, () => new Meitou.Data.Gameplay.Ai.AiDatabase(Db));
+    public Meitou.Data.Gameplay.Ai.AiDatabase Ai => Volatile.Read(ref _ai)
+        ?? LazyInitializer.EnsureInitialized(ref _ai, () => new Meitou.Data.Gameplay.Ai.AiDatabase(Db));
 
     /// <summary>
     /// The data behind <see cref="Surgeons"/>, made on first use.
@@ -1580,6 +1836,7 @@ public sealed class PopulationData
             Roads = roads is null ? null : new RoadNetwork(roads),
             BodyOptions = bodyOptions ?? BodyOptions.Default,
             PlayerFaction = player,
+            HasTownBuildings = buildings is not null,
             Relations = relations,
             SiteFactions = [.. sites.Select(s => s.Town.Faction is { } fid ? byId.GetValueOrDefault(fid, -1) : -1)],
             _levelKnown = LevelKnownOf(level, factions, player, byId),

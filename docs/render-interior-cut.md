@@ -65,6 +65,11 @@ grows through a bar's floorboards. `InteriorMaskRenderer`; consumers: terrain, f
   01's 3 edges, the moor houses' 25 to 131), so counting its faces above the eye cannot tell inside from outside; the 49 installed
   trigger and mask collision files hold boxes and convex shapes only.
 - Readers: `InteriorMaskRenderer.WithCut` puts the test first in a fragment program. A `discard` costs the early depth
+- **Eye inside a bent mask** (engine choice, `InteriorMaskRenderer.KeepMasksHoldingEye`, `interiorFromEye`): from inside a mask that is not convex a ray can
+  leave it and enter it again (a Storm House 06 built into a slope, #4467). The nearest entry face is then that second one, and the game's rule keeps
+  all before it, the hillside filling the near part of the room too. So while the eye is in a mask, B holds the nearest exit face (depth + 1, positive) in
+  place of the open roof's, and what lies before that face is cut as well; the ground between the two parts of the mask stays. Where no face is entered
+  again R keeps its clear and the rule changes nothing.
 - **Under the floor** (Meitou, `InteriorMaskRenderer.CutUnderFloor`, on; no setting yet): the mask pass also writes G = -(depth + 1) of the farthest face that lies flat below the eye (min blend), and where that face is the farthest of all (the mask's floor) the cut reaches 24 units further along the view; a pixel without such a face (G = 0, also where no mask face is) gets no reach. **Observed** (#1411 save, boom 14 by a Storm House): taking G = 0 as a floor cut all terrain within 24 of the eye on the patches over a mask's box. **Observed** (the Bughouse's interior): a hump of terrain between the floor's boards and the mask's bottom (more than 1 unit behind the mask's back face, so the game's rule keeps it) came through the floor with its grass; cut with the reach, 19,300 -> 150 dark pixels. **Unknown**: whether the original shows the same hump there (its shader rule says it would; not run).
   test, so programs without one stay without it and only work over a box takes the cut:
   - terrain: patches overlapping a box use cut variants of the colour and prepass programs;
@@ -103,8 +108,9 @@ grows through a bar's floorboards. `InteriorMaskRenderer`; consumers: terrain, f
   **Verified** (scratch check, every placed building with a mask): the 12 Ash Dome Ruins are such; the 3 Ancient Factories, the 6 Ash Domes and the
   other 39 building types are not. The original's rule (above) cuts the terrain in a ruin while a player character is in it, showing buried
   floors no navmesh reaches under a character walking unseen ground (#1023; the game was not run). Up to four nearest held-ground hulls
-  (and `interior terrain` buildings without a mask mesh, 32 edges in all, in `ViewConstants.cutRanges`/`cutPlanes`) mark terrain inside them as
-  `giInterior` (`TerrainShaders`), so it takes the indoor GI fill and room exposure instead of falling black under the ruin's roof (#1886).
+  (32 edges in all, in `ViewConstants.cutRanges`/`cutPlanes`) mark terrain inside them as `giInterior` (`TerrainShaders`), so it takes the indoor
+  GI fill and room exposure instead of falling black under the ruin's roof (#1886). An `interior terrain` building without a mask mesh (the Metal
+  Warehouse) is left out: its hull is a box round the shell, so the ground marked in it was a dark rectangle reaching past the walls (#4221).
 - Only the main view; not the sun's shadows or the water reflection. The lamps' tiles have the same rule for the lamps in a room
   ([lamp tiles](render-lights.md#lamp-tiles), "Rooms").
 - Engine limits: "inside" is decided by the hull, not per ray; foliage impostors and the grass motion pass (TAA velocity)

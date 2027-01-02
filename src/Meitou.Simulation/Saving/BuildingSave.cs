@@ -129,12 +129,14 @@ public static class BuildingSave
 
     /// <summary>
     /// Whether a building instance is a saved non-level site: a registry id, a state that is not a town's construction and either owned by the
-    /// player faction or marked as an admin town-expansion site (<see cref="TownBuiltKey"/>).
+    /// player faction or marked as an admin town-expansion site (<see cref="TownBuiltKey"/>). Not a level building a code mod took over, whose id can
+    /// have the same pattern.
     /// </summary>
     static bool IsPlayerBuilt(string instanceId, FcsRecord? state, string playerFactionId) =>
         state is not null
         && (state.Strings.GetValueOrDefault("owner faction ID") == playerFactionId || state.Bools.GetValueOrDefault(TownBuiltKey))
-        && !state.Bools.GetValueOrDefault("meitou town construction")
+        && !Locks.FixtureRegistry.HasRebuildSite(state)
+        && !state.Bools.GetValueOrDefault(Locks.FixtureRegistry.TakenOverKey)
         && BuildingRegistry.TryParseId(instanceId, out _, out _);
 
     #endregion
@@ -172,6 +174,7 @@ public static class BuildingSave
         var townOf = ReadTowns(save, reg, db, playerFactionId, playerIndex, population);
         var foreign = ForeignTownHands(save, states, playerFactionId, townOf);
         int made = 0;
+        var unsized = new List<BuildSite>();
         foreach (var zone in save.Zones.Values)
         {
             if (zone.BuildingList is not { } list) continue;
@@ -199,6 +202,7 @@ public static class BuildingSave
                         ? idOf.GetValueOrDefault(building)
                         : null;
                 string? mount = handles.Building(Hand.Read(state, "mounted")) is { } stoodOn ? idOf.GetValueOrDefault(stoodOn) : null;
+                if (mount == parent) mount = null;   // the parent names it already (WriteMount)
                 SiteLinks links;
                 if (townBuilt)
                 {
@@ -213,13 +217,16 @@ public static class BuildingSave
                 }
 
                 var site = SiteFrom(instance.Id, record, instance.Position, instance.Rotation, state, owner, links, levelTown, db);
+                site.ListedIn(zone.Coordinate);
                 if (townBuilt) site.TownSiteIndex = townSiteIndex;
 
                 reg.Add(site);
+                if (FullSizeWalls.Unsized(db, site, state)) unsized.Add(site);
                 made++;
             }
         }
 
+        FullSizeWalls.Restore(reg, db, unsized);
         return made;
     }
 
@@ -285,6 +292,7 @@ public static class BuildingSave
     internal static BuildSite SiteFrom(string id, GameRecord record, Vector3 position, Quaternion rotation, FcsRecord state, int owner,
         SiteLinks links, TownData? levelTown = null, GameDatabase? db = null)
     {
+        if (db is not null) record = FullSizeWalls.Saved(db, record, state);
         var data = BuildingBuildData.From(record);
         var materials = new MaterialSlot[data.Materials.Count];
         for (int k = 0; k < materials.Length; k++)
@@ -562,7 +570,7 @@ public static class BuildingSave
             byInstance[instanceId] = town;
             reg.ImportedTownInstances.Add(instanceId);
             town.SaveTemplate = site.Record.Id;
-            town.PlacedRadius = site.Town.Radius;   // the overlap normalisation below measures a placed town by its own radius, as the original does
+            town.PlacedRadius = site.Town.Radius;   // marks it as a twin for the overlap normalisation below
             ApplyTownStates(town, instanceId, site.Position, states);
         }
     }
@@ -627,16 +635,17 @@ public static class BuildingSave
     internal static void NormalizeTownOverlap(World world) => NormalizeTownOverlap(world.Buildings);
 
     /// <summary>
-    /// Removes a player town strictly inside its nearest other player town without changing building handles or town numbers.
+    /// Removes a player town strictly inside its nearest other player town without changing building handles or town numbers. A placed town's twin
+    /// neither goes nor makes an outpost go (engine choice: it merges with none while the game runs either, <see cref="TownRefit.Reassess"/>).
     /// </summary>
     static void NormalizeTownOverlap(BuildingRegistry reg)
     {
-        foreach (var current in reg.Towns.ToList())
+        foreach (var current in reg.Towns.Where(town => !town.Twin).ToList())
         {
             if (!reg.Towns.Contains(current)) continue;
 
             var other = reg.Towns
-                .Where(town => town != current)
+                .Where(town => town != current && !town.Twin)
                 .MinBy(town => DistanceSquaredXz(current.Position, town.Position));
             if (other is not null && DistanceSquaredXz(current.Position, other.Position) < other.Radius * other.Radius)
                 reg.RemoveTown(current);
@@ -704,7 +713,14 @@ public static class BuildingSave
     /// handle each player town (by number) was written with. The game database resolves template ownership when pruning obsolete outposts;
     /// production callers supply it, with the population system as a fallback.
     /// </summary>
-    public static IReadOnlyDictionary<int, Hand> Write(SaveGame game, World world, string playerFactionId, ulong seed = 0, GameDatabase? db = null)
+    public static IReadOnlyDictionary<int, Hand> Write(SaveGame game, World world, string playerFactionId, ulong seed = 0, GameDatabase? db = null) =>
+        Write(game, world, playerFactionId, seed, db, null);
+
+    /// <summary>
+    /// Writes the registry and refreshes the capture's building index for both the parent links and the later job targets.
+    /// </summary>
+    internal static IReadOnlyDictionary<int, Hand> Write(SaveGame game, World world, string playerFactionId, ulong seed, GameDatabase? db,
+        Dictionary<string, FcsRecord>? buildings)
     {
         var reg = world.Buildings;
 
@@ -712,14 +728,18 @@ public static class BuildingSave
         // A level house's rebuild site keeps its null entry whoever owns it.
         var live = reg.All
             .Where(s => s.LevelPlacement is not null || !world.Players.IsOtherHuman(s.Owner))
-            .ToDictionary(s => s.Id, s => s.LevelPlacement is null ? s.Zone : (ZoneCoordinate?)null, StringComparer.Ordinal);
+            .ToDictionary(s => s.Id, s => s.LevelPlacement is null ? TownLookup.FileZoneOf(world, s) : (ZoneCoordinate?)null, StringComparer.Ordinal);
         RemoveDismantled(game, playerFactionId, live);
         db ??= world.SystemOf<PopulationSystem>()?.Data.Db;
         var townHands = WriteTowns(game, world, playerFactionId, seed, db);
-        if (reg.Count == 0) return townHands;
+        if (reg.Count == 0 && buildings is null) return townHands;
 
-        WriteSites(game, world, playerFactionId, seed, townHands, db);
-        WriteParents(game, world);
+        if (reg.Count > 0) WriteSites(game, world, playerFactionId, seed, townHands, db);
+
+        // Dismantling can remove the last site, so refresh the capture's index even for an empty registry.
+        buildings = HeldSave.BuildingStates(game, buildings ?? new(StringComparer.Ordinal));
+        WriteParents(game, world, buildings, db);
+
         return townHands;
     }
 
@@ -729,35 +749,36 @@ public static class BuildingSave
     static void WriteSites(SaveGame game, World world, string playerFactionId, ulong seed, IReadOnlyDictionary<int, Hand> townHands,
         GameDatabase? db)
     {
-        var byZone = new Dictionary<ZoneCoordinate, (SaveZone Zone, List<(BuildSite Site, float TerrainY)> Sites)>();
-        var groups = new List<(SaveZone Zone, List<(BuildSite Site, float TerrainY)> Sites)>();
+        var byZone = new Dictionary<ZoneCoordinate, (SaveZone Zone, List<(BuildSite Site, float GroundY)> Sites)>();
+        var groups = new List<(SaveZone Zone, List<(BuildSite Site, float GroundY)> Sites)>();
         foreach (var site in world.Buildings.All)
         {
             if (site.LevelPlacement is not null || world.Players.IsOtherHuman(site.Owner)) continue;
 
-            if (!byZone.TryGetValue(site.Zone, out var group))
+            var home = TownLookup.FileZoneOf(world, site);
+            if (!byZone.TryGetValue(home, out var group))
             {
-                if (!game.Zones.TryGetValue(site.Zone, out var zone)) game.Zones[site.Zone] = zone = new SaveZone(site.Zone, new SaveFile());
+                if (!game.Zones.TryGetValue(home, out var zone)) game.Zones[home] = zone = new SaveZone(home, new SaveFile());
                 group = (zone, []);
-                byZone[site.Zone] = group;
+                byZone[home] = group;
                 groups.Add(group);
             }
 
-            group.Sites.Add((site, world.Walkability.TerrainHeight(site.Position.X, site.Position.Z)));
+            group.Sites.Add((site, world.Walkability.BuildingGround(site.Position.X, site.Position.Z)));
         }
 
         void WriteZone(int i)
         {
             var (zone, sites) = groups[i];
             var records = new SiteRecords(zone);
-            foreach (var (site, terrainY) in sites)
+            foreach (var (site, groundY) in sites)
             {
                 var town = site.TownBuilt
                     ? Hand.NoTown
                     : site.Town == 0 && site.ForeignTown is { } kept
                         ? kept
                         : townHands.GetValueOrDefault(site.Town, Hand.Null);
-                WriteSite(records, site, terrainY, playerFactionId, seed, town, world, db);
+                WriteSite(records, site, groundY, playerFactionId, seed, town, world, db);
             }
         }
 
@@ -813,22 +834,24 @@ public static class BuildingSave
     /// Writes the parent of each site inside a building, and the height of the site above its parent's floor (the parent pass runs last, as the
     /// parents may be sites written before it).
     /// </summary>
-    static void WriteParents(SaveGame game, World world)
+    static void WriteParents(SaveGame game, World world, Dictionary<string, FcsRecord> states, GameDatabase? db)
     {
         var reg = world.Buildings;
-        var states = HeldSave.BuildingStates(game);
-        foreach (var site in reg.All.Where(s => s.LevelPlacement is null))
+        foreach (var site in reg.All)
         {
-            if (!states.TryGetValue(BuildingKey.Of(site.Zone, site.Id), out var state)) continue;
+            if (site.LevelPlacement is not null) continue;
+            if (!states.TryGetValue(TownLookup.FileKeyOf(world, site), out var state)) continue;
 
             if (site.Parent is { } parent)
             {
                 state.Strings[MeitouParent] = parent;
                 state.Bools["is inside building"] = true;
                 string host = TownLookup.ParentKeyOf(world, site) ?? parent;
-                if (!states.TryGetValue(host, out var p)) states.TryGetValue(BuildingKey.Of(site.Zone, parent), out p);
-                (p is not null && Hand.IsComplete(p, "handle") ? Hand.Read(p, "handle") : Hand.Null).Write(state, "isInsideBuilding");
-                float? parentY = reg.Find(host)?.Position.Y ?? world.Fixtures.PropertyPosition(host)?.Y;
+                var built = reg.Find(host);
+                if (!states.TryGetValue(host, out var p) && built is not null) states.TryGetValue(TownLookup.FileKeyOf(world, built), out p);
+                var hostHand = p is not null && Hand.IsComplete(p, "handle") ? Hand.Read(p, "handle") : Hand.Null;
+                hostHand.Write(state, "isInsideBuilding");
+                float? parentY = built?.Position.Y ?? world.Fixtures.PropertyPosition(host)?.Y;
                 if (parentY is null && p is not null && p.Floats.TryGetValue("world Y pos", out float savedY)) parentY = savedY;
                 if (parentY is { } y)
                 {
@@ -836,9 +859,12 @@ public static class BuildingSave
                     state.Floats["player furniture Y offset"] = offset;
 
                     // Zero means "use instance Y" to the original loader; keep that fallback parent-relative too.
-                    var instance = game.Zones[site.Zone].BuildingList!.Instances.First(i => i.Id == site.Id);
+                    var instance = game.Zones[TownLookup.FileZoneOf(world, site)].BuildingList!.Instances.First(i => i.Id == site.Id);
                     instance.Position = instance.Position with { Y = offset };
                 }
+
+                if (IsMounted(site, db)) WriteMount(state, site, hostHand);
+                else ClearMount(state, site);
             }
             else
             {
@@ -846,23 +872,76 @@ public static class BuildingSave
                 state.Bools["is inside building"] = false;
                 state.Floats["player furniture Y offset"] = 0;
                 Hand.Null.Write(state, "isInsideBuilding");
+                ClearMount(state, site);
+
+                if (site.MountedOn is { Length: > 0 } mounted && Hand.IsComplete(state, "mounted"))
+                {
+                    string host = TownLookup.HostKeyOf(world, site, mounted);
+                    var built = reg.Find(host);
+                    if (!states.TryGetValue(host, out var p) && built is not null) states.TryGetValue(TownLookup.FileKeyOf(world, built), out p);
+                    float? hostY = built?.Position.Y ?? world.Fixtures.PropertyPosition(host)?.Y;
+                    if (hostY is null && p is not null && p.Floats.TryGetValue("world Y pos", out float savedY)) hostY = savedY;
+                    if (hostY is { } y)
+                    {
+                        var instance = game.Zones[TownLookup.FileZoneOf(world, site)].BuildingList!.Instances.First(i => i.Id == site.Id);
+                        instance.Position = instance.Position with { Y = site.Position.Y - y };
+                    }
+                }
             }
         }
     }
 
     /// <summary>
+    /// Whether the original keeps a <c>mounted</c> handle for a site on the outside of its parent: a turret (<c>TurretBuilding</c>) or a light that
+    /// snaps to a <c>Node Light Mount</c> (<c>LightBuilding</c>). Another building that snaps to a node (GunPlank) has none
+    /// (docs/formats/zones.md "Mounted buildings").
+    /// </summary>
+    static bool IsMounted(BuildSite site, GameDatabase? db)
+    {
+        if (!site.Outside || db?.Find(site.Record) is not { } record) return false;
+        if (record.GetReferences("gun turret").Count > 0) return true;
+
+        bool snapsToNode = record.GetReferences("snaps to") is [var snap, ..] && db.Find(snap.TargetStringId)?.GetBool("is node") == true;
+        return snapsToNode && MachineData.From(db, record)?.IsLight == true;
+    }
+
+    /// <summary>
+    /// Links a mounted site (<see cref="IsMounted"/>) to the building it is mounted on as the original does: by <c>mounted</c>, and on a floor
+    /// above the ground by <c>isInsideBuilding</c> too. On the ground floor it is in no building, and the original counts its height above the host from
+    /// the instance Y. Without the handle the original sets a turret lower at each load.
+    /// </summary>
+    static void WriteMount(FcsRecord state, BuildSite site, Hand host)
+    {
+        host.Write(state, "mounted");
+        if (host.IsNull || site.Floor > 0) return;
+
+        state.Bools["is inside building"] = false;
+        state.Floats["player furniture Y offset"] = 0;
+        Hand.Null.Write(state, "isInsideBuilding");
+    }
+
+    /// <summary>
+    /// Drops the <c>mounted</c> handle an earlier save gave a site that has since been moved off its host; one loaded with the handle alone keeps it
+    /// (<see cref="BuildSite.MountedOn"/>).
+    /// </summary>
+    static void ClearMount(FcsRecord state, BuildSite site)
+    {
+        if (site.MountedOn is null && !Hand.Read(state, "mounted").IsNull) Hand.Null.Write(state, "mounted");
+    }
+
+    /// <summary>
     /// Writes one site: its instance in the zone's building list, its state record and its keys.
     /// </summary>
-    static void WriteSite(SiteRecords records, BuildSite site, float terrainY, string playerFactionId, ulong seed, Hand town, World world,
+    static void WriteSite(SiteRecords records, BuildSite site, float groundY, string playerFactionId, ulong seed, Hand town, World world,
         GameDatabase? db)
     {
         var state = records.GetOrAddState(site.Id + StateSuffix);
         var instance = records.GetOrAddInstance(site.Id);
         var at = site.Position;
-        instance.Target = site.Record;
+        instance.Target = StockBuildings.WithoutFullSize(site.Record);
 
-        // Outdoor height above terrain; the parent pass supplies indoor height (docs/formats/save.md).
-        instance.Position = at with { Y = at.Y - terrainY };
+        // Outdoor height above the building ground; the parent pass supplies indoor and mounted heights (docs/formats/save.md).
+        instance.Position = at with { Y = at.Y - groundY };
         instance.Rotation = site.Rotation;
         records.KeepInventoryStates(instance);
         instance.States.Add(state.StringId);
@@ -915,7 +994,7 @@ public static class BuildingSave
     /// <summary>
     /// The building states, instances and inventory ids of a zone while its player sites are written.
     /// </summary>
-    sealed class SiteRecords
+    internal sealed class SiteRecords
     {
         /// <summary>
         /// The building collection holding the sites.
@@ -995,7 +1074,7 @@ public static class BuildingSave
         /// <summary>
         /// Appends a missing building list as the next numbered record.
         /// </summary>
-        static FcsRecord AddBuildingList(SaveFile file)
+        internal static FcsRecord AddBuildingList(SaveFile file)
         {
             var list = new FcsRecord { Type = (int)FcsRecordType.InstanceCollection, Id = NextNumber(file), Name = "0",
                 StringId = WorldLevelData.BuildingListId };
@@ -1061,6 +1140,7 @@ public static class BuildingSave
         if (site.EntryAccess is Data.Gameplay.AccessTier.Ally or Data.Gameplay.AccessTier.Coalition)
             state.Ints["meitou entry access"] = (int)site.EntryAccess;
         else state.Ints.Remove("meitou entry access");
+        if (db is not null) FullSizeWalls.Write(state, db, site.Record);
         var defaultUse = ConstructionSystem.DefaultUseAccess(db, db?.Find(site.Record));
         if (site.UseAccess != defaultUse && site.UseAccess != Data.Gameplay.AccessTier.Public)
             state.Ints["meitou use access"] = (int)site.UseAccess;
@@ -1207,12 +1287,14 @@ public static class BuildingSave
 
     /// <summary>
     /// Reconciles saved player outposts with the live registry: removes only what was imported as a player town and is gone now, preserving
-    /// foreign towns, nests and player-faction states that were never imported.
+    /// foreign towns, nests and player-faction states that were never imported. A placed town that is no longer the player's leaves the town list
+    /// and keeps its state (<see cref="LeavePlayer"/>).
     /// </summary>
     static void RemoveObsoleteTowns(SaveGame game, World world, string playerFactionId, Dictionary<string, FcsRecord> byId, GameDatabase? db)
     {
         var imported = world.Buildings.ImportedTownInstances;
-        var live = world.Buildings.Towns.Select(town => town.SaveInstance).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var live = world.Buildings.Towns.Where(town => !world.Players.IsOtherHuman(town.Owner)).Select(town => town.SaveInstance).OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
         if (game.TownInstanceList is { } list)
         {
             foreach (var instance in list.Instances.ToList())
@@ -1220,6 +1302,8 @@ public static class BuildingSave
                 if (live.Contains(instance.Id) || !imported.Contains(instance.Id)) continue;
 
                 list.Instances.Remove(instance);
+                if (instance.Target != PlayerTown.Template) continue;   // a placed town, whose state is below
+
                 RemoveTownStates(game, TownStates(instance, byId, game).Where(state => !state.Bools.GetValueOrDefault("is nest")).ToList());
             }
         }
@@ -1229,10 +1313,30 @@ public static class BuildingSave
             if (live.Contains(group.Key) || !imported.Contains(group.Key)) continue;
             if (game.TownInstanceList?.Instances.Any(instance => instance.Id == group.Key) == true) continue;
 
-            RemoveTownStates(game, group.Where(town => !town.IsNest).Select(town => town.Record).ToList());
+            foreach (var town in group.Where(town => !town.IsNest)) LeavePlayer(world, town, playerFactionId);
         }
 
         imported.ExceptWith(imported.Where(id => !live.Contains(id)).ToList());
+    }
+
+    /// <summary>
+    /// A placed town's state once the town is no longer the player's: its owner is the town's now, its public flag the TOWN's again, and what only
+    /// a player's town has goes. What was found out about the town, its people and its handle stay.
+    /// </summary>
+    static void LeavePlayer(World world, SaveTown town, string playerFactionId)
+    {
+        var state = town.Record;
+        var data = world.SystemOf<PopulationSystem>()?.Data;
+        var site = data?.Sites.FirstOrDefault(s => s.InstanceId == town.Instance);
+        if (town.FactionId == playerFactionId) town.FactionId = site is null ? "" : TownClaims.SavedFaction(data!, site);
+
+        state.Bools["public"] = site?.Town.IsPublic ?? false;
+        state.Bools.Remove("meitou trade allies only");
+        state.Ints.Remove("meitou trade visibility");
+        state.Ints.Remove("meitou ally build access");
+        state.Ints.Remove("override");
+        state.Floats.Remove("override");
+        ModTagSave.Write(state, new Dictionary<string, string>());
     }
 
     /// <summary>

@@ -3,6 +3,7 @@ using Meitou.Data;
 using Meitou.Data.Gameplay;
 using Meitou.Data.World;
 using Meitou.Simulation.Factions;
+using Meitou.Simulation.Perception;
 
 namespace Meitou.Simulation.Population;
 
@@ -34,7 +35,7 @@ public sealed partial class PopulationSystem
     {
         string? player = _data.PlayerFaction >= 0 ? _data.FactionRecord(_data.PlayerFaction).Id : null;
         var housed = ResidentHomes.Assign(_data.Db, site.Town, faction, site.Buildings, player, playerOwned, admit);
-        foreach (var (b, template, key) in ResidentPlans(site, housed, seed))
+        foreach (var (b, template, key, _) in ResidentPlans(site, housed, seed))
         {
             var (at, nearY) = SpotIn(b, seed, key);
             if (BuildOne(template, factionIndex, faction, key, seed, at, siteIndex: site.Index, customizers: customizers, tick: tick) is { } one)
@@ -46,9 +47,218 @@ public sealed partial class PopulationSystem
     }
 
     /// <summary>
-    /// The original order, faction and random seed for each resident squad, including housemates.
+    /// Houses and spawns the current town version's residents into empty homes of loaded town <paramref name="site"/> only (engine API,
+    /// docs/modding.md "Town overrides"): skips every building owned by a human faction (<see cref="PopulationData.PlayerOwnedIn"/>), ruined or
+    /// unfinished (<see cref="Locks.FixtureRegistry.RuinOrUnfinished(TownBuilding)"/>), or already occupied by a living, regenerating or unloaded
+    /// kept resident squad of the town, and skips ruin-only templates (<see cref="SquadTemplate.BuildingRuined"/>). Existing residents, their homes
+    /// and shops, existing building layouts, and player-owned buildings are untouched. Newly populated homes are stamped with their resident template
+    /// and transferred to their resident faction. Returns how many non-empty squads were spawned (0, changing nothing, during the parallel phase, for
+    /// a town that is not loaded, or when no eligible home is free). Serial phases only.
     /// </summary>
-    internal IEnumerable<(TownBuilding Home, SquadTemplate Template, ulong Key)> ResidentPlans(TownSite site,
+    public int PopulateEmptyHomes(World world, int site)
+    {
+        if (world.Characters.Phase == TablePhase.Parallel || (uint)site >= (uint)_data.Sites.Count) return 0;
+
+        var state = _states[site];
+        if (state.Status != SiteStatus.Loaded) return 0;
+
+        var town = _data.Sites[site];
+        if (!town.Buildings.Any(b => b.CanHouse)) return 0;
+
+        int factionIndex = _data.FactionOfSite(site);
+        var faction = factionIndex >= 0 ? _data.FactionRecord(factionIndex) : null;
+        string? player = _data.PlayerFaction >= 0 ? _data.FactionRecord(_data.PlayerFaction).Id : null;
+        var baseAdmit = _data.ResidentAdmit(site, _data.PlayerFactionAt(world, site));
+        Predicate<SquadTemplate> admit = t => !t.BuildingRuined && baseAdmit?.Invoke(t) != false;
+        var housed = ResidentHomes.Assign(_data.Db, town.Town, faction, town.Buildings, player, UnavailableHomes(world, town), admit);
+        if (housed.Count == 0) return 0;
+
+        EnsurePools(world);
+        world.Fixtures.RegisterSite(world, _data, site);
+        var squads = BuildEmptyHomeSquads(world, town, faction, factionIndex, housed);
+        StampEmptyHomes(world, site, factionIndex, housed, squads);
+        var sizes = SpawnEmptyHomeSquads(world, state, town, squads);
+
+        if (sizes.Count > 0 || housed.Count > 0)
+        {
+            MadeTown(world, site, sizes);
+            if (sizes.Count > 0 && PoolsOf(site) is { } pools) pools.Ded = false;
+        }
+
+        return sizes.Count;
+    }
+
+    /// <summary>
+    /// Builds the resident squads planned for newly populated empty homes of <paramref name="town"/>.
+    /// </summary>
+    List<BuiltSquad> BuildEmptyHomeSquads(World world, TownSite town, FactionData? faction, int factionIndex,
+        List<(TownBuilding Building, SquadTemplate Template)> housed)
+    {
+        var customizers = CustomizersOf(world);
+        var squads = new List<BuiltSquad>();
+        foreach (var (b, template, baseKey, _) in ResidentPlans(town, housed, world.Seed))
+        {
+            ulong key = Rng.Mix(baseKey ^ Rng.StableHash(b.Key));
+            var (at, nearY) = SpotIn(b, world.Seed, key);
+            if (BuildOne(template, factionIndex, faction, key, world.Seed, at, siteIndex: town.Index,
+                customizers: customizers, tick: world.Tick) is { } one)
+            {
+                squads.Add(one with { NearY = nearY, Home = b });
+            }
+        }
+
+        return squads;
+    }
+
+    /// <summary>
+    /// Stamps newly populated empty homes with their resident template, transfers their ownership and stocks unstaffed shops.
+    /// </summary>
+    void StampEmptyHomes(World world, int site, int factionIndex, List<(TownBuilding Building, SquadTemplate Template)> housed,
+        List<BuiltSquad> squads)
+    {
+        var trade = world.SystemOf<Trading.TradeSystem>();
+        var stocked = squads.Where(s => s.Home is not null).Select(s => s.Home!.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var (home, template) in housed)
+        {
+            int homeOwner = template.Faction is { } tf && _data.FactionIndex(tf) is >= 0 and var ti ? ti : factionIndex;
+            bool wasStamped = world.Fixtures.ResidentsTemplate(home).Length > 0;
+            world.Fixtures.StampResidents(home, template.Id);
+            world.Fixtures.GiveTownHome(world, home, homeOwner);
+            world.Fixtures.NoteSetup(home.Key, template);
+            world.Fixtures.NoteMade(home.Key, template);
+            if (!stocked.Contains(home.Key) && !wasStamped) trade?.StockEmptyHome(world, home, template, site, factionIndex);
+        }
+    }
+
+    /// <summary>
+    /// Spawns built empty-home resident squads, prisoners and slaves into loaded <paramref name="town"/> and returns non-empty squad sizes.
+    /// </summary>
+    List<int> SpawnEmptyHomeSquads(World world, SiteState state, TownSite town, List<BuiltSquad> squads)
+    {
+        float radius = town.Town.SizeRadius * town.Town.TownRadiusMult;
+        var centre = new Vector2(town.Position.X, town.Position.Z);
+        var sizes = new List<int>(squads.Count);
+        foreach (var made in squads)
+        {
+            var built = PlaceAtGate(world, made, centre);
+            using var setup = world.BeginCharacterSetup();
+            var squad = SpawnSquad(world, built, town, radius);
+            if (squad.Members.Count == 0)
+            {
+                world.Squads.Remove(squad.Id);
+                setup.Complete();
+                continue;
+            }
+
+            state.Squads.Add(squad.Id);
+            MakePrisoners(world, built, squad, town, radius, state);
+            MakeSlaves(world, built, squad, town, radius, state);
+            setup.Complete();
+            sizes.Add(squad.Members.Count);
+        }
+
+        return sizes;
+    }
+
+    /// <summary>
+    /// Building keys of <paramref name="town"/> that cannot take a new resident: human-owned, ruined or unfinished, or already occupied by a loaded,
+    /// regenerating or unloaded kept resident squad of the town.
+    /// </summary>
+    HashSet<string> UnavailableHomes(World world, TownSite town)
+    {
+        var blocked = _data.PlayerOwnedIn(world, town.Index);
+        foreach (var b in town.Buildings)
+        {
+            if (world.Fixtures.RuinOrUnfinished(b)) blocked.Add(b.Key);
+        }
+
+        AddLivedIn(world, town, blocked);
+        return blocked;
+    }
+
+    /// <summary>
+    /// Adds to <paramref name="homes"/> the buildings of <paramref name="town"/> a loaded, regenerating or unloaded kept resident squad of the town
+    /// lives in.
+    /// </summary>
+    void AddLivedIn(World world, TownSite town, HashSet<string> homes)
+    {
+        foreach (var squad in world.Squads.All)
+        {
+            if (squad.Town != town.Index || squad.HomeBuilding is not { } home) continue;
+            if (!AllDead(world, squad) || world.Platoons.Find(squad.PlatoonId) is { Regenerate: true }
+                || (squad.PlatoonId < 0 && KeptWiped(world, squad, town.Index)))
+                homes.Add(home.Key);
+        }
+
+        foreach (var p in world.Platoons.All)
+        {
+            if (UnloadedHome(world, town, p) is { } home) homes.Add(home.Key);
+        }
+    }
+
+    /// <summary>
+    /// The home an unloaded resident platoon still holds in the current version of the town.
+    /// </summary>
+    TownBuilding? UnloadedHome(World world, TownSite town, Platoon p)
+    {
+        if (p.Origin != town.Index || !p.Pinned || p.Guest || p.Campaign is not null || p.State == PlatoonState.Loaded || p.Dead) return null;
+        if (Outdated(p, town) || !HasUnloadedResidents(p)) return null;
+
+        return HomeOf(world, p, town);
+    }
+
+    /// <summary>
+    /// Buying a house can shift the next housing roll without moving the residents. Before remaking a squad, check the actual occupants against
+    /// the whole planned household: a surviving housemate must not prevent the host or another housemate from returning.
+    /// </summary>
+    internal bool OtherHousehold(World world, TownSite town, TownBuilding home, SquadTemplate host)
+    {
+        foreach (var squad in world.Squads.Values)
+        {
+            if (squad.Town != town.Index || squad.HomeBuilding?.Key != home.Key || Belongs(squad.TemplateId)) continue;
+            if (_bosses.IsHome(world, squad) && (!AllDead(world, squad) || world.Platoons.Find(squad.PlatoonId) is { Regenerate: true }
+                || (squad.PlatoonId < 0 && KeptWiped(world, squad, town.Index)))) return true;
+        }
+
+        foreach (var p in world.Platoons.All)
+            if (UnloadedHome(world, town, p)?.Key == home.Key && !Belongs(p.TemplateId)) return true;
+
+        return false;
+
+        bool Belongs(string id)
+        {
+            if (id == host.Id) return true;
+            for (int i = 0; i < host.Housemates.Count; i++)
+                if (host.Housemates[i].Id == id) return true;
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether an unloaded pinned town platoon still holds living or withheld residents (or is unmade or due to regenerate them).
+    /// </summary>
+    static bool HasUnloadedResidents(Platoon p)
+    {
+        if (p.Regenerate || p.Unmade) return true;
+        if (p.Stored is { } stored) return stored.Members.Count > 0;
+        if (p.Saved is { } saved) return saved.Members.Any(m => !m.Gone && !m.IsDead);
+        return p.Size > 0;
+    }
+
+    /// <summary>
+    /// Moves a nodeless gatehouse squad's spawn point to the front of its gate guard post (engine choice).
+    /// </summary>
+    static BuiltSquad PlaceAtGate(World world, BuiltSquad made, Vector2 centre) =>
+        made.Home is { IsGate: true } gate && !HasNode(gate) && Ai.AiSystem.PostOf(world, gate, centre) is { } post
+            && Ai.AiSystem.FrontOf(post) is var front
+            ? made with { Position = new Vector2(front.X, front.Z), NearY = front.Y + SpotLift }
+            : made;
+
+    /// <summary>
+    /// The original order, faction, random seed and host template for each resident squad, including housemates.
+    /// </summary>
+    internal IEnumerable<(TownBuilding Home, SquadTemplate Template, ulong Key, SquadTemplate Host)> ResidentPlans(TownSite site,
         IReadOnlyList<(TownBuilding Building, SquadTemplate Template)> housed, ulong seed)
     {
         for (int h = 0; h < housed.Count; h++)
@@ -66,10 +276,10 @@ public sealed partial class PopulationSystem
                     ? least + Rng.Int(
                         Rng.Hash(seed, (ulong)site.Index << 20 ^ (ulong)h, RngPurpose.Spawn, SeedSalts.Housemates + (ulong)n), most - least + 1)
                     : least;
-                for (int k = 0; k < count; k++) yield return (b, mt, ResidentKey(site.Index, h, n++));
+                for (int k = 0; k < count; k++) yield return (b, mt, ResidentKey(site.Index, h, n++), t);
             }
 
-            yield return (b, t, ResidentKey(site.Index, h, n));
+            yield return (b, t, ResidentKey(site.Index, h, n), t);
         }
     }
 
@@ -83,8 +293,9 @@ public sealed partial class PopulationSystem
     /// A floor of <paramref name="home"/> for a resident whose spot at height <paramref name="y"/> has none near it (engine choice; null: none, the
     /// spot's height stands): at a node, the nearest storey below it on the mesh (an upper room the mesh does not reach, Observed: Stack's Longhouse
     /// <c>4-Newwworld-INGAME</c>); at the origin of a building without nodes, its lowest floor more than <see cref="RaisedFloor"/> above the terrain
-    /// (raised houses, whose floor is 25..55 above their origin, Observed: the Swamp Houses and Cannibal Shacks). Only buildings with an interior (an
-    /// <c>interior mask</c>, not a gateway), so gate guards stay on the ground under the walkway.
+    /// (raised houses, whose floor is 25..55 above their origin, Observed: the Swamp Houses and Cannibal Shacks), one inside the house before the
+    /// steps and the porch at its door, which are lower (#4334). Only buildings with an interior (an <c>interior mask</c>, not a gateway), so gate
+    /// guards stay on the ground under the walkway.
     /// </summary>
     Vector3? HomeFloor(IWalkability walk, TownBuilding home, float x, float z, float y)
     {
@@ -102,27 +313,36 @@ public sealed partial class PopulationSystem
             return null;
         }
 
+        var room = _data.Sight?.Room(home);
+        Vector3? outside = null;
         for (float h = terrain + RaisedFloor; h <= MathF.Max(y, terrain) + FloorScanReach; h += FloorScanStep)
         {
-            if (FloorAround(walk, x, z, h) is { } floor) return floor;
+            if (room is not null && FloorAround(walk, x, z, h, room) is { } inside) return inside;
+
+            outside ??= FloorAround(walk, x, z, h);
+            if (room is null && outside is not null) break;
         }
 
-        return null;
+        return outside;
     }
 
     /// <summary>
     /// The nearest point within <see cref="FloorScanRadius"/> of (x, z) on rings 4 apart (8 directions each) whose floor is within half a scan step of
-    /// <paramref name="h"/> and more than <see cref="RaisedFloor"/> above the terrain there (not the ground beside the house).
+    /// <paramref name="h"/> and more than <see cref="RaisedFloor"/> above the terrain there (not the ground beside the house); with
+    /// <paramref name="room"/> only one inside it.
     /// </summary>
-    static Vector3? FloorAround(IWalkability walk, float x, float z, float h)
+    static Vector3? FloorAround(IWalkability walk, float x, float z, float h, InteriorVolume? room = null)
     {
         for (float r = 0; r <= FloorScanRadius; r += FloorScanStep)
         {
             for (int k = 0; k < (r == 0 ? 1 : 8); k++)
             {
                 float px = x + r * StrictMathF.Cos(k * MathF.PI / 4), pz = z + r * StrictMathF.Sin(k * MathF.PI / 4);
-                if (walk.TryStand(px, pz, h, out float g) && MathF.Abs(g - h) <= FloorScanStep / 2 && g > walk.TerrainHeight(px, pz) + RaisedFloor)
-                    return new Vector3(px, g, pz);
+                if (walk.TryStand(px, pz, h, out float g) && MathF.Abs(g - h) <= FloorScanStep / 2 && g > walk.TerrainHeight(px, pz) + RaisedFloor
+                    && new Vector3(px, g, pz) is var at && (room is null || room.Contains(at) && room.Covered(at)))
+                {
+                    return at;
+                }
             }
         }
 
@@ -165,6 +385,17 @@ public sealed partial class PopulationSystem
 
         return (new Vector2(b.Position.X, b.Position.Z), b.Position.Y + SpotLift);
     }
+
+    /// <summary>
+    /// A town platoon's squad built from its template again, or for the first time from a save, given its <paramref name="home"/>: made at a node of
+    /// it (<see cref="MemberSpot"/>), wherever the platoon's own place is, such as the street its last member died in (the squad factory
+    /// <c>FUN_140583a10</c>, to which <c>FUN_1404ffad0</c> passes the platoon's place and home, <b>Verified</b>). With no home, or one without such a
+    /// node, it stays at the platoon's place.
+    /// </summary>
+    static BuiltSquad AtHome(BuiltSquad built, TownBuilding? home, ulong seed, ulong key) =>
+        home is not null && MemberSpot(home, seed, key) is { } spot
+            ? built with { Home = home, Position = new Vector2(spot.X, spot.Z), NearY = spot.Y }
+            : built with { Home = home };
 
     /// <summary>
     /// The spot of one member of a resident squad of <paramref name="b"/> (<c>FUN_14057f820</c>:86-103, Verified): a random general (1) node, else a

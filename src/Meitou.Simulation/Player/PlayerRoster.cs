@@ -128,6 +128,17 @@ public sealed class PlayerRoster
     }
 
     /// <summary>
+    /// Whether the server lets only its admins see who asks for which speed in <see cref="PlayerMode.FreeClans"/>
+    /// (<c>--hide-speed-voters</c>). Not hashed and not saved.
+    /// </summary>
+    public bool HideClockVoters { get; internal set; }
+
+    /// <summary>
+    /// Whether <see cref="HideClockVoters"/> holds now: only between clans, as co-op's players share one faction.
+    /// </summary>
+    public bool ClockVotersHidden => HideClockVoters && Mode == PlayerMode.FreeClans;
+
+    /// <summary>
     /// The human factions, in the order they were added.
     /// </summary>
     public IReadOnlyList<PlayerFaction> Factions => _factions;
@@ -296,7 +307,7 @@ public sealed class PlayerRoster
     /// <summary>
     /// The characters <paramref name="command"/> orders: the ones it names (<paramref name="named"/>), else its seat's selection (a copy, so the
     /// order may change the selection), a carried one's carrier in its place for the interface's orders (<see cref="OrderGiver.ToCarriers"/>). Seat 0
-    /// (the host's and the world's own commands) orders anybody but another human faction's characters (a single player's game: anybody); another
+    /// (the host's and the world's own commands) orders anybody but another human faction's characters and squads the host stepped back from; another
     /// seat only its faction's characters (<see cref="PlayerSeat.MayOrder"/>). None for a seat not at the world.
     /// </summary>
     internal IReadOnlyList<CharacterId> Ordered(CharacterTable table, SimCommand command, IReadOnlyList<CharacterId> named)
@@ -305,16 +316,22 @@ public sealed class PlayerRoster
 
         var who = named.Count > 0 ? named : seat.Selection.ToArray();
         if (OrderGiver.Ordered(command) is not null) who = OrderGiver.ToCarriers(table, who, id => Orders(table, seat, id));
-        if (seat.Id == 0 && _factions.Count == 1) return who;
-
         return [.. who.Where(id => Orders(table, seat, id))];
     }
 
     /// <summary>
     /// Whether <paramref name="seat"/> may order the character in <paramref name="id"/>'s slot: seat 0 anybody but another human faction's
-    /// characters, another seat its own (<see cref="PlayerSeat.MayOrder"/>).
+    /// characters and those of a squad the host stepped back from (<see cref="PlayerSeat.MayControl"/>), another seat its own
+    /// (<see cref="PlayerSeat.MayOrder"/>).
     /// </summary>
-    bool Orders(CharacterTable table, PlayerSeat seat, CharacterId id) => seat.Id != 0 ? seat.MayOrder(table, id) : !OfOtherHuman(table, seat, id);
+    bool Orders(CharacterTable table, PlayerSeat seat, CharacterId id) =>
+        seat.Id != 0 ? seat.MayOrder(table, id) : !OfOtherHuman(table, seat, id) && !SteppedBack(table, seat, id);
+
+    /// <summary>
+    /// Whether the character in <paramref name="id"/>'s slot is of a squad <paramref name="seat"/>'s player stepped back from as the faction's owner.
+    /// </summary>
+    static bool SteppedBack(CharacterTable table, PlayerSeat seat, CharacterId id) =>
+        id.Slot >= 0 && id.Slot < table.HighWater && table.Cold(id.Slot) is { IsPlayer: true } c && !seat.MayControl(c.SquadId);
 
     /// <summary>
     /// Whether the character in <paramref name="id"/>'s slot is of a human faction other than <paramref name="seat"/>'s: seat 0, the host and the
@@ -517,16 +534,38 @@ public sealed class PlayerRoster
     }
 
     /// <summary>
-    /// Whether faction <paramref name="actorFaction"/> may enter <paramref name="site"/> under <see cref="BuildSite.EntryAccess"/>.
+    /// Whether the locked <paramref name="door"/> of another faction lets <paramref name="faction"/> through, shutting and locking again behind it:
+    /// an inn tenant (<see cref="Construction.InnRentals.MayPassDoor"/>), or one the owner lets into the building (<see cref="LetIn"/>).
     /// </summary>
-    internal bool MayEnterSite(int actorFaction, Construction.BuildSite site)
-    {
-        if (actorFaction == site.Owner) return true;
-        if (site.EntryAccess == Data.Gameplay.AccessTier.Private) return false;
-        if (site.EntryAccess == Data.Gameplay.AccessTier.Public) return true;
+    internal bool MayPassDoor(World world, Locks.Fixture door, int faction) =>
+        InnRentals.MayPassDoor(world, door, faction) || LetIn(world, door.Building, faction);
 
-        return Relations is { } rel && rel.AllowsAccess(site.EntryAccess, actorFaction, site.Owner);
+    /// <summary>
+    /// Whether <paramref name="faction"/> may walk into and out of the locked <paramref name="building"/> of another faction: a tenant in it, or one
+    /// its owner lets in (<see cref="LetIn"/>).
+    /// </summary>
+    internal bool EntersLocked(World world, string building, int faction) =>
+        InnRentals.HasTenantInBuilding(world, building, faction) || LetIn(world, building, faction);
+
+    /// <summary>
+    /// Whether the entry tier the owner chose for <paramref name="building"/> (<see cref="EntryTierOf"/>) names <paramref name="faction"/>: Ally or
+    /// Coalition. A public building's lock holds for everyone, and a frozen owner's (<see cref="OfflineProtection.Frozen"/>) lets no ally in.
+    /// </summary>
+    bool LetIn(World world, string building, int faction)
+    {
+        int owner = world.Fixtures.DoorOwner(building);
+        if (faction < 0 || owner == faction || !IsPlayed(owner) || Relations is not { } rel || world.Offline.Frozen(owner)) return false;
+
+        var tier = EntryTierOf(world, building);
+        return tier is Data.Gameplay.AccessTier.Ally or Data.Gameplay.AccessTier.Coalition && rel.AllowsAccess(tier.Value, faction, owner);
     }
+
+    /// <summary>
+    /// The one way to read whom the owner of <paramref name="building"/> lets in, never <see cref="Construction.BuildSite.EntryAccess"/> alone: a
+    /// built one's own tier, else a town building's (<see cref="Locks.FixtureRegistry.AccessOf"/>; null: none set).
+    /// </summary>
+    internal Data.Gameplay.AccessTier? EntryTierOf(World world, string building) =>
+        world.Buildings.Find(building)?.EntryAccess ?? world.Fixtures.AccessOf(building);
 
     /// <summary>
     /// Whether faction <paramref name="actorFaction"/> may repair a building, door or gate owned by <paramref name="ownerFaction"/>: its own, or
@@ -537,16 +576,23 @@ public sealed class PlayerRoster
         || IsPlayed(ownerFaction) && Relations is { } rel && rel.IsTacticalAlly(actorFaction, ownerFaction);
 
     /// <summary>
+    /// Ally access advertised to clients and used for placement. Freezing the owner suspends permission without changing the saved setting.
+    /// </summary>
+    internal Construction.OutpostBuildAccess BuildAccess(World world, Construction.PlayerTown town) =>
+        town.AllyBuildAccess != Construction.OutpostBuildAccess.Off && IsPlayed(town.Owner) && !world.Offline.Frozen(town.Owner)
+            ? town.AllyBuildAccess
+            : Construction.OutpostBuildAccess.Off;
+
+    /// <summary>
     /// Whether faction <paramref name="actorFaction"/> may build inside outpost <paramref name="town"/>: its own, or another played human faction's
     /// unfrozen outpost whose <see cref="Construction.PlayerTown.AllyBuildAccess"/> permits permanent treaty allies or coalition mates.
     /// </summary>
     internal bool MayBuildInTown(World world, Construction.PlayerTown town, int actorFaction)
     {
         if (town.Owner == actorFaction) return true;
-        if (town.AllyBuildAccess == Construction.OutpostBuildAccess.Off) return false;
-        if (!IsPlayed(town.Owner) || world.Offline.Frozen(town.Owner) || Relations is not { } rel) return false;
+        if (Relations is not { } rel) return false;
 
-        return town.AllyBuildAccess switch
+        return BuildAccess(world, town) switch
         {
             Construction.OutpostBuildAccess.Ally => rel.Treaty(actorFaction, town.Owner) == Data.Gameplay.FactionTreaty.Allied,
             Construction.OutpostBuildAccess.Coalition => rel.IsTacticalAlly(actorFaction, town.Owner),
@@ -934,6 +980,20 @@ public sealed class PlayerRoster
     }
 
     /// <summary>
+    /// Replaces <paramref name="oldPlayerId"/>'s binding with <paramref name="newPlayerId"/> on <paramref name="faction"/> without touching
+    /// <see cref="PlayerFaction.Roles"/> (used when transferring an account's membership and roles together).
+    /// </summary>
+    internal void ReplaceBinding(string oldPlayerId, string newPlayerId, PlayerFaction faction)
+    {
+        _bindings.RemoveAll(b => b.PlayerId == newPlayerId);
+        int at = _bindings.FindIndex(b => b.PlayerId == oldPlayerId);
+        if (at < 0) _bindings.Add((newPlayerId, faction));
+        else _bindings[at] = (newPlayerId, faction);
+
+        Membership++;
+    }
+
+    /// <summary>
     /// Forgets the binding of <paramref name="playerId"/> and their role in that faction: they next join as a new player.
     /// </summary>
     internal void Unbind(string playerId)
@@ -974,6 +1034,7 @@ public sealed class PlayerRoster
         var index = new SeatIndex(Membership, [], []);
         foreach (var seat in _seats)
         {
+            if (seat.Retired) continue;
             if (!index.ByFaction.TryGetValue(seat.Faction, out var playing)) index.ByFaction[seat.Faction] = playing = [];
 
             playing.Add(seat);

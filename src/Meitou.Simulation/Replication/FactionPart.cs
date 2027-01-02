@@ -12,6 +12,16 @@ namespace Meitou.Simulation.Replication;
 public sealed class FactionPart
 {
     /// <summary>
+    /// The shared wearers and the faction's exceptions, both captured with the publish.
+    /// </summary>
+    readonly FactionCharacters _selection;
+
+    /// <summary>
+    /// The merged list when this faction needs its own.
+    /// </summary>
+    IReadOnlyList<CharacterSnapshot>? _characters;
+
+    /// <summary>
     /// The faction.
     /// </summary>
     public PlayerFaction Faction { get; }
@@ -20,7 +30,17 @@ public sealed class FactionPart
     /// A snapshot that carries the faction's world members (<see cref="WorldSnapshot.Towns"/>, <see cref="WorldSnapshot.Research"/> and the other
     /// <see cref="SnapshotBucket.Faction"/> ones); its other members hold neutral values and are not the faction's to send.
     /// </summary>
-    public WorldSnapshot Views { get; }
+    public WorldSnapshot Views => OverlayMembers<World.CachedFactionViews>.Snapshot(in Fields, Fields.Tick, ref _views);
+
+    /// <summary>
+    /// Full public representation, made on first request. The encoder reads the compact fields directly.
+    /// </summary>
+    WorldSnapshot? _views;
+
+    /// <summary>
+    /// Only this bucket's fields, frozen on the publishing thread.
+    /// </summary>
+    internal readonly World.CachedFactionViews Fields;
 
     /// <summary>
     /// The characters whose <see cref="SnapshotBucket.Faction"/> members differ from their neutral values: a human character of the faction's shop
@@ -29,7 +49,7 @@ public sealed class FactionPart
     /// (<see cref="CharacterSnapshot.FightsPlayer"/>). Each is a copy of its public snapshot with the faction members filled; read only those
     /// members from it.
     /// </summary>
-    public IReadOnlyList<CharacterSnapshot> Characters { get; }
+    public IReadOnlyList<CharacterSnapshot> Characters => _selection.Resolve(ref _characters);
 
     /// <summary>
     /// The machines of the buildings of the faction and its allies, wherever they stand (neutral views, in the order of
@@ -53,13 +73,13 @@ public sealed class FactionPart
     /// The faction part of <paramref name="faction"/>, <paramref name="hostileToAll"/> and <paramref name="hostileRow"/> from the world's relations
     /// (<see cref="World.HostileRowOf"/>; an empty row when every faction is hostile).
     /// </summary>
-    internal FactionPart(PlayerFaction faction, WorldSnapshot views, IReadOnlyList<CharacterSnapshot> characters, bool hostileToAll,
+    internal FactionPart(PlayerFaction faction, in World.CachedFactionViews views, FactionCharacters characters, bool hostileToAll,
         IReadOnlyList<bool> hostileRow, IReadOnlyList<MachineSnapshot> machines)
     {
         Machines = machines;
         Faction = faction;
-        Views = views;
-        Characters = characters;
+        Fields = views;
+        _selection = characters;
         HostileToAll = hostileToAll;
         HostileRow = hostileRow;
     }

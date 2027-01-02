@@ -162,6 +162,11 @@ public sealed record WorldRules
     public bool FreedSlaveFix { get; init; }
 
     /// <summary>
+    /// <see cref="World.MedicsPerPatientFix"/>.
+    /// </summary>
+    public bool MedicsPerPatientFix { get; init; }
+
+    /// <summary>
     /// <see cref="World.SleepersStayFix"/>.
     /// </summary>
     public bool SleepersStayFix { get; init; }
@@ -202,9 +207,19 @@ public sealed record WorldRules
     public bool FreedThanksFix { get; init; }
 
     /// <summary>
+    /// <see cref="World.RegenerateMembersOnlyFix"/>.
+    /// </summary>
+    public bool RegenerateMembersOnlyFix { get; init; }
+
+    /// <summary>
     /// <see cref="World.HungerFloorFix"/>.
     /// </summary>
     public bool HungerFloorFix { get; init; }
+
+    /// <summary>
+    /// <see cref="World.TownProtectsShopsFix"/>.
+    /// </summary>
+    public bool TownProtectsShopsFix { get; init; }
 
     /// <summary>
     /// <see cref="World.CounterTalk"/>.
@@ -323,12 +338,12 @@ public sealed record WorldRules
     public int CoopMaxFactionSize { get; init; }
 
     /// <summary>
-    /// Server squad member limit in Co-op mode (<see cref="ServerScaling.CoopMaxSquadSize"/>); 0 when not on a server.
+    /// Server squad member limit in both Clans and Co-op modes (<see cref="ServerScaling.CoopMaxSquadSize"/>); 0 when not on a server.
     /// </summary>
     public int CoopMaxSquadSize { get; init; }
 
     /// <summary>
-    /// Server squad count limit in Co-op mode (<see cref="ServerScaling.CoopMaxSquads"/>); 0 when not on a server.
+    /// Server squad count limit in both Clans and Co-op modes (<see cref="ServerScaling.CoopMaxSquads"/>); 0 when not on a server.
     /// </summary>
     public int CoopMaxSquads { get; init; }
 
@@ -371,6 +386,7 @@ public sealed record WorldRules
         KeepMaterialsFix = world.KeepMaterialsFix,
         CoveredUpgradeFix = world.CoveredUpgradeFix,
         FreedSlaveFix = world.FreedSlaveFix,
+        MedicsPerPatientFix = world.MedicsPerPatientFix,
         SleepersStayFix = world.SleepersStayFix,
         RepairBedsFix = world.RepairBedsFix,
         ResearchOrderFix = world.ResearchOrderFix,
@@ -379,7 +395,9 @@ public sealed record WorldRules
         RelaxWithLeaderFix = world.RelaxWithLeaderFix,
         TalkOverStarterFix = world.TalkOverStarterFix,
         FreedThanksFix = world.FreedThanksFix,
+        RegenerateMembersOnlyFix = world.RegenerateMembersOnlyFix,
         HungerFloorFix = world.HungerFloorFix,
+        TownProtectsShopsFix = world.TownProtectsShopsFix,
         CounterTalk = world.CounterTalk,
         AnimalsEatLimbs = world.AnimalsEatLimbs,
         FullHaulLoads = world.FullHaulLoads,

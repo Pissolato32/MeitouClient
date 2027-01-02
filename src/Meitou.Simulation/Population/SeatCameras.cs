@@ -67,6 +67,19 @@ sealed class SeatCameras
     public Vector3? FocusOf(int seat) => _cameras.TryGetValue(seat, out var camera) ? camera.Focus : null;
 
     /// <summary>
+    /// Whether a seat of faction <paramref name="faction"/> has sent a focus since the world was made or loaded.
+    /// </summary>
+    public bool Looked(World world, int faction)
+    {
+        foreach (int seatId in _cameras.Keys)
+        {
+            if (world.Players.Seat(seatId) is { } seat && seat.Faction.Exists && seat.Faction.Index == faction) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Works out which cameras count: those within <paramref name="leash"/> of a character of their seat's faction (<paramref name="anchors"/>).
     /// </summary>
     public void Look(World world, ZoneAnchors anchors, float leash)
@@ -92,6 +105,11 @@ sealed class SeatCameras
     /// Whether a counting camera is in <paramref name="zone"/>: the sector in view, where nothing is made.
     /// </summary>
     public bool InView(ZoneCoordinate zone) => _viewZones.Contains(zone);
+
+    /// <summary>
+    /// Freeze the current camera exclusions for sector builds on the population worker.
+    /// </summary>
+    internal HashSet<ZoneCoordinate> CopyViewZones() => new(_viewZones);
 
     /// <summary>
     /// Adds the 3 x 3 block round each counting camera but seat <paramref name="exceptSeat"/>'s to <paramref name="zones"/>, each block centred as the

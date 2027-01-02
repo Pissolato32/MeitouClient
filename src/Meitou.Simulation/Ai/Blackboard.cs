@@ -265,7 +265,7 @@ public sealed class Blackboard
     /// <summary>
     /// The squad's packages by slot, lowest slot first.
     /// </summary>
-    readonly SortedDictionary<int, List<AiPackage>> _slots = [];
+    readonly SortedList<int, List<AiPackage>> _slots = [];
 
     /// <summary>
     /// Makes the board with the template's packages by slot; no package runs until the first <see cref="Update"/>.
@@ -314,15 +314,22 @@ public sealed class Blackboard
     public RelaxWithLeader RelaxWithLeader { get; } = new();
 
     /// <summary>
-    /// How many members act out each goal type (the crowding count of the original's <c>TaskInfo</c>), as counted on the last package cadence.
+    /// How many members act out each goal type (the crowding count of the original's <c>TaskInfo</c>), as last counted
+    /// (<see cref="AiSystem.CountCrowd"/>).
     /// </summary>
     public Dictionary<TaskType, int> Crowd { get; } = [];
 
     /// <summary>
-    /// Each member's current goal as the original's <c>TaskInfo</c> entry holds it (character, goal type, goal target), as counted on the last
-    /// package cadence.
+    /// Each member's current goal as the original's <c>TaskInfo</c> entry holds it (character, goal type, goal target), counted with
+    /// <see cref="Crowd"/>.
     /// </summary>
     public List<CrowdEntry> CrowdEntries { get; } = [];
+
+    /// <summary>
+    /// A member took or left a goal whose score falls with the crowd (<see cref="TaskProfile.Crowd"/>) since the last count. Set by the parallel
+    /// think, only ever to true; the serial step of the same tick counts again and clears it (not hashed).
+    /// </summary>
+    internal bool CrowdMoved { get; set; }
 
     /// <summary>
     /// The crowding count of a goal for <paramref name="asker"/> (<c>FUN_140268f30</c>, docs/game/ai-tasks.md "Scoring"): the other members whose
@@ -339,7 +346,17 @@ public sealed class Blackboard
     /// <summary>
     /// All packages in slot order (highest first), as listed.
     /// </summary>
-    public IEnumerable<SlottedPackage> Packages => _slots.Reverse().SelectMany(s => s.Value.Select(p => new SlottedPackage(s.Key, p)));
+    public IEnumerable<SlottedPackage> Packages
+    {
+        get
+        {
+            for (int i = _slots.Count - 1; i >= 0; i--)
+            {
+                int slot = _slots.GetKeyAtIndex(i);
+                foreach (var package in _slots.GetValueAtIndex(i)) yield return new SlottedPackage(slot, package);
+            }
+        }
+    }
 
     /// <summary>
     /// A contract package (the original's <c>contractjob</c>, set by dialogue's <c>AI contract</c>): while it runs it takes precedence over every
@@ -524,9 +541,16 @@ public sealed class Blackboard
     public int BarTable { get; set; } = -1;
 
     /// <summary>
-    /// The members it was made with: the squad size of the intact rule.
+    /// The squad size of the intact rule: its template's expected size (<see cref="Factions.SquadFactory.PlatoonSize"/>), so a squad a save holds with
+    /// few left still counts its losses; a player's squad and one with no template, the members it had when the board was made (engine choice).
     /// </summary>
     public int Size { get; set; }
+
+    /// <summary>
+    /// Whether every member the squad had since the board was made is an animal (active platoon <c>+0x70</c>, cleared by the first member that is
+    /// none, <c>FUN_140797240</c>, <b>Verified</b>): such a squad stays intact while anyone is able.
+    /// </summary>
+    internal bool AnimalsOnly { get; set; } = true;
 
     /// <summary>
     /// The squad is intact (docs/game/perception.md 7.3), as the last serial step found it.
@@ -666,8 +690,11 @@ public sealed class Blackboard
             EndRunning(contract);
         }
 
-        foreach (var (slot, list) in _slots.Reverse())
-            if (TrySlot(slot, list, rules)) return;
+        // Priority runs backwards through the sorted slots. Avoid materializing a reversed copy on every squad update.
+        for (int i = _slots.Count - 1; i >= 0; i--)
+        {
+            if (TrySlot(_slots.GetKeyAtIndex(i), _slots.GetValueAtIndex(i), rules)) return;
+        }
     }
 
     /// <summary>
@@ -792,6 +819,22 @@ public sealed class Blackboard
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Whether any package on any slot's list (<see cref="_slots"/>, running or not) matches <paramref name="match"/>; a non-allocating pass
+    /// where <paramref name="state"/> carries the caller's values so a static lambda can answer.
+    /// </summary>
+    internal bool AnySlottedPackage<TState>(TState state, Func<TState, AiPackage, bool> match)
+    {
+        for (int slot = 0; slot < _slots.Count; slot++)
+        {
+            var list = _slots.GetValueAtIndex(slot);
+            for (int i = 0; i < list.Count; i++)
+                if (match(state, list[i])) return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -1230,7 +1273,7 @@ public enum BedRescueNote : byte
 public sealed class AiMind
 {
     /// <summary>
-    /// Notifies the character table when this mind gains or loses a possible operator or gunner post.
+    /// Notifies the character table when a goal or post changes one of its sweep columns.
     /// </summary>
     internal event Action<ColdColumn>? PostChanged;
 
@@ -1254,10 +1297,25 @@ public sealed class AiMind
         set
         {
             if (ReferenceEquals(field, value)) return;
+
+            bool patrol = PatrolGoal;
+            if (Squad.Ai is { } board && (Crowds(field) || Crowds(value))) board.CrowdMoved = true;
             field = value;
+
             PostChanged?.Invoke(ColdColumn.FollowMeDirty);
+            if (patrol != PatrolGoal) PostChanged?.Invoke(ColdColumn.Patrol);
         }
     }
+
+    /// <summary>
+    /// Whether this mind acts a patrol goal, even while waiting for its first point.
+    /// </summary>
+    internal bool PatrolGoal => Goal is { Task.Type: TaskType.Patrol };
+
+    /// <summary>
+    /// Whether a goal's score falls with each squad mate on it.
+    /// </summary>
+    static bool Crowds(AiGoal? goal) => goal is not null && TaskProfiles.Of(goal.Task.Type).Crowd != 1;
 
     /// <summary>
     /// The current goal's held score: the type it was scored for and the score its last think gave it after the desire filters' held-score asks

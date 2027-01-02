@@ -205,7 +205,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     static readonly HashSet<string> WarmPowerMethods = new(StringComparer.Ordinal)
     {
         "PowerTick", "FormGrids", "CountOccupants", "JoinGrids", "FindGridRows", "GridRowOf", "KnownPowerTown", "KnownGrid",
-        "PowerModeOf", "RegisterInGrid", "JoinGridStatePass", "JoinGridState", "ShareTowns", "NpcGeneration", "Share", "ConsumerOrder",
+        "PowerModeOf", "RegisterInGrid", "JoinGridStatePass", "JoinGridState", "ShareTowns", "NpcGeneration",
+        "ShareGrids", "ShareGrid", "Share", "MeasureGrid", "SetGridLoads", "ConsumerOrder",
         "ShareOut", "TopUpFromBatteries", "RecordPseudoGrants", "ChargeFromSurplus", "ChargeBatteries", "BurnGenerators", "PowerStatePass",
         "PowerState", "GridFlows", "PanelPower", "Wanted", "Users", "Satisfaction", "Efficiency", "TownHasPower", "HasPower", "Output",
         "Capacity", "Rated", "NpcOutput", "NpcOutputNow", "FillNpcDraws", "LayoutOutput", "AddTownlessDraws",
@@ -264,17 +265,15 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         bool hadDemand1 = _pseudoByDemand.TryGetValue((dummyGrid, 1f), out float prevDemand1);
         bool hadDemand2 = _pseudoByDemand.TryGetValue((dummyGrid, 2f), out float prevDemand2);
 
-        _npcDrawScratch.Add(new PseudoDraw(dummyKey, 1f, true));
-        _npcDrawScratch.Add(new PseudoDraw(dummyKey, 2f, false));
-        var order = ConsumerOrder(_shareConsumers, _npcDrawScratch);
+        var grid = new PowerGrid(dummyGrid);
+        grid.Draws.Add(new PseudoDraw(dummyKey, 1f, true));
+        grid.Draws.Add(new PseudoDraw(dummyKey, 2f, false));
+        var order = ConsumerOrder(grid);
         float supply = 1;
         int @short = ShareOut(order, ref supply);
         float bat = 1;
         TopUpFromBatteries(order, ref bat, @short);
-        RecordPseudoGrants(dummyGrid, _npcDrawScratch);
-        _npcDrawScratch.Clear();
-        _npcSort.Clear();
-        _shareOrder.Clear();
+        RecordPseudoGrants(dummyGrid, grid.Draws);
 
         if (hadGrant) _pseudoGrants[dummyKey] = prevGrant;
         else _pseudoGrants.Remove(dummyKey);
@@ -309,14 +308,29 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     (World? World, long Sites, long Machines) _settledSites;
 
     /// <summary>
-    /// The world, building registry revision, machine removal count and human faction count of the last pass of <see cref="Sync"/>'s site creation
-    /// scan (no world: none yet). While all four stand, no site can newly qualify for a machine.
+    /// The inputs that trigger a creation pass and the roster version at that pass. Reindexing factions can change eligibility even if the
+    /// number of factions stays the same, so the next pass then needs every site.
     /// </summary>
-    (World? World, long Buildings, long MachineRemovals, int Factions) _syncedBuildings;
+    (World? World, long Buildings, long MachineRemovals, int Factions, int Roster) _syncedBuildings;
+
+    /// <summary>
+    /// Structural edits since the last building revision processed by the machine creation pass.
+    /// </summary>
+    readonly SiteChanges _machineSites = new();
+
+    /// <summary>
+    /// Machines to check for swaps and removals after a local change, sorted back into machine order.
+    /// </summary>
+    readonly List<Machine> _changedMachines = [];
+
+    /// <summary>
+    /// A pending rock can appear without advancing any revision. Include it in the next pass even when only unrelated buildings changed.
+    /// </summary>
+    readonly List<string> _pendingMachineSites = [];
 
     /// <summary>
     /// Per-slot cache of <see cref="AtSite"/> within a tick, so an operator that did not move between <see cref="Schedule"/> and
-    /// <see cref="SlowWorld"/> reuses its arrival answer without running <see cref="UseNodeMarker"/> and <see cref="SameRoom"/> twice.
+    /// <see cref="SlowWorld"/> reuses its arrival answer without running <see cref="UseNodeMarker"/> and <see cref="InWorkRoom"/> twice.
     /// </summary>
     (long Tick, Vector3 Position, ushort MoveFlag, string? Site, bool Result)[] _atSiteCache = [];
 
@@ -371,8 +385,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             float fertility = _resources.Value(MachineData.GroundResource, p.X, p.Y, p.Z);
             if (fertility == 0 && !world.Players.IsPlayed(site.Owner)) fertility = 0.5f;
             m.Yield = farm.FertilityFactor(fertility);
-            SetCover(world, m, site);   // the power tick keeps it
-            m.CropMatch = _resources.CropMatch(farm, p.X, p.Z, InBuilding(data, site));
+            SetCover(world, m, site);   // the power tick keeps it, and the crop match with it
+            m.CropMatch = CropMatch(m, farm, site);
             m.WaterRate = farm.ConsumptionRate / MachineData.DaySeconds * _resources.WaterUsage(p.X, p.Z);
             Replant(world, m);
         }
@@ -394,28 +408,12 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// </summary>
     void Sync(World world)
     {
-        var reg = world.Buildings;
-        int factions = world.Players.Factions.Count;
-        if (_syncedBuildings != (world, reg.Revision, world.Machines.Removals, factions))
-        {
-            foreach (var site in reg.All)
-            {
-                if (site.WallParent is null && world.Machines.Find(site.Id) is null && Data(site.Record) is { } data
-                    && GetsMachine(world, site, data))
-                {
-                    if (site.Complete) Ensure(world, site);
-                    else if (PanelsUnfinished(data)) Unfinished(world, site);
-                }
-            }
-
-            _syncedBuildings = (world, reg.Revision, world.Machines.Removals, factions);
-        }
-
+        var candidates = SyncBuildings(world);
         if (world.Machines.Count == 0 || SitesSettled(world)) return;
 
         // One pass finds both the swapped and the gone machines; only a rebuild in between makes the gone ones worth finding again.
         long stamp = SiteStamp(world);
-        var (swapped, gone) = SwappedAndGone(world);
+        var (swapped, gone) = SwappedAndGone(world, candidates);
         if (swapped is null && gone is null)
         {
             Settle(world, stamp);
@@ -439,6 +437,55 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     }
 
     /// <summary>
+    /// Creates machines in building order and selects the machines to check. A removal or a new human faction can make an unchanged site eligible.
+    /// The journal advances only on a building revision so edits made since the last revision survive an intervening faction scan.
+    /// </summary>
+    IReadOnlyList<Machine> SyncBuildings(World world)
+    {
+        var reg = world.Buildings;
+        var machines = world.Machines;
+        int factions = world.Players.Factions.Count;
+        var previous = _syncedBuildings;
+        bool revision = previous.World != world || previous.Buildings != reg.Revision;
+        bool sameSet = previous.MachineRemovals == machines.Removals && previous.Factions == factions;
+        if (!revision && sameSet) return machines.All;
+
+        bool local = revision && _machineSites.Read(reg, _pendingMachineSites)
+            && previous.World == world && sameSet && previous.Roster == world.Players.Version;
+
+        // Only a previously clean machine set can be checked locally. Any fixture or own-site change needs a full pass too.
+        long stamp = SiteStamp(world);
+        long previousStamp = stamp - reg.Revision + previous.Buildings;
+        bool settled = local && _settledSites == (world, previousStamp, machines.Revision);
+
+        foreach (var site in local ? _machineSites.Sites : reg.All) EnsureBuilding(world, site);
+
+        _syncedBuildings = (world, reg.Revision, machines.Removals, factions, world.Players.Version);
+        if (!settled || SiteStamp(world) != stamp) return machines.All;
+
+        _changedMachines.Clear();
+        foreach (string id in _machineSites.Ids)
+        {
+            if (machines.Find(id) is { } machine) _changedMachines.Add(machine);
+        }
+
+        _changedMachines.Sort(static (a, b) => a.ListIndex.CompareTo(b.ListIndex));
+        return _changedMachines;
+    }
+
+    /// <summary>
+    /// Adds the machine of one eligible site, including the switched-off panels of unfinished power buildings.
+    /// </summary>
+    void EnsureBuilding(World world, BuildSite site)
+    {
+        if (site.WallParent is not null || world.Machines.Find(site.Id) is not null) return;
+        if (Data(site.Record) is not { } data || !GetsMachine(world, site, data)) return;
+
+        if (site.Complete) Ensure(world, site);
+        else if (PanelsUnfinished(data)) Unfinished(world, site);
+    }
+
+    /// <summary>
     /// Whether a site gets a machine without anybody using it: a human faction's always; one the level editor placed as a town's
     /// (<see cref="BuildSite.TownBuilt"/>) when it is part of the power frame, which registers a building whatever its owner (the power switch
     /// <c>FUN_1402973f0</c> and the registration <c>FUN_14092da80</c>, <b>Verified</b>). A town's consumer that holds goods is left out (engine
@@ -452,13 +499,15 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// The machines whose site now stands as another building (not a rock), with that site, and the machines whose site is gone
     /// (<see cref="Gone"/>), each site resolved once; null for none.
     /// </summary>
-    (List<(Machine, BuildSite)>? Swapped, List<Machine>? Gone) SwappedAndGone(World world)
+    (List<(Machine, BuildSite)>? Swapped, List<Machine>? Gone) SwappedAndGone(World world, IReadOnlyList<Machine> candidates)
     {
         List<(Machine, BuildSite)>? swapped = null;
         List<Machine>? gone = null;
-        foreach (var m in world.Machines.All)
+        _pendingMachineSites.Clear();
+        foreach (var m in candidates)
         {
             var site = Site(world, m);
+            if (RockPending(m.Site)) _pendingMachineSites.Add(m.Site);
             if (site is { } s && s.Record != m.Data.Id && !IsNatural(s.Id)) (swapped ??= []).Add((m, s));
             if (Gone(m, site)) (gone ??= []).Add(m);
         }
@@ -650,12 +699,6 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     public const string TurretClip = "combatstance";
 
     /// <summary>
-    /// How far from a point <see cref="SameRoom"/> looks for the walkable face under it (engine choice: a worker or a node stands on one).
-    /// </summary>
-    const float RoomFaceReach = 10;
-
-
-    /// <summary>
     /// Applies the player's commands: operating, turret and prospecting orders, the job lists, putting into and taking out of machines, research,
     /// crafts, power and furnaces, the camera focus.
     /// </summary>
@@ -691,7 +734,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
                             break;
                         }
 
-                        if (!(machine.Data.Operable || machine.Data.IsTraining || IsSeat(machine))) break;
+                        if (!(machine.Data.Operable || machine.Data.IsTraining || IsSeat(machine) || IsShopCounter(machine))) break;
                         var row = OperateRow(machine);
                         foreach (var id in world.Ordered(order, order.Characters))
                         {
@@ -850,7 +893,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             return OrderCheck.Blocked(JobStuck.StateLine(StateType.MachineHasEmptyInputs));
         if (OperatesAt(cold, id, m)) return OrderCheck.Run;
         if (order.Row == TaskType.UseTurret ? !AbleToMan(cold) : !Able(cold)) return OrderCheck.Blocked();
-        if ((IsSeat(m) && !world.Furniture.IsSharedSeat(site.Record) && SeatOccupied(world, site)) || OperatorsOf(world, id) >= m.Data.MaxOperators
+        int maxOperators = IsShopCounter(m) ? 1 : m.Data.MaxOperators;
+        if ((IsSeat(m) && !world.Furniture.IsSharedSeat(site.Record) && SeatOccupied(world, site)) || OperatorsOf(world, id) >= maxOperators
             || !HasFurnitureSpot(world, slot, site, m))
             return OrderCheck.Blocked($"{world.ShownName("place", site.Record, site.Name)} is already in use.", posted: true);
         return Unpowered(world, order, site, m) ? OrderCheck.Blocked(Loc.Tr("It needs electricity.")) : OrderCheck.Run;
@@ -941,7 +985,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// <summary>
     /// Where a character at <paramref name="from"/> walks to for a machine, and the height of the floor it walks on: a turret's gunner spot
     /// (<see cref="Ai.AiSystem.TurretSpot"/>); a rock's walk point on the walker's side (<see cref="RockGoal"/>); else the spot on the machine's
-    /// floor within its use range nearest the walker (<see cref="SiteReach.WorkSpot"/>), which <see cref="AtSite"/> then passes: furniture cuts a
+    /// floor within its use range nearest the walker (<see cref="SiteReach.SpotOrGround"/>), which <see cref="AtSite"/> then passes: furniture cuts a
     /// hole in the floor's navmesh, and a walk to the place itself could end on a stair beside it, short of the height test.
     /// </summary>
     Vector3 GoalOf(World world, BuildSite site, Machine m, Vector3 from)
@@ -954,26 +998,30 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         }
 
         if (_naturalBounds.ContainsKey(site.Id)) return RockGoal(world.Walkability, site.Position, from);
+        if (IsShopCounter(m)) return ShopCounterPose(world, site).Position;
 
         float limit = SiteReach.HeightLimit(world.Fixtures.DoorsByBuilding[site.Id].Any(), SiteReach.InBuilding(site));
         if (UseNodeMarker(world, site, from, limit) is { } node) return node;
 
-        bool InRoom(Vector3 at) => world.Sight.InRoomOfSite(site, world.Sight.PlaceAt(at));
-        return SiteReach.WorkSpot(world.Walkability, Settings.EdgeGap, site, site.Position.Y, limit, m.Data.UseRange, from, InRoom);
+        return SiteReach.SpotOrGround(world.Walkability, Settings.EdgeGap, site, site.Position.Y, limit, m.Data.UseRange, from,
+            world.Sight.InRoomOfSite(site), SiteReach.OutdoorSite(world, site));
     }
 
     /// <summary>
     /// A machine's position marker (<c>Building::getPositionMarker</c>, docs/game/buildings-production.md "Work distance"): of two or more use nodes,
-    /// the one nearest <paramref name="from"/> that a worker can stand on at the machine's floor (within <paramref name="heightLimit"/> of it); null
-    /// with fewer than two (the original takes the construction position) or when none can be stood on (engine choice, for the original's bad-node
-    /// map, which skips a node a walk to which proved impossible), and the footprint's rule then stands. Asked by <see cref="AtSite"/> for each
-    /// operator every tick and by <see cref="GoalOf"/>: a few node transforms and usually one surface test, nothing allocated.
+    /// the one nearest <paramref name="from"/> that a worker can stand on at the machine's floor (within <paramref name="heightLimit"/> of it), or
+    /// for one outdoors (<see cref="SiteReach.OutdoorSite"/>) on the ground at the node, whatever its height (a Wind Pump's origin lies 120 over the
+    /// ground, #4289);
+    /// null with fewer than two (the original takes the construction position) or when none can be stood on (engine choice, for the original's
+    /// bad-node map, which skips a node a walk to which proved impossible), and the footprint's rule then stands. Asked by <see cref="AtSite"/> for
+    /// each operator every tick and by <see cref="GoalOf"/>: a few node transforms and usually one surface test, nothing allocated.
     /// </summary>
     Vector3? UseNodeMarker(World world, BuildSite site, Vector3 from, float heightLimit)
     {
         var nodes = world.Furniture.NodesOf(_db, site.Record);
         if (nodes.Length < 2) return null;
 
+        bool? outdoors = null;
         Span<bool> refused = nodes.Length <= 256 ? stackalloc bool[nodes.Length] : new bool[nodes.Length];
         for (int tries = 0; tries < nodes.Length; tries++)
         {
@@ -990,21 +1038,17 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             if (best < 0) return null;
 
             var at = site.Position + Vector3.Transform(nodes[best].At, site.Rotation);
-            if (SiteReach.OnFloor(world.Walkability, at.X, at.Z, site.Position.Y, heightLimit, out float y))
+            if (SiteReach.OnFloor(world.Walkability, at.X, at.Z, site.Position.Y, heightLimit, out float y)) return new Vector3(at.X, y, at.Z);
+
+            float ground = world.Walkability.GroundHeight(at.X, at.Z, at.Y);
+            if ((outdoors ??= SiteReach.OutdoorSite(world, site)) && SiteReach.OnFloor(world.Walkability, at.X, at.Z, ground, heightLimit, out y))
                 return new Vector3(at.X, y, at.Z);
+
             refused[best] = true;
         }
 
         return null;
     }
-
-    /// <summary>
-    /// Whether <paramref name="a"/> and <paramref name="b"/> stand on the same building's interior navmesh, or both outside any
-    /// (<see cref="IWalkability.InteriorNear"/>). Two closest-face queries, asked by <see cref="AtSite"/> only for a machine inside a building once
-    /// the worker is within its reach.
-    /// </summary>
-    static bool SameRoom(IWalkability walk, Vector3 a, Vector3 b) =>
-        string.Equals(walk.InteriorNear(a, RoomFaceReach), walk.InteriorNear(b, RoomFaceReach), StringComparison.Ordinal);
 
     /// <summary>
     /// Where a rock's operator at <paramref name="from"/> walks to (<c>getPosWithinChoppingRange</c> <c>FUN_14059bf30</c>, the foliage branch,
@@ -1073,7 +1117,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// </summary>
     int OperatorsOf(World world, string site)
     {
-        if (_roundOperators is { } counts && DummyAt(world, site) is null) return counts.GetValueOrDefault(site);
+        if (_roundOperators is { } counts && DummyAt(world, site) is null) return counts.Count(site);
 
         return CountOperators(world, site);
     }
@@ -1146,14 +1190,17 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// Whether a resident stands at layout piece workstation <paramref name="site"/> pretend-operating it (<see cref="HomePretenders"/>).
     /// </summary>
     static bool PretendsAtPiece(in CharacterHot n, CharacterCold cold, string site) =>
-        IsTownWork(site)
-        && cold.Ai is
+        IsTownWork(site) && PretendPiece(in n, cold) is { } piece && site.AsSpan(TownWorkPrefix.Length).SequenceEqual(piece);
+
+    /// <summary>
+    /// Unprefixed key of the layout workstation the resident pretends to operate, if any.
+    /// </summary>
+    static string? PretendPiece(in CharacterHot n, CharacterCold cold) =>
+        (CharacterTask)n.Task == CharacterTask.Idle && cold.Ai is
         {
             PretendAt: { Kind: Meitou.Data.World.HomeSpotKind.Workstation, Piece: { } piece },
             Behaviour: Ai.AiBehaviour.Sit or Ai.AiBehaviour.Relax,
-        }
-        && (CharacterTask)n.Task == CharacterTask.Idle
-        && site.AsSpan(TownWorkPrefix.Length).SequenceEqual(piece);
+        } ? piece : null;
 
     /// <summary>
     /// Whether a character on the operate task works machine <paramref name="m"/> at <paramref name="site"/> (<see cref="OperatesAt"/>); null
@@ -1247,6 +1294,17 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     }
 
     /// <summary>
+    /// The crop match of <paramref name="farm"/>, machine <paramref name="m"/>'s, at <paramref name="site"/>: full for interior furniture in or on a
+    /// building (<see cref="InBuilding"/>), and closed in by a code mod (<see cref="Machine.Indoors"/>, which <see cref="SetCover"/> set); else the
+    /// biome's. Any thread.
+    /// </summary>
+    float CropMatch(Machine m, FarmData farm, BuildSite? site)
+    {
+        bool inside = InBuilding(m.Data, site) || m.Data.InteriorFurniture && m.Indoors;
+        return _resources.CropMatch(farm, m.Position.X, m.Position.Z, inside);
+    }
+
+    /// <summary>
     /// Whether a machine of <paramref name="data"/> goes by its cover: a light by day, a farm's and a rain collector's rain. A wind generator asks
     /// with its wind (<see cref="WindSpeedAt"/>).
     /// </summary>
@@ -1316,8 +1374,61 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         // where the original's iron miner arrives by that use range (50, doubled once stopped).
         if (_naturalBounds.TryGetValue(site.Id, out var rock))
             return SiteReach.Within(n, rock.Gap(n.Position), RockReach) || AtRockWalkEnd(n, site);
+        if (IsShopCounter(m)) return AtShopCounter(world, slot, in n, site);
 
         return AtMachine(world, n, site, m, slot);
+    }
+
+    /// <summary>
+    /// Standing offset (world units) behind a player shop counter (<c>3469-otto.mod</c>, verified against <c>interiors.level</c>
+    /// <c>Node Shopkeeper</c> placements on the local <c>-Z</c> side while customer stools stand on <c>+Z</c>).
+    /// </summary>
+    const float ShopCounterClerkOffset = 9.0f;
+
+    /// <summary>
+    /// Stopped arrival tolerance (world units) when a character finishes walking to a shop counter's clerk spot.
+    /// </summary>
+    const float ShopCounterStoppedReach = 4.5f;
+
+    /// <summary>
+    /// Whether <paramref name="m"/> is a shop counter (<see cref="TownBuildings.ShopFunction"/>).
+    /// </summary>
+    static bool IsShopCounter(Machine m) => m.Data.Function == Meitou.Data.World.TownBuildings.ShopFunction;
+
+    /// <summary>
+    /// Standing position and outward facing yaw for a character manning shop counter <paramref name="site"/>: prefers the rear (<c>-Z</c>) side
+    /// facing <c>+Z</c>, falling back to the <c>+Z</c> side facing <c>-Z</c> when the rear side is off the walkable floor (e.g. flush against a wall).
+    /// </summary>
+    static (Vector3 Position, float Yaw) ShopCounterPose(World world, BuildSite site)
+    {
+        var q = site.Rotation.LengthSquared() > 1e-6f ? Quaternion.Normalize(site.Rotation) : Quaternion.Identity;
+        float forwardYaw = Meitou.Data.World.TownBuildings.YawOf(site.Rotation);
+        float limit = SiteReach.HeightLimit(door: false, SiteReach.InBuilding(site));
+
+        var backRaw = site.Position + Vector3.Transform(new Vector3(0f, 0f, -ShopCounterClerkOffset), q);
+        if (SiteReach.OnFloor(world.Walkability, backRaw.X, backRaw.Z, site.Position.Y, limit, out float backY))
+            return (new Vector3(backRaw.X, backY, backRaw.Z), forwardYaw);
+
+        var frontRaw = site.Position + Vector3.Transform(new Vector3(0f, 0f, ShopCounterClerkOffset), q);
+        if (SiteReach.OnFloor(world.Walkability, frontRaw.X, frontRaw.Z, site.Position.Y, limit, out float frontY))
+            return (new Vector3(frontRaw.X, frontY, frontRaw.Z), MathF.IEEERemainder(forwardYaw + MathF.PI, MathF.Tau));
+
+        return (new Vector3(backRaw.X, SpotHeight(world, site, backRaw), backRaw.Z), forwardYaw);
+    }
+
+    /// <summary>
+    /// Whether operator <paramref name="n"/> stands at shop counter <paramref name="site"/>'s clerk spot on the right floor and in the same room.
+    /// </summary>
+    static bool AtShopCounter(World world, int slot, in CharacterHot n, BuildSite site)
+    {
+        var (spot, _) = ShopCounterPose(world, site);
+        if (!SiteReach.SameFloorOutdoors(world, slot, n, site) && !SiteReach.AtHeight(n, site, spot.Y, door: false)) return false;
+        if (SiteReach.InBuilding(site) && !InWorkRoom(world, site, n.Position, spot, out _)) return false;
+
+        float gap = Gap(n.Position, spot);
+        if (gap <= DirectSpotReach) return true;
+
+        return (n.Flags & (ushort)MoveFlags.OnItsWay) == 0 && gap <= ShopCounterStoppedReach;
     }
 
     /// <summary>
@@ -1328,7 +1439,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         // The machine's use range (UseableStuff::getReachRange): from its position marker when it has use nodes (FUN_14059c6d0: the X/Z distance to
         // getPositionMarker), and for one inside a building from the same building's floor as that node (engine choice: the original's worker
         // pressed against the outside of a wall walked round through the door to a bench against the wall's inside, though within reach of its
-        // node, #1180); else from its footprint, which stands in for the original's touching the building.
+        // node, #1180); else from its footprint, which stands in for the original's touching the building, also never through a wall: the original
+        // has one arrival rule for a bench and a storage (each Building slot FUN_14059c6d0 asks is the same function for both).
         bool door = world.Fixtures.DoorsByBuilding[site.Id].Any();
         bool inside = SiteReach.InBuilding(site);
         var arrival = _arrivals.Check(world, slot, n, site, m, door, inside);
@@ -1337,19 +1449,28 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         if (UseNodeMarker(world, site, n.Position, SiteReach.HeightLimit(door, inside)) is { } marker)
         {
             if (!SiteReach.Within(n, Gap(n.Position, marker), m.Data.UseRange)) return false;
-            if (!SiteReach.AtHeight(n, site, door)) return false;
-            if (inside && !SameRoom(world.Walkability, n.Position, marker)) return false;
+            if (!SiteReach.AtHeight(n, site, marker.Y, door) && !OnGroundOf(world, slot, n, site)) return false;
+            bool usedRoomMap = false;
+            if (inside && !InWorkRoom(world, site, n.Position, marker, out usedRoomMap)) return false;
 
-            _arrivals.Remember(arrival, marker);
+            // The room map can change without a navmesh revision, including when the room first loads (#4605).
+            if (!usedRoomMap) _arrivals.Remember(arrival, marker);
             return true;
         }
 
         // The footprint hull only from the site's room (Perception.SightMap.InRoomOfSite, #2038).
         bool inRoom = world.Sight.InRoomOfSite(site, world.Sight.PlaceAt(n.Position));
         float gap = inRoom ? GapTo(site, n.Position) : SiteReach.Gap(null, site, n.Position);
-        if (!SiteReach.Within(n, gap, m.Data.UseRange)) return false;
-        return SiteReach.AtHeight(n, site, door) || OffFloor(world, n, site);
+        if (!SiteReach.Within(n, gap, m.Data.UseRange) || !inRoom && SiteReach.ThroughWall(world, site, n.Position)) return false;
+        return SiteReach.AtHeight(n, site, door) || OnGroundOf(world, slot, n, site) || OffFloor(world, n, site);
     }
+
+    /// <summary>
+    /// Whether the worker is outdoors at a machine that stands outdoors too, so on its floor whatever the height
+    /// (<see cref="SiteReach.SameFloorOutdoors"/>, <see cref="SiteReach.OutdoorSite"/>). Asked only once the height test has failed.
+    /// </summary>
+    static bool OnGroundOf(World world, int slot, in CharacterHot n, BuildSite site) =>
+        SiteReach.SameFloorOutdoors(world, slot, n, site) && SiteReach.OutdoorSite(world, site);
 
     /// <summary>
     /// Whether a rock's operator stands stopped within <see cref="RockApproach"/> of the rock's position in X/Z, plus <see cref="RockReach"/> for the
@@ -1531,14 +1652,15 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         }
         else if (TryOwnSpot(world, slot, site, m, out var spot, out bool registered, claim: true))
         {
-            if (!AtWork(world, slot, in n, cold, site, m, in spot)) WalkToSite(ref n, cold, site, spot.At);
+            if (!SetsOutFirst(world, slot, cold, n.Position, site, m, autoHaul) && !AtWork(world, slot, in n, cold, site, m, in spot))
+                WalkToSite(ref n, cold, site, spot.At);
         }
         else if (registered)
         {
             End(world, slot);
             return;
         }
-        else if (!AtSite(world, n, site, m))
+        else if (!SetsOutFirst(world, slot, cold, n.Position, site, m, autoHaul) && !AtSite(world, n, site, m))
         {
             WalkToSite(ref n, cold, site, GoalOf(world, site, m, n.Position));
         }
@@ -1687,7 +1809,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         }
 
         if ((n.Flags & path) != 0) return;
-        if (cold.PathFailed)
+        if (cold.PathFailed || WalkEndedShort(in n, cold, m))
         {
             Impossible(world, i, cold, site);
             return;
@@ -1699,6 +1821,15 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         n.Mode = MoveStart.Start(cold);
         n.TaskTime = PursuitSystem.RepathSeconds;
     }
+
+    /// <summary>
+    /// Whether the walk of an implicit sitter (275) followed its path to the end and stands short of the seat, which nothing leads to: impossible as
+    /// one with no path is (<c>FUN_14059c6d0</c>, <b>Verified</b>), so it takes another seat instead of standing there. Not one held at a
+    /// locked door on its way (<see cref="MoveFlags.OnItsWay"/>).
+    /// </summary>
+    static bool WalkEndedShort(in CharacterHot n, CharacterCold cold, Machine m) =>
+        IsSeat(m) && cold.OperateWalkSent && (n.Flags & (ushort)MoveFlags.OnItsWay) == 0
+        && cold.Running is { Implicit: true, Row: TaskType.SitAround };
 
     /// <summary>
     /// Finds a turret's gunner spot for its operator's walk the first time, and again while the one found lay on the open-ground stand-in of a zone
@@ -1973,11 +2104,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         {
             if (m.Burning && IsLiveComplete(world, m, ref site, ref live, ref checkedLive)) FurnaceStep(world, m, dt);
 
-            float metal = FurnaceMetal(m.Storage!);
-            if (metal == m.Metal) return;
-
-            m.Metal = metal;
-            world.Machines.Touch();
+            KeepMetal(world, m, m.Storage!);
         }
     }
 
@@ -2088,8 +2215,9 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             if (!AtSiteCached(world, i, n, haul.Site, haul.Machine)) return;
 
             // The walk stops at the storage, as a hauler's does (StopWalk), so the walk back starts after the beat.
-            HaulAt(world, cold, n.Position, m, haul.Machine);
+            bool empty = HaulAt(world, cold, n.Position, site, m, haul.Machine);
             StopWalk(ref n, cold);
+            if (empty) FetchElsewhere(world, i, cold, n.Position, site, m);
             return;
         }
 
@@ -2179,7 +2307,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         site.Owner = cold.Faction;
         site.Town = NearestOwnTown(world, cold, new Vector2(site.Position.X, site.Position.Z));
         _workedRocks[site.Id] = site;
-        world.Buildings.MachineAccessChanged();
+        world.Buildings.RockClaimed();
     }
 
     /// <summary>
@@ -2220,9 +2348,26 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
             return true;
         }
 
-        // A chair or throne (an order or an implicit job): sat on, no work; its stat used trains as at any machine (mods' gym seats).
+        // A chair, throne, or shop counter: no machine work.
         if (!m.Data.Operable)
         {
+            if (IsShopCounter(m))
+            {
+                if (m.Operators >= 1)
+                {
+                    End(world, i);
+                    return true;
+                }
+
+                var (clerkPos, clerkYaw) = ShopCounterPose(world, site);
+                if (Gap(n.Position, clerkPos) <= DirectSpotReach) n.Position = clerkPos;
+                n.Velocity = default;
+                n.Yaw = clerkYaw;
+                cold.OperateToolHeld = false;
+                CountOperators(m, m.Operators + 1);
+                return true;
+            }
+
             if (IsSeat(m) && spot is null && SeatOccupied(world, site))
             {
                 End(world, i);
@@ -2293,7 +2438,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     }
 
     /// <summary>
-    /// Works the machine at the operator's skill (<see cref="WorkStep"/>); then the operating XP (at a farm, only while harvesting or clearing).
+    /// Works the machine at the operator's skill (<see cref="WorkStep"/>), then awards operating XP while <see cref="WorkStep"/> operated.
     /// </summary>
     void WorkMachine(World world, int i, ref CharacterHot n, CharacterCold cold, BuildSite site, Machine m, float dt, int[] contributions,
         WorkSpot? spot)
@@ -2310,7 +2455,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         CountOperators(m, m.Operators + 1);
         cold.Operating = WorkStep(world, i, cold, m, dt, contributions);
         cold.OperateClipStart = spot is not null && cold.Operating ? world.Furniture.ClipClock(world, site.Id, site.Record) : null;
-        if (m.Farm is null || cold.Operating) OperatingXp(world, cold, m.Data.Stat, dt);
+        if (cold.Operating) OperatingXp(world, cold, m.Data.Stat, dt);
     }
 
     /// <summary>
@@ -2772,8 +2917,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// </summary>
     internal static bool FarmNeedsNoWork(Machine m)
     {
-        if (m.Farm is not { } f) return false;
-        if (f.Harvested < f.Plants.Length && (f.Death >= m.Data.Farm!.DeathThreshold || f.Growth >= 1)) return false;
+        if (m.Farm is null || m.CropDue) return false;
 
         return !m.HasEmptyInputs;
     }
@@ -2872,19 +3016,29 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     const int ResearchRefreshTicks = 30;
 
     /// <summary>
-    /// Batch number <see cref="_batchFocusZones"/> and <see cref="_batchBenches"/> were built for.
+    /// Batch number <see cref="_batchFocusZones"/> and <see cref="_batchBenches"/> were prepared for.
     /// </summary>
     long _researchBatch;
 
     /// <summary>
-    /// Per-faction seat focus zones built once per <see cref="World.ViewBatch"/> on servers.
+    /// Per-faction seat focus zones built once per <see cref="World.ViewBatch"/> on servers. Reuse each ordinal's list across captures.
     /// </summary>
     readonly Dictionary<int, List<Meitou.Data.World.ZoneCoordinate>> _batchFocusZones = [];
 
     /// <summary>
-    /// Per-faction research benches built once per <see cref="World.ViewBatch"/>.
+    /// Research benches grouped by their owner's ordinal, in machine order. Their stock and the seats' focus zones are read separately.
     /// </summary>
     readonly Dictionary<int, List<Machine>> _batchBenches = [];
+
+    /// <summary>
+    /// The inputs to bench ownership for registered sites. A layout edit includes a change of owner or completion.
+    /// </summary>
+    (long World, long Machines, long Layout, int Roster) _benchStamp;
+
+    /// <summary>
+    /// Benches without a registered building, including sites still to be resolved. Their owner is checked on every batch.
+    /// </summary>
+    readonly List<(Machine Bench, PlayerFaction? Owner)> _otherBenches = [];
 
     /// <summary>
     /// The research facts of the record <paramref name="id"/> (null: not research), cached.
@@ -2967,9 +3121,9 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
 
     /// <summary>
     /// Where the queue entry at <paramref name="index"/> stands after the entry at <paramref name="from"/> is taken out and put back at
-    /// <paramref name="to"/> (<see cref="ResearchState.Move"/>).
+    /// <paramref name="to"/> (<see cref="ResearchState.Move"/>). The one place for it: a client's echo of the move asks here too.
     /// </summary>
-    static int IndexAfterMove(int index, int from, int to)
+    public static int IndexAfterMove(int index, int from, int to)
     {
         if (index == from) return to;
         if (from < to && index > from && index <= to) return index - 1;
@@ -3233,22 +3387,23 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         while (_heldOutposts.Count <= maxOrdinal) _heldOutposts.Add(new HeldOutpostViews());
         while (_ownedTowns.Count <= maxOrdinal) _ownedTowns.Add(new OwnedTownViews());
 
-        PrepareOutposts(world, maxOrdinal);
+        PrepareOutposts(world, factions);
         for (int i = 0; i < factions.Count; i++) PrepareUnframedPower(world, factions[i]);
     }
 
     /// <summary>
-    /// Makes the shared outpost list (<see cref="OutpostView"/>) when a faction up to <paramref name="maxOrdinal"/> holds a house in another's
-    /// outpost or looks for one now, and the plots' outposts for the looks that are due.
+    /// Prepares the shared outpost list for factions in this batch that hold a plot or are due to look for one. Unused ordinal slots have
+    /// never looked and would otherwise trigger a refresh on every send.
     /// </summary>
-    void PrepareOutposts(World world, int maxOrdinal)
+    void PrepareOutposts(World world, IReadOnlyList<PlayerFaction> factions)
     {
         bool look = false;
         bool held = false;
-        for (int i = 0; i <= maxOrdinal; i++)
+        for (int i = 0; i < factions.Count; i++)
         {
-            look |= _heldOutposts[i].NeedsLook(world);
-            held |= _heldOutposts[i].HoldsAny;
+            var views = _heldOutposts[factions[i].Ordinal];
+            look |= views.NeedsLook(world);
+            held |= views.HoldsAny;
         }
 
         _plotOutposts.Step(world);
@@ -3265,29 +3420,59 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         if (world.ViewBatch.Holds(_researchBatch)) return;
 
         _researchBatch = world.ViewBatch.Current;
-        _batchFocusZones.Clear();
-        _batchBenches.Clear();
+        GroupBenches(world);
+        foreach (var zones in _batchFocusZones.Values) zones.Clear();
 
-        if (world.Settings.Server is not null)
+        if (world.Settings.Server is null) return;
+
+        foreach (var seat in world.Players.Seats)
         {
-            foreach (var seat in world.Players.Seats)
-            {
-                if (seat.Id == 0 || seat.Away || !_seatFocus.TryGetValue(seat.Id, out var pos)) continue;
+            if (seat.Id == 0 || seat.Away || !_seatFocus.TryGetValue(seat.Id, out var pos)) continue;
 
-                var z = Meitou.Data.World.WorldLayout.ZoneOf(pos.X, pos.Z);
-                if (!_batchFocusZones.TryGetValue(seat.Faction.Ordinal, out var list))
-                    _batchFocusZones[seat.Faction.Ordinal] = list = [];
-                if (!list.Contains(z)) list.Add(z);
-            }
+            var z = Meitou.Data.World.WorldLayout.ZoneOf(pos.X, pos.Z);
+            if (!_batchFocusZones.TryGetValue(seat.Faction.Ordinal, out var list))
+                _batchFocusZones[seat.Faction.Ordinal] = list = [];
+
+            if (!list.Contains(z)) list.Add(z);
         }
+    }
 
+    /// <summary>
+    /// Reuses the grouping while the same complete benches belong to the same players.
+    /// </summary>
+    void GroupBenches(World world)
+    {
+        var stamp = (world.Epoch, world.Machines.Revision, world.Buildings.LayoutRevision, world.Players.Version);
+        if (_benchStamp == stamp && OtherBenchesMatch(world)) return;
+
+        _batchBenches.Clear();
+        _otherBenches.Clear();
         foreach (var m in world.Machines.ResearchBenches)
         {
-            if (m.Storage is null || BenchOwner(world, m) is not { } owner) continue;
+            if (m.Storage is null) continue;
+
+            var owner = BenchOwner(world, m);
+            if (RegisteredSite(world, m) is null) _otherBenches.Add((m, owner));
+            if (owner is null) continue;
 
             if (!_batchBenches.TryGetValue(owner.Ordinal, out var list)) _batchBenches[owner.Ordinal] = list = [];
             list.Add(m);
         }
+
+        _benchStamp = stamp;
+    }
+
+    /// <summary>
+    /// Whether each bench outside the building registry still has its previous owner.
+    /// </summary>
+    bool OtherBenchesMatch(World world)
+    {
+        foreach (var (bench, owner) in _otherBenches)
+        {
+            if (BenchOwner(world, bench) != owner) return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -3354,7 +3539,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         if (world.ViewBatch.Current != 0)
         {
             EnsureResearchBatch(world);
-            return _batchFocusZones.TryGetValue(faction.Ordinal, out var cached) ? cached : null;
+            return _batchFocusZones.TryGetValue(faction.Ordinal, out var cached) && cached.Count > 0 ? cached : null;
         }
 
         List<Meitou.Data.World.ZoneCoordinate>? zones = null;
@@ -3457,14 +3642,14 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         if (level > research.BenchLevel)
         {
             world.Post(faction, research.BenchLevel == 0
-                ? "Research needs a research bench."
-                : $"{ShownResearchName(r, times)} needs a level {level} research bench.");
+                ? Loc.Tr("Research needs a research bench.")
+                : Loc.Tr("{1} needs a level {2,num} research bench.", ShownResearchName(r, times), level));
             return;
         }
 
         if (!Affordable(world, faction, r))
         {
-            world.Post(faction, $"Not enough materials in the research benches for {ShownResearchName(r, times)}.");
+            world.Post(faction, Loc.Tr("Not enough materials in the research benches for {1}.", ShownResearchName(r, times)));
             return;
         }
 
@@ -3918,7 +4103,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// It is flagged for a site not the player's (the stealing test <c>FUN_140711740</c>), an imprisoned character, or a source standing in a town
     /// that restricts (<see cref="ItemMoveReach.Restricts"/>); then <see cref="ProductionSettings.TransferReach"/> of the footprint or
     /// <see cref="ContainerAccess.TradingRange"/> of the position, so a small storage is never stricter than the original (#505; engine reading of
-    /// the original's same place and floor, 60 or the bounds radius + 40). <paramref name="quiet"/> leaves the message out.
+    /// the original's same place and floor, 60 or the bounds radius + 40). A site rented out to another faction as an inn unit takes and gives
+    /// nothing, its landlord's own hands included (<see cref="InnRentals.IsBlockedFor"/>). <paramref name="quiet"/> leaves the message out.
     /// </summary>
     bool Near(World world, CharacterId who, BuildSite site, bool fromSite, out CharacterCold cold, bool quiet = false)
     {
@@ -3926,6 +4112,11 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         var table = world.Characters;
         if (!table.TryResolveNext(who, out int slot) || table.Cold(slot) is not { IsPlayer: true } c || c.Inventory is null) return false;
         cold = c;
+        if (world.Players.InnRentals.IsBlockedFor(site.Id, c.Faction))
+        {
+            if (!quiet) world.PostAbout(c, Loc.Tr("That storage is rented to another faction."));
+            return false;
+        }
 
         var at = table.Next[slot].Position;
         float centre = Vector2.Distance(new Vector2(at.X, at.Z), new Vector2(site.Position.X, site.Position.Z));
@@ -3978,8 +4169,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// Put an item into a container's grid (<see cref="ContainerAccess.ContainerFor"/>): at a free cell, or with X below 0 where it first fits
     /// (<see cref="PutInMachine.Count"/> units); a bag or limb item is refused like the machine's, and a bag holding items by a bag on the ground
     /// (the original refuses it only into a CONTAINER's inventory; a building's grid takes it). A worn item re-dresses the character, so a weapon
-    /// put away leaves its hand (#761). Any container takes it, a building shop's stock one too, whose goods it then joins, as the original
-    /// (docs/game/locks.md "Containers"); its stolen mark as <see cref="PutInGrid"/>.
+    /// put away leaves its hand (#761). Any container that takes the item (<see cref="ContainerAccess.Takes"/>) gets it, a building shop's stock one too,
+    /// whose goods it then joins, as the original (docs/game/locks.md "Containers"); its stolen mark as <see cref="PutInGrid"/>.
     /// </summary>
     void PutInContainer(World world, Locks.Fixture container, CharacterCold cold, PutInMachine put)
     {
@@ -3999,6 +4190,11 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         if (InventoryCommands.SlotRefusal(section, item) is { } refused)
         {
             if (refused.Length > 0) world.Post(put, refused);
+            return;
+        }
+        if (!ContainerAccess.Takes(world, _db, put.Site, container, item))
+        {
+            world.Post(put, "Invalid container type.");
             return;
         }
 
@@ -4070,10 +4266,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// </summary>
     void TakeFromContainer(World world, Locks.Fixture container, CharacterCold cold, TakeFromMachine take)
     {
-        if (world.Offline.Frozen(container.Owner)) return;
-        if (world.Characters.TryResolveNext(take.Character, out int takerSlot)
-            && Factions.ClanShield.ShieldsProperty(world, cold, container.Owner, world.Characters.Next[takerSlot].Position))
-            return;
+        if (Factions.ClanShield.KeepsGoods(world, take.Character, ItemOwner.AtSite(take.Site))) return;
 
         var storage = container.Contents!;
         if (take.Index < 0 || take.Index >= storage.Items.Count) return;
@@ -4111,7 +4304,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     /// "No room for that item.", result 2 of <c>FUN_140713d20</c>, whatever window the item comes out of).
     /// </summary>
     static void PostNoRoom(World world, CharacterCold cold, ItemInstance item) =>
-        world.PostAbout(cold, $"{world.ShownName(cold, ShownPlace.Notice)} has no room for {item.ShownName()}.");
+        world.PostAbout(cold, Loc.Tr("{1} has no room for {2}.", world.ShownName(cold, ShownPlace.Notice), item.ShownName()));
 
     /// <summary>
     /// The crime side of a take out of <paramref name="container"/>: the Theft and the steal roll (<see cref="Crime.CrimeSystem.Steal"/>), or the
@@ -4128,8 +4321,8 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
 
     /// <summary>
     /// The complete machine at <paramref name="site"/> when <paramref name="who"/> (one of the player's characters) may move items in and out of it
-    /// from where it stands, the site's or the character's being the source (<paramref name="fromSite"/>); posts "Out of trading range." when it is
-    /// too far, unless <paramref name="quiet"/>. For the held item (<see cref="PlayerState.Held"/>).
+    /// from where it stands, the site's or the character's being the source (<paramref name="fromSite"/>); posts why not (too far, rented out to
+    /// another faction) unless <paramref name="quiet"/>. For the held item (<see cref="PlayerState.Held"/>).
     /// </summary>
     internal Machine? Reach(World world, CharacterId who, string site, bool fromSite, out CharacterCold? cold, bool quiet = false)
     {
@@ -4158,8 +4351,7 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         }
 
         if (Site(world, put.Site) is not { Complete: true } site || Ensure(world, site) is not { } m
-            || !Near(world, put.Character, site, fromSite: false, out var cold)
-            || world.Players.InnRentals.IsBlockedFor(site.Id, cold.Faction))
+            || !Near(world, put.Character, site, fromSite: false, out var cold))
             return;
 
         var root = cold.Inventory!;
@@ -4207,9 +4399,9 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
     {
         if (m.Storage is not { } storage || m.Closed || item.Contents is not null && item.Section == "backpack_attach") return false;
 
-        if (m.Data.IsStorage && !m.Data.TakesByHand(item.Record, item.Type))
+        if (m.Data.IsStorage && !m.Data.TakesByHand(item.Record, item.Type) || !InventoryCommands.KeptIn(m.Data.Id, item))
         {
-            world.Post(put, $"{ShownText.Record(m.Data.Id, m.Data.Name)} does not take {item.ShownName()}.");
+            world.Post(put, Loc.Tr("{1} does not take {2}.", ShownText.Record(m.Data.Id, m.Data.Name), item.ShownName()));
             return false;
         }
 
@@ -4232,14 +4424,11 @@ public sealed partial class ProductionSystem : ITickSystem, ITaskOwner, ITaskHan
         }
 
         if (Site(world, take.Site) is not { Complete: true } site || world.Machines.Find(take.Site) is not { } m
-            || !Near(world, take.Character, site, fromSite: true, out var cold)
-            || world.Players.InnRentals.IsBlockedFor(site.Id, cold.Faction))
+            || !Near(world, take.Character, site, fromSite: true, out var cold))
             return;
         var goods = TownGoods(take.Site);
         int owner = goods?.Owner ?? site.Owner;
-        if (!world.Players.MayUse(cold, site) && world.Characters.TryResolveNext(take.Character, out int takerSlot)
-            && Factions.ClanShield.ShieldsProperty(world, cold, owner, world.Characters.Next[takerSlot].Position))
-            return;
+        if (Factions.ClanShield.KeepsGoods(world, take.Character, ItemOwner.AtSite(take.Site))) return;
         var (record, wanted) = world.GoodsTakenObservers.Active && owner >= 0 ? Wanted(m, take) : ("", 0);
         bool room = true;
         if (CaughtTaking(world, goods, take.Character, cold, with => room = RoomFor(world, m, cold, take, with), out var mark))

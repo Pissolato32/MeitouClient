@@ -4,14 +4,35 @@ using Meitou.Simulation.Session;
 namespace Meitou.Game.Host;
 
 /// <summary>
-/// Dedicated server pressure at the clock's speed. Counts work on the loop thread including capture, excluding the frame limiter.
+/// Dedicated host clock policy. The chosen frequency is per game second at every speed.
+/// </summary>
+enum SlowshiftMode
+{
+    /// <summary>
+    /// Switch between 30, 15 and 10 Hz with sustained changes in load.
+    /// </summary>
+    Auto,
+
+    /// <summary>
+    /// Keep the normal 30 Hz clock.
+    /// </summary>
+    Off,
+
+    /// <summary>
+    /// Keep the reduced 15 Hz clock.
+    /// </summary>
+    Always,
+}
+
+/// <summary>
+/// Simulation pressure at the current speed. Dedicated servers include capture and exclude the frame limiter.
 /// At 2x twice the steps fall due, so a step has half the time: a server that holds 1x at 30 Hz may only hold 2x at 15. A sustained overrun
-/// limits catch-up batches and either shifts the world to 15 Hz or slows only background NPC work.
+/// limits catch-up batches and either shifts the world to 15 then 10 Hz or slows only background NPC work.
 /// </summary>
 sealed class ServerWorkload(bool slowshift = true)
 {
     /// <summary>
-    /// Both thresholds are relative to normal cadence, even while the server is running at half rate.
+    /// Seconds per normal tick at 1x. The second downshift has twice this budget.
     /// </summary>
     const double Budget = 1 / SimulationClock.TickRate;
 
@@ -41,12 +62,17 @@ sealed class ServerWorkload(bool slowshift = true)
     double _pending;
 
     /// <summary>
-    /// After a recovery, require a further drop in reduced work if full cadence cannot hold for one settling interval.
+    /// The step being tried. At 15 Hz a reversal must start a fresh settling interval.
     /// </summary>
-    double _release = Release;
+    int _pendingStep;
 
     /// <summary>
-    /// Consecutive unpaused time within budget since trying full cadence again.
+    /// Recovery marks for returning to 30 and 15 Hz. A failed recovery tightens only its own mark.
+    /// </summary>
+    readonly double[] _release = [Release, 2 * Release];
+
+    /// <summary>
+    /// Consecutive unpaused time within budget since trying a faster cadence.
     /// </summary>
     double _stable;
 
@@ -59,7 +85,7 @@ sealed class ServerWorkload(bool slowshift = true)
     /// The two sides of the cadence comparison in milliseconds per step at the current speed, and unpaused time towards the next switch.
     /// </summary>
     internal readonly record struct Reading(double WorkMs, double ThresholdMs, double PendingSeconds, double SettleSeconds,
-        bool Reduced, bool SlowshiftEnabled);
+        bool Reduced, bool SlowshiftEnabled, bool FixedCadence, double NextRate);
 
     /// <summary>
     /// Reads the controller between frames. Hide a previous world's reading and any held value while paused or before the first measured step.
@@ -68,30 +94,36 @@ sealed class ServerWorkload(bool slowshift = true)
     {
         if (world is null || world.Epoch != _last.Epoch || world.Tick < _last.Tick || clock.IsPaused || _seconds == 0) return null;
 
-        bool busy = Busy(world, clock);
         double scale = 1000 / Pace(clock);
+        bool fixedCadence = world.Settings.Server?.FixedSlowshift == true;
+        int step = Step(world, clock);
+        var (next, threshold) = fixedCadence ? (step, clock.TickSeconds) : Next(step);
+        double rate = slowshift ? SimulationClock.TickRate / next : SimulationClock.TickRate;
 
-        return new Reading(_seconds * scale, Threshold(busy) * scale, _pending, LoadSpeedLimit.SettleSeconds, busy, slowshift);
+        return new Reading(_seconds * scale, threshold * scale, _pending, LoadSpeedLimit.SettleSeconds, step > 1, slowshift, fixedCadence, rate);
     }
 
     /// <summary>
-    /// Samples a completed frame, changing cadence only after the load has settled. A new world starts at full cadence.
+    /// Samples a completed frame, changing cadence only after the load has settled. A new world starts at its configured cadence.
     /// </summary>
-    public void Observe(World world, SimulationClock clock, double dt, double work)
+    public void Observe(World world, SimulationClock clock, double dt, double work, ServerLoopProfile? profile = null)
     {
         var previous = _last;
         _last = (world.Epoch, world.Tick);
         if (previous.Epoch != world.Epoch || world.Tick < previous.Tick)
         {
+            profile?.Reset();
             _between = default;
             _seconds = _pending = _stable = 0;
-            _release = Release;
-            Set(world, clock, false);
+            _release[0] = Release;
+            _release[1] = 2 * Release;
+            Set(world, clock, world.Settings.Server?.FixedSlowshift == true ? 2 : 1);
             return;
         }
 
         if (clock.IsPaused)
         {
+            profile?.BreakInterval();
             _between = default;
             return;
         }
@@ -100,57 +132,73 @@ sealed class ServerWorkload(bool slowshift = true)
         _between.Work += work;
         if (world.Tick == previous.Tick) return;
 
-        double cost = _between.Work / (world.Tick - previous.Tick);
+        long steps = world.Tick - previous.Tick;
+        double cost = _between.Work / steps;
+        profile?.Record(steps, cost, System.Diagnostics.Stopwatch.GetTimestamp());
+
         double elapsed = _between.Time;
         _between = default;
         Track(world, clock, cost, elapsed);
     }
 
     /// <summary>
-    /// Compare smoothed work per simulation step against the original budget in both modes.
+    /// Each change needs a full interval beyond the same threshold. At 15 Hz either adjacent rate can be next.
     /// </summary>
     void Track(World world, SimulationClock clock, double cost, double elapsed)
     {
         _seconds += (cost * Pace(clock) - _seconds) * 0.1;
-        bool busy = Busy(world, clock);
-        double threshold = Threshold(busy);
-        if (busy ? _seconds >= threshold : _seconds <= threshold)
-        {
-            if (!busy && _release < Release)
-            {
-                _stable += elapsed;
-                if (_stable >= LoadSpeedLimit.SettleSeconds) _release = Release;
-            }
+        if (world.Settings.Server?.FixedSlowshift == true) return;
 
-            _pending = 0;
-            return;
-        }
+        int step = Step(world, clock);
+        var (next, threshold) = Next(step);
+        bool recovering = next < step;
+        bool crossing = recovering ? _seconds < threshold : _seconds > threshold;
 
-        _stable = 0;
+        if (step <= _release.Length) TrackRecovery(step, elapsed);
+        if (!crossing || next != _pendingStep) _pending = 0;
+        if (!crossing) return;
+
+        _pendingStep = next;
         _pending += elapsed;
         if (_pending < LoadSpeedLimit.SettleSeconds) return;
 
         // Reduced work alone can cross the release threshold even when demand is unchanged.
-        if (busy) _release = _seconds * LoadSpeedLimit.ReleaseShare;
+        if (recovering) _release[next - 1] = _seconds * LoadSpeedLimit.ReleaseShare;
 
-        Set(world, clock, !busy);
-        _pending = 0;
+        Set(world, clock, next);
+        _pending = _stable = 0;
+    }
+
+    /// <summary>
+    /// Restore the usual recovery mark once the faster rate has held for a full interval.
+    /// </summary>
+    void TrackRecovery(int step, double elapsed)
+    {
+        _stable = _seconds <= step * Budget ? _stable + elapsed : 0;
+        if (_stable >= LoadSpeedLimit.SettleSeconds) _release[step - 1] = step * Release;
     }
 
     /// <summary>
     /// Whether the dedicated server is currently over its per-tick work budget or in reduced-cadence overload mode.
     /// </summary>
-    internal bool IsOverloaded(World world, SimulationClock clock) => Busy(world, clock) || _seconds > Budget;
+    internal bool IsOverloaded(World world, SimulationClock clock) =>
+        world.Settings.Server?.FixedSlowshift == true ? _seconds > clock.TickSeconds : Step(world, clock) > 1 || _seconds > Budget;
 
     /// <summary>
-    /// Both forms of reduced work use the recovery threshold.
+    /// With Slowshift disabled the first reduction affects background work alone.
     /// </summary>
-    static bool Busy(World world, SimulationClock clock) => world.ReduceBackgroundWork || clock.Slowshift;
+    static int Step(World world, SimulationClock clock) => world.ReduceBackgroundWork ? 2 : clock.ClockStep;
 
     /// <summary>
-    /// The current mark, including the tighter recovery requirement after an unsuccessful return to normal cadence.
+    /// The adjacent step and its threshold, shared by the controller and the live dashboard.
     /// </summary>
-    double Threshold(bool busy) => busy ? _release : Budget;
+    (int Step, double Threshold) Next(int step)
+    {
+        if (step == 1) return (2, Budget);
+        if (slowshift && step == 2 && _seconds > 2 * Budget) return (3, 2 * Budget);
+
+        return (step - 1, _release[step - 2]);
+    }
 
     /// <summary>
     /// How many times faster than at 1x the steps of <paramref name="clock"/> fall due.
@@ -161,18 +209,19 @@ sealed class ServerWorkload(bool slowshift = true)
     /// At 1x, give the hub a chance to process commands and send after each tick instead of alternating one and two ticks per loop. The second tick
     /// waits for the next frame (<see cref="Backlog"/>), which then starts without a sleep.
     /// </summary>
-    void Set(World world, SimulationClock clock, bool busy)
+    void Set(World world, SimulationClock clock, int step)
     {
-        bool shift = busy && slowshift;
-        if (clock.Slowshift != shift)
+        bool busy = step > 1;
+        int clockStep = slowshift ? step : 1;
+        if (clock.ClockStep != clockStep)
         {
-            clock.Slowshift = shift;
+            clock.ClockStep = clockStep;
             Console.WriteLine($"slowshift target {1 / clock.TickSeconds:0} ticks per game second, work {_seconds / Pace(clock) * 1000:0.00} ms per tick");
         }
 
-        // Halving both the world rate and the background turn rate would leave routine AI at a quarter of its normal cadence.
-        world.SetTickSeconds(shift ? (float)clock.TickSeconds : world.Settings.TickSeconds);
-        world.ReduceBackgroundWork = busy && !shift;
+        // Do not slow routine AI a second time when the whole world is already stepping less often.
+        world.SetTickSeconds(clock.Slowshift ? (float)clock.TickSeconds : world.Settings.TickSeconds);
+        world.ReduceBackgroundWork = busy && !slowshift;
         clock.MaxTicksPerFrame = busy ? 1 : SimulationClock.DefaultMaxTicksPerFrame;
         clock.MaxBacklog = busy ? Backlog : 0;
     }

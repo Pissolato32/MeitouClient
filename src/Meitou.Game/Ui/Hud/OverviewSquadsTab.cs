@@ -244,8 +244,6 @@ internal sealed class OverviewSquadsTab
         var visible = new List<(SquadView Squad, int Index, List<CharacterId> Members, bool Collapsed, float Height)>(squads.Count);
         float totalH = 0f;
         var snapshot = player.Session.CurrentSnapshot;
-        bool owns = ClanSection.OwnsFaction(snapshot);
-        int controlled = ClanSection.ControlMembers(snapshot).Count;
         bool searching = query.Length > 0;
         for (int i = 0; i < squads.Count; i++)
         {
@@ -263,8 +261,7 @@ internal sealed class OverviewSquadsTab
             if (searching && !squadNameMatch && shownMembers.Count == 0) continue;
 
             bool collapsed = !searching && _collapsedSquads.Contains(sq.Id);
-            int controlSlots = owns ? controlled + (sq.OfflineControllers > 0 ? 1 : 0) : 0;
-            float strip = ControlStripHeight(controlSlots, innerR.Width - 8f * s, s);
+            float strip = ControlStripHeight(ControlSlots(snapshot, sq, ClanSection.ControlMembers(snapshot, sq)), innerR.Width - 8f * s, s);
             float h;
             if (collapsed)
             {
@@ -315,7 +312,8 @@ internal sealed class OverviewSquadsTab
 
     /// <summary>
     /// Draws one squad card: worn parchment header strip (collapse toggle, editable name, optional formations, Select button, member count, Delete
-    /// button), for the faction's owner the strip of who may control the squad, then the portrait grid well (both omitted when collapsed).
+    /// button), for the faction's owner and leaders the strip of who may control the squad, then the portrait grid well (both omitted when
+    /// collapsed).
     /// </summary>
     void DrawSquadCard(KitCanvas canvas, PlayerInterface player, SquadView squad, int squadIndex, List<CharacterId> members, bool collapsed,
         int maxSquadSize, Dictionary<CharacterId, CharacterSnapshot> byId, Dictionary<CharacterId, int> cellIndex,
@@ -335,12 +333,12 @@ internal sealed class OverviewSquadsTab
 
         float gridY = headerR.Y + headerR.Height + 7f * s;
         var snapshot = player.Session.CurrentSnapshot;
-        var others = ClanSection.ControlMembers(snapshot);
-        int controlSlots = ClanSection.OwnsFaction(snapshot) ? others.Count + (squad.OfflineControllers > 0 ? 1 : 0) : 0;
+        var controlMembers = ClanSection.ControlMembers(snapshot, squad);
+        int controlSlots = ControlSlots(snapshot, squad, controlMembers);
         if (controlSlots > 0)
         {
             float stripH = ControlStripHeight(controlSlots, headerR.Width, s);
-            DrawControlStrip(canvas, player, squad, others, new UiRect(headerR.X, gridY - 3f * s, headerR.Width, stripH), s);
+            DrawControlStrip(canvas, player, squad, controlMembers, new UiRect(headerR.X, gridY - 3f * s, headerR.Width, stripH), s);
             gridY += stripH;
         }
 
@@ -381,8 +379,9 @@ internal sealed class OverviewSquadsTab
         float selW = 64f * s;
         var selR = new UiRect(countR.X - selW - 5f * s, by, selW, chevSz);
         var presentIds = squad.Members.Where(byId.ContainsKey).ToArray();
-        bool controlled = ClanSection.ViewerControls(player.Session.CurrentSnapshot, squad);
-        string? selectTip = controlled ? null : Loc.Tr("The faction's owner has not let you control this squad.");
+        var snapshot = player.Session.CurrentSnapshot;
+        bool controlled = ClanSection.ViewerControls(snapshot, squad);
+        string? selectTip = controlled ? null : NoControlTip(snapshot);
         if (canvas.ForgedButton(KitMotion.Id(0x7528u, squad.Id), selR, Loc.Tr("Select"), disabled: presentIds.Length == 0 || !controlled,
             fontSize: 10.5f, tooltip: selectTip))
             player.Select(presentIds, canvas.Input.ShiftHeld);
@@ -432,6 +431,23 @@ internal sealed class OverviewSquadsTab
     }
 
     /// <summary>
+    /// Why the viewer may not control a squad: they stepped back from it as the faction's owner, or the faction's leaders have not let them.
+    /// </summary>
+    static string NoControlTip(WorldSnapshot snapshot) =>
+        ClanSection.OwnsFaction(snapshot)
+            ? Loc.Tr("You chose not to control this squad.")
+            : Loc.Tr("Your faction's leaders have not let you control this squad.");
+
+    /// <summary>
+    /// How many ticks the control strip of <paramref name="squad"/> holds for a leading viewer: one per player of <paramref name="members"/>, and
+    /// the offline one; 0 for non-leaders or when nothing can be toggled.
+    /// </summary>
+    static int ControlSlots(WorldSnapshot snapshot, SquadView squad, List<SeatListing> members) =>
+        ClanSection.LeadsFaction(snapshot) && (members.Count > 0 || squad.OfflineControllers > 0)
+            ? members.Count + (squad.OfflineControllers > 0 ? 1 : 0)
+            : 0;
+
+    /// <summary>
     /// How many players a row of a control strip <paramref name="width"/> wide holds.
     /// </summary>
     static int ControlSlotsPerRow(float width, float s) => Math.Max(1, (int)((width - ControlCaptionW * s) / (ControlSlotW * s)));
@@ -448,26 +464,30 @@ internal sealed class OverviewSquadsTab
     }
 
     /// <summary>
-    /// Draws the owner's control strip in <paramref name="r"/>: its caption, then a tick and name for each other player of the faction in rows, lit
-    /// while they may control the squad; a click lets them or stops them (<see cref="SquadControlCommand"/>).
+    /// Draws the control strip in <paramref name="r"/> for the faction's owner or leaders: its caption, then a tick and name for each controllable
+    /// player in <paramref name="members"/> (the viewer first) in rows, lit while they may control the squad; a click lets them or stops them
+    /// (<see cref="SquadControlCommand"/>).
     /// </summary>
-    static void DrawControlStrip(KitCanvas canvas, PlayerInterface player, SquadView squad, List<SeatListing> others, UiRect r, float s)
+    static void DrawControlStrip(KitCanvas canvas, PlayerInterface player, SquadView squad, List<SeatListing> members, UiRect r, float s)
     {
         float px = 11.5f * s;
         float rowH = ControlStripH * s;
         float textDy = (rowH - canvas.Renderer.LineHeight(px)) * 0.5f;
-        canvas.Renderer.DrawText(Loc.Tr("Control:"), r.X + 6f * s, r.Y + textDy, px, canvas.Tokens.Secondary);
+        canvas.Renderer.DrawText(Loc.Tr("Control:"), r.X + 6f * s, r.Y + textDy, px, canvas.Tokens.GreyedBright);
 
+        int viewerSeat = player.Session.CurrentSnapshot.Viewer.SeatId;
         int perRow = ControlSlotsPerRow(r.Width, s);
         float tickSz = 16f * s;
-        for (int k = 0; k < others.Count; k++)
+        for (int k = 0; k < members.Count; k++)
         {
-            var member = others[k];
+            var member = members[k];
             float x = r.X + ControlCaptionW * s + k % perRow * ControlSlotW * s;
             float y = r.Y + k / perRow * rowH;
-            bool allowed = squad.ControlledBy(member.Seat, false);
+            bool allowed = ClanSection.MemberControls(squad, member);
             var tickR = new UiRect(x, y + (rowH - tickSz) * 0.5f, tickSz, tickSz);
-            string tip = Loc.Tr("Let {1} control this squad.", member.Name);
+            string tip = member.Seat == viewerSeat
+                ? Loc.Tr("Let yourself control this squad.")
+                : Loc.Tr("Let {1} control this squad.", member.Name);
             if (canvas.TickBox(KitMotion.Id(0x7590u, squad.Id, member.Seat), tickR, allowed, tip))
                 player.Say(new SquadControlCommand(squad.Id, member.Seat, !allowed) { Tick = player.Session.CommandTick });
 
@@ -477,7 +497,7 @@ internal sealed class OverviewSquadsTab
 
         if (squad.OfflineControllers <= 0) return;
 
-        int slot = others.Count;
+        int slot = members.Count;
         float ox = r.X + ControlCaptionW * s + slot % perRow * ControlSlotW * s;
         float oy = r.Y + slot / perRow * rowH;
         var offlineR = new UiRect(ox, oy + (rowH - tickSz) * 0.5f, tickSz, tickSz);
@@ -631,12 +651,7 @@ internal sealed class OverviewSquadsTab
 
         if (portraitAtlas is { } tex && atlasCell >= 0 && portraitAtlasW > 0 && portraitAtlasH > 0)
         {
-            const int cellSize = 256;
-            int cols = Math.Max(1, portraitAtlasW / cellSize);
-            int cx = (atlasCell % cols) * cellSize;
-            int cy = (atlasCell / cols) * cellSize;
-            var uv = new Vector4(cx / (float)portraitAtlasW, cy / (float)portraitAtlasH,
-                (cx + cellSize) / (float)portraitAtlasW, (cy + cellSize) / (float)portraitAtlasH);
+            var uv = player.PortraitBar.PortraitUv(atlasCell);
             var inner = new UiRect(frameR.X + 2f, frameR.Y + 2f, frameR.Width - 4f, frameR.Height - 4f);
             var tint = faded ? new Vector4(1f, 1f, 1f, 0.25f) : Vector4.One;
             canvas.Renderer.Texture(tex, inner, uv, tint, 2f * s, flipV: true, bottomFade: 0.10f, sideFade: 0.09f, topFade: 0.05f);

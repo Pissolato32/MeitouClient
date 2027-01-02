@@ -46,10 +46,21 @@ public static class RangedTuning
     public const float ClosingRayHeight = 5;
 
     /// <summary>
-    /// How far the closing ray looks (units): the original's physics ray is unbounded (<c>raycastClosestShape</c> to <c>FLT_MAX</c>), Meitou's
-    /// terrain and buildings end somewhere.
+    /// How far the closing ray looks for the ground (units): the original's physics ray is unbounded (<c>raycastClosestShape</c> to <c>FLT_MAX</c>)
+    /// and meets the terrain of the loaded zones, the shooter's and its neighbours: up to two zones off (engine choice, Meitou's terrain does not
+    /// end there).
     /// </summary>
-    public const float RayReach = 2000;
+    public const float RayReach = 2 * Data.World.WorldLayout.ZoneSize;
+
+    /// <summary>
+    /// How far the closing ray looks for a building behind the target where no ground is met (units; engine choice, as <see cref="RayReach"/>).
+    /// </summary>
+    public const float RayBuildingReach = 2000;
+
+    /// <summary>
+    /// Spacing of the terrain samples along the closing ray past its target (units), where only whether it meets the ground counts.
+    /// </summary>
+    public const float RayTerrainStep = 100;
 
     /// <summary>
     /// The settings' <c>harpoonLimit</c> default and range (<see cref="CombatSystem.StuckLimit"/> is the live value).
@@ -102,33 +113,6 @@ public sealed partial class CombatSystem : IProjectileSource
     /// The bolts in flight and stuck in the ground.
     /// </summary>
     readonly ProjectileFlight _projectiles = new();
-
-    /// <summary>
-    /// The state of <see cref="FirstHull"/>'s grid query.
-    /// </summary>
-    struct LineScan
-    {
-        /// <summary>
-        /// The characters the query reads.
-        /// </summary>
-        public CharacterTable Table;
-        /// <summary>
-        /// The shooter's slot (never hit).
-        /// </summary>
-        public int Self;
-        /// <summary>
-        /// The segment's start and its whole length as a vector.
-        /// </summary>
-        public Vector3 From, Seg;
-        /// <summary>
-        /// The segment fraction of the nearest hull entry so far (1: none).
-        /// </summary>
-        public float Best;
-        /// <summary>
-        /// The slot whose hull is entered first so far (-1: none).
-        /// </summary>
-        public int Hit;
-    }
 
     /// <summary>
     /// The cover roll of a bolt: a function of the victim, the bolt and the armour piece.
@@ -382,24 +366,13 @@ public sealed partial class CombatSystem : IProjectileSource
     /// </summary>
     int FirstHull(World world, int self, Vector3 from, Vector3 seg, float length, out float at)
     {
-        var scan = new LineScan { Table = world.Characters, Self = self, From = from, Seg = seg, Best = 1, Hit = -1 };
+        var clan = world.Players.OfCharacter(world.Characters.Cold(self));
+        var scan = new BoltScan(world, world.Characters.IdOf(self), clan, from, seg);
         int chunks = Math.Max(1, (int)MathF.Ceiling(length / RangedTuning.LineChunk));
         for (int k = 0; k < chunks; k++)
         {
             var mid = from + seg * ((k + 0.5f) / chunks);
-            world.Grid.Query(mid.X, mid.Z, length / chunks * 0.5f + RangedTuning.MaxHullReach, ref scan, static (int other, ref LineScan st) =>
-            {
-                if (other == st.Self || other == st.Hit) return;
-
-                var state = st.Table.Previous;
-                if (!Shootable(state, st.Table, other)) return;
-                if (!HitHull(st.From, st.Seg, state[other].Position, HullHalf(st.Table.Cold(other)!), out float t)) return;
-                if (t < st.Best || t == st.Best && other < st.Hit)
-                {
-                    st.Best = t;
-                    st.Hit = other;
-                }
-            });
+            world.Grid.Query(mid.X, mid.Z, length / chunks * 0.5f + RangedTuning.MaxHullReach, ref scan, BoltScan.Visit);
             if (scan.Hit >= 0 && scan.Best <= (k + 1f) / chunks) break;
         }
 
@@ -526,10 +499,14 @@ public sealed partial class CombatSystem : IProjectileSource
         if (want == s.Ranged) return;
 
         s.Ranged = want;
-        if (want) s.ReactTech = -1;
+        if (want)
+        {
+            s.ReactTech = -1;
+            s.ClearHeldBlock();
+        }
         else cold.RangedCombatMode = false;
         s.RangedState = want ? (byte)RangedStates.Aiming : (byte)0;
-        s.Steady = want ? RangedFormulas.SteadyAim : 0;
+        s.Steady = want ? RangedFormulas.SteadyAim + RangedFormulas.AimRaise : 0;
         s.ClearTime = 0;
         cold.DrawnWeapon = want ? HandHold.OfCategory((int)WeaponCategory.Bow).Weapon : MeleeDrawn(fighter);
     }
@@ -589,18 +566,27 @@ public sealed partial class CombatSystem : IProjectileSource
         var prev = world.Characters.Previous;
         var x = cold.Fighter!.Crossbow!;
         var barrel = Barrel(prev[i]);
-        float h = RangedFormulas.HeightFactor(barrel.Y, prev[t].Position.Y);
+        float h = RangedFormulas.HeightFactor(prev[i].Position.Y, prev[t].Position.Y);
         var (range, _) = Flight(x, s.LoadedKind);
         bool inRange = RangedFormulas.InRange(Vector3.DistanceSquared(prev[i].Position, prev[t].Position), range, h);
         if (s.RangedState == (byte)RangedStates.Closing)
         {
-            Close(world, i, t, ref s, barrel, inRange, dt);
-            return;
+            if (Orders.Holding(cold))
+            {
+                s.ClearTime = 0;
+                s.RangedState = (byte)RangedStates.Aiming;
+                s.Steady = RangedFormulas.SteadyAim + RangedFormulas.AimRaise;
+            }
+            else
+            {
+                Close(world, i, t, ref s, barrel, inRange, dt);
+                return;
+            }
         }
 
         if (!inRange)
         {
-            StartClosing(ref s);
+            if (!Orders.Holding(cold)) StartClosing(ref s);
             return;
         }
 
@@ -641,9 +627,10 @@ public sealed partial class CombatSystem : IProjectileSource
         s.Loaded = x.NumShots;
         s.LoadedKind = LoadedKind(cold, x);
         cold.CrossbowShots = s.Loaded;
-        s.Steady = RangedFormulas.SteadyAim;
+        s.Steady = RangedFormulas.SteadyAim + RangedFormulas.AimRaise;
         s.RangedState = (byte)RangedStates.Aiming;
-        if (!x.InfiniteAmmo) effects.Emit(i, i, ReloadEffect);
+        // RangedController::updateReload (0x140437da8, Verified): only player-faction shooters spend carried bolts.
+        if (!x.InfiniteAmmo && cold.IsPlayer) effects.Emit(i, i, ReloadEffect);
     }
 
     /// <summary>
@@ -673,7 +660,7 @@ public sealed partial class CombatSystem : IProjectileSource
     {
         s.RangedState = (byte)RangedStates.Closing;
         s.ClearTime = 0;
-        s.Steady = RangedFormulas.SteadyAim;
+        s.Steady = RangedFormulas.SteadyAim + RangedFormulas.AimRaise;
     }
 
     /// <summary>
@@ -701,9 +688,9 @@ public sealed partial class CombatSystem : IProjectileSource
     /// <summary>
     /// The closing ray (<c>FUN_140438c70</c> → <c>FUN_140435b40</c> with mask <c>0x87f9e04</c>: the terrain and the buildings, no characters): from
     /// the barrel along the line between the two feet (both raised <see cref="RangedTuning.ClosingRayHeight"/>), it passes when it meets something
-    /// farther from the shooter than the target is (<c>FUN_1404346d0</c>). A ray that meets nothing, or crosses collision still being read, does not
-    /// pass. The original's ray is unbounded;
-    /// here it ends <see cref="RangedTuning.RayReach"/> on.
+    /// farther from the shooter than the target is (<c>FUN_1404346d0</c>). A ray that meets nothing, or crosses collision still being read before it
+    /// is as far as the target, does not pass. Past the target the ground is looked for first, <see cref="RangedTuning.RayReach"/> on, and only
+    /// where there is none the buildings, so collision still being read behind the target does not matter.
     /// </summary>
     bool ClosingRayPasses(World world, int i, int t, Vector3 barrel)
     {
@@ -712,11 +699,18 @@ public sealed partial class CombatSystem : IProjectileSource
         float length = line.Length();
         if (length < 1e-3f) return false;
 
-        var seg = line * (RangedTuning.RayReach / length);
-        float hit = ShotHit(world, barrel, seg, RangedTuning.TerrainStep, out _, out bool ready);
-        if (hit < 0 || !ready) return false;
+        // Where the ray is as far from the shooter as the target is: what it meets first must lie past it.
+        var dir = line / length;
+        var offset = barrel - prev[i].Position;
+        float along = Vector3.Dot(offset, dir);
+        float past = MathF.Sqrt(MathF.Max(0, along * along - offset.LengthSquared() + length * length)) - along;
+        if (past > 0 && (ShotHit(world, barrel, dir * past, RangedTuning.TerrainStep, out _, out bool ready) >= 0 || !ready)) return false;
 
-        return length * length < Vector3.DistanceSquared(barrel + seg * hit, prev[i].Position);
+        var from = barrel + dir * MathF.Max(0, past);
+        if (SolidHits.GroundHit(world.Walkability, from, dir * RangedTuning.RayReach, RangedTuning.RayTerrainStep) >= 0) return true;
+
+        // Only a building is left to meet: the ground was just found clear, so its step is the whole segment.
+        return ShotHit(world, from, dir * RangedTuning.RayBuildingReach, RangedTuning.RayBuildingReach, out _, out _) >= 0;
     }
 
     /// <summary>
@@ -746,7 +740,7 @@ public sealed partial class CombatSystem : IProjectileSource
         switch (decision)
         {
             case 0:
-                StartClosing(ref s);
+                if (!Orders.Holding(cold)) StartClosing(ref s);
                 return;
             case 2:
                 return;
@@ -820,7 +814,7 @@ public sealed partial class CombatSystem : IProjectileSource
         }
 
         speed = Filtered(world, a, CombatSpeedKind.Projectile, speed);
-        _projectiles.Add(NewBolt(table, a, ac, t, StatsEnumerated.Crossbows) with
+        _projectiles.Add(NewBolt(world, table, a, ac, t) with
         {
             Position = barrel,
             Direction = dir,
@@ -836,10 +830,10 @@ public sealed partial class CombatSystem : IProjectileSource
 
     /// <summary>
     /// A bolt of <paramref name="shooter"/> meant for <paramref name="target"/>, numbered next in firing order: who fired it and at whom, the
-    /// shooter's level in <paramref name="skill"/> (Crossbows, or Turrets for a harpoon) and its friendly-fire avoidance. Its flight, damage and
-    /// mesh are the caller's to set.
+    /// shooter's melee attack rating (<c>FUN_140884ee0</c>, <b>Verified</b>: passed to the victim's defence/dodge XP on hit) and its friendly-fire
+    /// avoidance. Its flight, damage and mesh are the caller's to set.
     /// </summary>
-    Projectile NewBolt(CharacterTable table, int shooter, CharacterCold cold, int target, StatsEnumerated skill)
+    Projectile NewBolt(World world, CharacterTable table, int shooter, CharacterCold cold, int target)
     {
         var prev = table.Previous;
 
@@ -852,7 +846,7 @@ public sealed partial class CombatSystem : IProjectileSource
             TargetGeneration = prev[target].Generation,
             ShooterFaction = cold.Faction,
             ShooterIsPlayer = cold.IsPlayer,
-            ShooterSkill = Eff(cold, skill),
+            ShooterSkill = cold.Fighter is { } bf ? AttackRating(world, shooter, cold, bf) : 0,
             Avoidance = RangedFormulas.FriendlyAvoidance(Eff(cold, StatsEnumerated.FriendlyFire)),
             Passed = -1,
             Mesh = "",
@@ -862,10 +856,10 @@ public sealed partial class CombatSystem : IProjectileSource
     /// <summary>
     /// Meitou (docs/modding.md "Shots"): a mod fires <paramref name="bolt"/> in its shooter's name, an engine choice as the original has no such
     /// shot. It is that character's bolt from then on: it flies, passes or hits friends, sticks and lands as a crossbow's does
-    /// (<see cref="ProjectileFlight.Fly"/>, <see cref="BoltHit"/>), with the shooter's Crossbows level and friendly-fire avoidance, and its target
-    /// notices the shooter (<see cref="ShotAt"/>). A <see cref="ModBolt.Turret"/> is a turret's instead: the Turrets level, a player shooter's
-    /// Assault (<see cref="TurretAssault"/>) and the harpoon's shot handler (<see cref="HarpoonAlert"/>), whose engaged-list entry the mod ends
-    /// with <see cref="ModShotOver"/>. Its sound is the mod's unless it names one of the game's (<see cref="ModBolt.ShootSound"/>). Returns the
+    /// (<see cref="ProjectileFlight.Fly"/>, <see cref="BoltHit"/>), with the shooter's melee attack rating (for victim XP) and friendly-fire
+    /// avoidance, and its target notices the shooter (<see cref="ShotAt"/>). A <see cref="ModBolt.Turret"/> is a turret's instead: a player
+    /// shooter's Assault (<see cref="TurretAssault"/>) and the harpoon's shot handler (<see cref="HarpoonAlert"/>), whose engaged-list entry the mod
+    /// ends with <see cref="ModShotOver"/>. Its sound is the mod's unless it names one of the game's (<see cref="ModBolt.ShootSound"/>). Returns the
     /// bolt's number (the projectile snapshot's and the hit's <c>Sequence</c>), -1 when nothing was fired (no such shooter or target, or one not
     /// alive, as a crossbow fires at none; no direction, no speed, a start not finite). Slots of the character table; serial phases.
     /// </summary>
@@ -877,8 +871,7 @@ public sealed partial class CombatSystem : IProjectileSource
         if (table.Cold(bolt.Shooter) is not { } cold || table.Cold(bolt.Target) is null) return -1;
         if (!table.Previous[bolt.Shooter].Alive || !table.Previous[bolt.Target].Alive || !Flies(bolt)) return -1;
 
-        var skill = bolt.Turret ? StatsEnumerated.Turrets : StatsEnumerated.Crossbows;
-        var fired = NewBolt(table, bolt.Shooter, cold, bolt.Target, skill) with
+        var fired = NewBolt(world, table, bolt.Shooter, cold, bolt.Target) with
         {
             Turret = bolt.Turret,
             Position = bolt.From,
@@ -970,7 +963,7 @@ public sealed partial class CombatSystem : IProjectileSource
         var ctx = MakeContext(world, v, dc);
         var events = _hitEvents;
         events.Clear();
-        float toughness = dc.Stats is { } ds ? ds[StatsEnumerated.Toughness] * dc.Medical.StatMultiplier(StatsEnumerated.Toughness) : 0;
+        float toughness = dc.Stats?.ScaledToughness ?? 0;
         var armour = world.ArmourFilters.Pieces(world, CombatHitSource.Projectile, table.IdOf(v), dc.Fighter);
         var cover = new BoltCover(world.Seed, Rng.Key(table.IdOf(v)), p.Id);
         bool observe = world.WantsCombatHits;
@@ -993,15 +986,17 @@ public sealed partial class CombatSystem : IProjectileSource
         // From behind: the bolt flies the way the victim faces.
         d.HitBehind = p.Direction.X * StrictMathF.Sin(prev[v].Yaw) + p.Direction.Z * StrictMathF.Cos(prev[v].Yaw) > 0;
         var (knockout, death) = HitEvents(world, v, dc, dc.Medical, dc.Race, part, events, shooter);
+        if (ShackledKnockOut(world, p.Shooter, p.Id, -1, v, dc, dc.Medical, ctx)) knockout = true;
         if (knockout || death) Knockdown(world, v, dc, new Vector2(p.Direction.X, p.Direction.Z), damage.Cut + damage.Blunt + damage.Pierce, part);
 
+        float dealt = damage.Cut + damage.Blunt + damage.Pierce + damage.ExtraStun;
         BoltReaction(world, ref d, v, dc, dc.Medical, p, damage, toughness, death, now);
         if (dc.Stats is { } vs && dc.Fighter is { } vf)
         {
             _xp.Combat(vs, dc.Race, new CombatXp(XpEvent.HitTaken, vf.Unarmed, StatsEnumerated.None, p.ShooterSkill, StrengthFactor(dc, vf))
             {
                 OwnSkill = DefenceRating(world, v, dc, vf, guard: false),
-                DamageTaken = p.Damage,
+                DamageTaken = dealt,
                 Opponents = FightersAt(world, v),
             });
             if (vf.Unarmed && dc.Race is not null) DodgeXp(world, v, dc, p.ShooterSkill, dodged: false);   // stat-set kind 5 (FUN_1408c6980 event 4)
@@ -1025,7 +1020,6 @@ public sealed partial class CombatSystem : IProjectileSource
                 -1, false, intended, wasAlive, wasIncapacitated));
         }
 
-        float dealt = damage.Cut + damage.Blunt + damage.Pierce + damage.ExtraStun;
         bool newlyDown = (!wasIncapacitated && dc.Medical.Incapacitated) || (wasAlive && death);
         world.Players.BossClaims.RecordHit(world, p.ShooterFaction, table.IdOf(v), dealt, newlyDown);
         if (newlyDown && p.ShooterIsPlayer && dc.IsPlayer) world.Players.Wars.RecordCasualty(world, p.ShooterFaction, dc.Faction);
@@ -1048,15 +1042,17 @@ public sealed partial class CombatSystem : IProjectileSource
             d.CancelTick = now;
             d.NextBlow = 0;
             d.ReactTech = -1;
+            d.ClearHeldBlock();
             Sound(world, SoundKind.Down, v, p.Shooter, world.Characters.Previous[v].Position, fatal: death);
         }
         else
         {
-            // Only a heavy bolt staggers (engine choice: the original's reaction to a bolt was not traced), unless a reaction filter says otherwise.
+            // takeBoltHit (0x140439ecf..0x140439ee4, Verified) calls full Character::_startStumble, applying light staggers on sub-threshold hits too.
             float stagger = damage.Cut + damage.Blunt + damage.Pierce + damage.ExtraStun;
             float threshold = DamageFormulas.StumbleThreshold(toughness, _combat);
             var kind = ReactionOf(world, new BlowReactionAsk(world.Tick, CombatHitSource.Projectile, new CharacterId(p.Shooter, p.ShooterGeneration),
-                world.Characters.IdOf(v), p.Id, -1, damage, stagger, threshold, stagger > threshold ? BlowReactionKind.Heavy : BlowReactionKind.None));
+                world.Characters.IdOf(v), p.Id, -1, damage, stagger, threshold,
+                stagger > threshold ? BlowReactionKind.Heavy : BlowReactionKind.Light));
             if (kind != BlowReactionKind.None)
                 Stagger(world, ref d, v, dc, kind == BlowReactionKind.Heavy, now, (ulong)(uint)p.Id ^ 0x424F4C54UL, bolt: true);
         }
@@ -1101,7 +1097,8 @@ public sealed partial class CombatSystem : IProjectileSource
         // no hit).
         if (death && shooterAlive) medical.DeathCharged = true;
         if (shooterAlive) Deeds?.Blow(world, p.Shooter, v, medical.Incapacitated, death, bolt: true, aimed: intended);
-        if (death && world.Uniques.RecordOf(world.Characters.IdOf(v)) is { } unique) world.Uniques.Died(unique, p.ShooterIsPlayer, dc.Faction);
+        if (death && world.Uniques.RecordOf(world.Characters.IdOf(v)) is { } unique)
+            world.Uniques.Died(unique, p.ShooterIsPlayer, dc.Faction, p.ShooterFaction);
         if (death && world.Luckyren) dc.Burst = new Vector2(p.Direction.X, p.Direction.Z);
     }
 

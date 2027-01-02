@@ -40,7 +40,7 @@ sealed class ServerBrowserPage(MultiplayerDialog dialog, PlayerInterface player)
     /// <summary>
     /// The link to the list service.
     /// </summary>
-    static readonly HttpClient Http = new();
+    static readonly HttpClient Http = ServerList.NewReadClient();
 
     /// <summary>
     /// The address of the selected server; empty: none.
@@ -134,7 +134,7 @@ sealed class ServerBrowserPage(MultiplayerDialog dialog, PlayerInterface player)
     /// <summary>
     /// Whether <paramref name="server"/> is marked as a favorite.
     /// </summary>
-    internal bool IsFavorite(ScannedServer server) => dialog.Settings.IsFavorite(server.Entry.Address);
+    internal bool IsFavorite(ScannedServer server) => server.Entry.IsFavorite(dialog.Settings.IsFavorite);
 
     #endregion
 
@@ -154,7 +154,7 @@ sealed class ServerBrowserPage(MultiplayerDialog dialog, PlayerInterface player)
             if (ReferenceEquals(_rows.From, servers) && same) return _rows.Rows;
 
             var rows = ServerScan.Arrange(servers, search, HideFull, HideOtherBuilds, Joinable, FavoritesOnly,
-                IsFavorite, s => dialog.Settings.LastJoinedUtc(s.Entry.Address), _sort);
+                IsFavorite, LastJoinedUtc, _sort);
             _rows = (servers, search, HideFull, HideOtherBuilds, FavoritesOnly, _sort, _revision, rows);
 
             return _rows.Rows;
@@ -199,10 +199,15 @@ sealed class ServerBrowserPage(MultiplayerDialog dialog, PlayerInterface player)
     }
 
     /// <summary>
+    /// Also recognize joins made before the server advertised a DNS name.
+    /// </summary>
+    DateTime? LastJoinedUtc(ScannedServer server) => server.Entry.LastJoined(dialog.Settings.LastJoinedUtc);
+
+    /// <summary>
     /// Relative time since <paramref name="server"/> was last joined (e.g. "3h ago"), or "-" when never joined.
     /// </summary>
     internal string LastJoinedText(ScannedServer server) =>
-        ServerAge.TimeAgo(dialog.Settings.LastJoinedUtc(server.Entry.Address), DateTime.UtcNow, (text, args) => Loc.Tr(text, args));
+        ServerAge.TimeAgo(LastJoinedUtc(server), DateTime.UtcNow, (text, args) => Loc.Tr(text, args));
 
     #endregion
 
@@ -238,7 +243,10 @@ sealed class ServerBrowserPage(MultiplayerDialog dialog, PlayerInterface player)
     {
         if (address.Length == 0) return;
 
-        dialog.Settings.ToggleFavorite(address);
+        var entry = Rows.FirstOrDefault(row => row.Entry.Address == address)?.Entry;
+        if (entry is null) return;
+
+        entry.ToggleFavorite(dialog.Settings.IsFavorite, dialog.Settings.ToggleFavorite);
         _revision++;
         dialog.SaveSettings?.Invoke();
     }
@@ -300,7 +308,7 @@ sealed class ServerBrowserPage(MultiplayerDialog dialog, PlayerInterface player)
 
         string selected = SelectedAddress;
         bool hasSelection = selected.Length > 0;
-        BindToggleAction(b, FavoriteButton, Loc.Tr("Favorite"), hasSelection && dialog.Settings.IsFavorite(selected), hasSelection);
+        BindToggleAction(b, FavoriteButton, Loc.Tr("Favorite"), SelectedServer is { } server && IsFavorite(server), hasSelection);
         BindList(b);
     }
 
@@ -346,12 +354,44 @@ sealed class ServerBrowserPage(MultiplayerDialog dialog, PlayerInterface player)
     }
 
     /// <summary>
+    /// Put the badge over the Faithful name cell after sorting and scrolling. Leave selection and double clicks with the row.
+    /// </summary>
+    internal void AddShield(List<UiControl> controls)
+    {
+        if (Rows.FirstOrDefault(server => server.IsOfficial) is not { } official) return;
+
+        int index = controls.FindIndex(IsNameCell);
+        if (index < 0) return;
+
+        var cell = controls[index];
+        var row = cell.Bounds;
+        float size = Math.Min(18 * player.UiScale, row.Height);
+        var bounds = new UiRect(row.X + 3 * player.UiScale, row.Y + (row.Height - size) / 2, size, size);
+        var props = new Dictionary<string, string>(cell.Properties)
+        {
+            ["TextPadding"] = new UiInsets(size + 5 * player.UiScale, 0, 0, 0).ToString(),
+        };
+        controls[index] = cell with { Properties = props };
+
+        var tip = new Dictionary<string, string>
+        {
+            [UiTooltips.Type] = "0",
+            [UiTooltips.Text] = Loc.Tr(ScannedServer.OfficialTooltip),
+        };
+        controls.Add(new("CommunityShield", ServerShield.ControlType, bounds, "", "", "", true, tip,
+            new(0.95f, 0.75f, 0.36f, 1), Pickable: false, Clip: cell.Clip));
+
+        bool IsNameCell(UiControl control) =>
+            control.Argument == official.Entry.Address && control.Name.StartsWith(ListName + "@column0-list@row", StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The row of <paramref name="server"/>: its cells, and sort keys for each column (favorites before the others).
     /// </summary>
     UiListItem Row(ScannedServer server)
     {
         bool favorite = IsFavorite(server);
-        string rawName = MyGuiColours.Literal(server.Info.Name);
+        string rawName = MyGuiColours.Literal(server.DisplayName);
         if (server.Info.PasswordRequired) rawName = Loc.Tr("[Password] {1}", rawName);
         string name = favorite ? Loc.Tr("[*] {1}", rawName) : rawName;
 
@@ -361,7 +401,7 @@ sealed class ServerBrowserPage(MultiplayerDialog dialog, PlayerInterface player)
         string playersKey = rank + (99999 - server.Info.Players).ToString("D5", CultureInfo.InvariantCulture);
         string modsKey = rank + server.Info.ModCount.ToString("D5", CultureInfo.InvariantCulture);
         string pingKey = rank + (server.PingMs < 0 ? 99999 : server.PingMs).ToString("D5", CultureInfo.InvariantCulture);
-        var lastUtc = dialog.Settings.LastJoinedUtc(server.Entry.Address);
+        var lastUtc = LastJoinedUtc(server);
         string joinedKey = rank + (lastUtc is { } u
             ? (DateTime.MaxValue.Ticks - u.Ticks).ToString("D20", CultureInfo.InvariantCulture)
             : "99999999999999999999");

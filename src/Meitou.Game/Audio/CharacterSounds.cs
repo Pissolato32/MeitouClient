@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Numerics;
 using Meitou.Data;
+using Meitou.Data.Audio;
 using Meitou.Data.Characters;
 using Meitou.Data.Fcs;
 using Meitou.Data.World;
@@ -164,6 +165,11 @@ public sealed class CharacterSounds
     /// The height under which a walker is in water (<c>FUN_14065df80</c>: 100).
     /// </summary>
     public const float WaterHeight = 100;
+
+    /// <summary>
+    /// The speed parameter sent for every moving character.
+    /// </summary>
+    static readonly uint MovementSpeed = WwiseHash.Id("Movement_Speed");
 
     /// <summary>
     /// Meitou's puddles (the wet world, <c>GroundSplashes.InPuddle</c>): a character standing in one walks on the Water surface. Null: none.
@@ -478,6 +484,7 @@ public sealed class CharacterSounds
             Remove(key);
             return;
         }
+        bool moved = e.Profile is null || e.Position != position;
         e.Frame = _frame;
         if (!ReferenceEquals(e.Profile, profile))
         {
@@ -499,15 +506,19 @@ public sealed class CharacterSounds
                 if (profile.Weapons is { } weapon) _player.SetSwitch("Weapons", weapon, e.Object);
             }
         }
-        e.Position = position;
 
         // No front: the attenuation cone of the impact sounds (90 / 245 degrees, -6 dB) would halve a blow on a fighter facing away from the listener
-        // (docs/audio.md "Attenuation").
-        _player.SetPosition(e.Object, position);
+        // (docs/audio.md "Attenuation"). An unmoved body keeps its place without taking the mixer's position lock again.
+        if (moved)
+        {
+            e.Position = position;
+            _player.SetPosition(e.Object, position);
+        }
+
         if (d2 < SpeedLimit && MathF.Abs(speed - e.Speed) > 0.01f)
         {
             e.Speed = speed;
-            _player.SetParameter("Movement_Speed", speed, e.Object);
+            _player.SetParameter(MovementSpeed, speed, e.Object);
         }
         if (speed > 0) UpdateSurface(e, position, d2);
         if (e.Profile.Ambient is { } ambient) UpdateAmbient(e, ambient, d2);
@@ -622,7 +633,8 @@ public sealed class CharacterSounds
             }
             cursor.Frame = _frame;
             cursor.Work = layer.Work;
-            cursor.State.Update(events, Math.Clamp(layer.Fraction, 0, 1), i == dominant, ev => Fire(e, ev, d2, cursor.Work));
+            cursor.State.Update(events, Math.Clamp(layer.Fraction, 0, 1), i == dominant, (Sounds: this, Entry: e, Distance2: d2, cursor.Work),
+                static (s, ev) => s.Sounds.Fire(s.Entry, ev, s.Distance2, s.Work));
         }
         // An animation that is gone: its events' stop events (the destructor, FUN_1400647e0).
         for (int k = e.Cursors.Count - 1; k >= 0; k--)

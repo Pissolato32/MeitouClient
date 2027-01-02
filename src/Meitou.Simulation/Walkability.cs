@@ -1,5 +1,6 @@
 using System.Numerics;
 using Meitou.Data.World;
+using Meitou.Simulation.Movement;
 
 namespace Meitou.Simulation;
 
@@ -21,6 +22,14 @@ public sealed record PathResult(IReadOnlyList<Vector3> Points)
     /// Whether this no-path answer is <see cref="ShutOff"/>: the goal is on loaded ground and cannot be reached, so nothing walks at it.
     /// </summary>
     public bool Unreachable { get; init; }
+    /// <summary>
+    /// No path, and the walker goes on along the one it has.
+    /// </summary>
+    internal static readonly PathResult GoOn = new([]);
+    /// <summary>
+    /// Whether the search was cut short by its limit and may go on where it stopped: asked again, it uses what it learned so far.
+    /// </summary>
+    internal bool GoesOn { get; init; }
     /// <summary>
     /// Whether a path was found.
     /// </summary>
@@ -73,10 +82,10 @@ public sealed record PathResult(IReadOnlyList<Vector3> Points)
 internal readonly record struct RoadWaypoint(Vector3 Position, float Width);
 
 /// <summary>
-/// Cached proof that the road exit reaches the final goal on a specific navmesh snapshot (<see cref="World"/>) and door table version
+/// Cached proof that the road exit reaches the final goal on a specific navmesh snapshot (<see cref="WorldStamp"/>) and door table version
 /// (<see cref="DoorsVersion"/>); transient, never saved or hashed.
 /// </summary>
-internal readonly record struct RoadExitProof(object? World, int DoorsVersion);
+internal readonly record struct RoadExitProof(long WorldStamp, int DoorsVersion);
 
 /// <summary>
 /// Where characters can stand and walk (docs/simulation.md, "Movement and paths"). The open-ground stand-in comes first;
@@ -176,6 +185,12 @@ public interface IWalkability
     float TerrainHeight(float x, float z) => GroundHeight(x, z);
 
     /// <summary>
+    /// The ground the original stands an outdoor building on at world X/Z, which a save's instance Y counts from (docs/formats/zones.md "Placement
+    /// height"): a coarser grid than <see cref="TerrainHeight"/>, and never under the water floor. Default: the terrain, at least that floor.
+    /// </summary>
+    float BuildingGround(float x, float z) => MathF.Max(TerrainHeight(x, z), TerrainHeightmap.BuildingGroundFloor);
+
+    /// <summary>
     /// What a character at height <paramref name="y"/> on the water stands on, as the original's water state reads it (docs/game/pathfinding.md
     /// "Water states"): a walkable floor or deck just under it (a building whose ground floor lies under the water level, #345), else the terrain
     /// under the water. Default: the terrain.
@@ -193,7 +208,8 @@ public interface IWalkability
     /// <summary>
     /// The height a character made at (<paramref name="x"/>, <paramref name="y"/>, <paramref name="z"/>) is seated at
     /// (docs/game/pathfinding.md "Made on the mesh"): the walkable surface of its column nearest <paramref name="y"/> in height, however far up or
-    /// down; null where it stands on one already, is over all of them or the column has none (it keeps its height).
+    /// down, but from a hill hidden inside a building its floor (<see cref="WalkableSpots.HiddenHillFloor"/>); null where it stands on one already,
+    /// is over all of them or the column has none (it keeps its height).
     /// </summary>
     float? SeatHeight(float x, float z, float y) => null;
 
@@ -206,25 +222,40 @@ public interface IWalkability
     /// <summary>
     /// The search of <see cref="FloorNear"/>, for an implementation that keeps its answers; uncached out to <paramref name="reach"/> for a wider one.
     /// </summary>
-    static Vector3? ScanFloor(IWalkability walk, float x, float z, float y, float slack, float reach = FloorSearch)
-    {
-        for (float r = 0; r <= reach; r += 2)
-        {
-            for (int k = 0; k < (r == 0 ? 1 : 8); k++)
-            {
-                float px = x + r * StrictMathF.Cos(k * MathF.PI / 4), pz = z + r * StrictMathF.Sin(k * MathF.PI / 4);
-                if (!walk.TryStand(px, pz, y, out float g)) continue;
-                if (MathF.Abs(g - y) <= slack) return new Vector3(px, g, pz);
-            }
-        }
-
-        return null;
-    }
+    static Vector3? ScanFloor(IWalkability walk, float x, float z, float y, float slack, float reach = FloorSearch) =>
+        FloorRings.First(walk, new Vector3(x, y, z), slack, reach);
 
     /// <summary>
     /// How far (units) <see cref="FloorNear"/> looks round a spot (engine choice: more than a table's half width).
     /// </summary>
     public const float FloorSearch = 12;
+}
+
+/// <summary>
+/// The ring search behind <see cref="IWalkability.ScanFloor"/>.
+/// </summary>
+static class FloorRings
+{
+    /// <summary>
+    /// The first point on the rings round <paramref name="at"/>, out to <paramref name="reach"/>, with a floor within <paramref name="slack"/> of its
+    /// height that passes <paramref name="keep"/>; null when there is none.
+    /// </summary>
+    public static Vector3? First(IWalkability walk, Vector3 at, float slack, float reach, Func<Vector3, bool>? keep = null)
+    {
+        for (float r = 0; r <= reach; r += 2)
+        {
+            for (int k = 0; k < (r == 0 ? 1 : 8); k++)
+            {
+                float px = at.X + r * StrictMathF.Cos(k * MathF.PI / 4), pz = at.Z + r * StrictMathF.Sin(k * MathF.PI / 4);
+                if (!walk.TryStand(px, pz, at.Y, out float g) || !(MathF.Abs(g - at.Y) <= slack)) continue;
+
+                var floor = new Vector3(px, g, pz);
+                if (keep is null || keep(floor)) return floor;
+            }
+        }
+
+        return null;
+    }
 }
 
 /// <summary>
@@ -354,10 +385,23 @@ public static class WalkableSpots
     /// The walkable surface at ground level at a spot: the one a character standing on the terrain there would stand on, or null where the only
     /// surfaces are far above the terrain (a ruin's raised floors, a rock's top, a wall's top). The original sets a wild spot on the terrain and snaps
     /// it to the navmesh from there (<c>FUN_1408f50d0</c>, <b>Verified</b>), so it starts on the surface nearest the terrain, not the highest (#731: a
-    /// beak thing made on a ruin's top floor).
+    /// beak thing made on a ruin's top floor). In a building sunk into a hill, whose terrain is hidden inside the room, its floor
+    /// (<see cref="HiddenHillFloor"/>).
     /// </summary>
-    public static float? GroundLevel(IWalkability walk, Vector2 p) =>
-        walk.TryStand(p.X, p.Y, walk.TerrainHeight(p.X, p.Y), out float y) ? y : null;
+    public static float? GroundLevel(IWalkability walk, Vector2 p)
+    {
+        float terrain = walk.TerrainHeight(p.X, p.Y);
+        return walk.TryStand(p.X, p.Y, terrain, out float y) ? y : HiddenHillFloor(walk, new Vector3(p.X, terrain, p.Y));
+    }
+
+    /// <summary>
+    /// The floor for one at <paramref name="at"/> when that is on the terrain where nobody can stand on it, a hill hidden inside a building (placed
+    /// there before the building's mesh was loaded, #4187): the building's lowest floor there (engine choice: nobody gets up there in the original,
+    /// so it has no rule for it; the surface nearest in height can be the roof). Null anywhere else.
+    /// </summary>
+    internal static float? HiddenHillFloor(IWalkability walk, Vector3 at) =>
+        MovementSystem.OnTerrain(walk, at) && !walk.TryStand(at.X, at.Z, at.Y, out float floor) && floor < at.Y
+            && walk.InteriorNear(at with { Y = floor }, MovementSystem.FloorSlack) is not null ? floor : null;
 
     /// <summary>
     /// Where a kept member of a stand-in that travelled <paramref name="delta"/> is made (docs/simulation.md, "Hand-off"): its kept spot moved along,

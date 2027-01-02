@@ -29,7 +29,8 @@ namespace Meitou.Simulation.Bodies;
 public sealed class BodySystem(GameConstants constants, BodyOptions? options = null, float bodyTimeScale = 1, GameDatabase? db = null) : ITickSystem
 {
     /// <summary>
-    /// Game hours in one tick: 11/36000 h is 1/30 game s at the Verified 1200/11 s per game hour (<c>GameClock</c>).
+    /// Game hours in one tick of the default length: 11/36000 h is 1/30 game s at the Verified 1200/11 s per game hour (<c>GameClock</c>). It
+    /// converts a time kept in <see cref="World.ClockTick"/>, never one in <see cref="World.Tick"/>, whose length changes under Slowshift.
     /// </summary>
     public const float HoursPerTick = 11f / 36000;
 
@@ -49,14 +50,19 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
     public const float HeldCorpseHours = 6;
 
     /// <summary>
-    /// The ticks 12 game hours take at this world's tick length (<see cref="World.SecondsPerGameHour"/>).
+    /// The steps of <see cref="World.ClockTick"/> 12 game hours take (<see cref="World.SecondsPerGameHour"/>).
     /// </summary>
-    public static long CorpseTicksOf(World world) => CorpseTicksAt(world.TickSeconds);
+    public static long CorpseTicksOf(World world) => CorpseTicksAt(world.Settings.TickSeconds);
 
     /// <summary>
     /// <see cref="CorpseHours"/> in ticks of <paramref name="tickSeconds"/> long (a replica's clock knows the tick length without a world).
     /// </summary>
     public static long CorpseTicksAt(float tickSeconds) => (long)(CorpseHours * World.SecondsPerGameHour / tickSeconds);
+
+    /// <summary>
+    /// The rigs the characters are drawn with, for the size of their body meshes (<see cref="MedicalClock.InView"/>); null: everyone's is a person's.
+    /// </summary>
+    internal Data.Characters.CharacterRigs? Rigs { get; init; }
 
     /// <summary>
     /// The CONSTANTS the medical tick and the XP rates read.
@@ -347,7 +353,7 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
         var cold = table.Cold(i)!;
         if (cold.Medical is not { } medical || cold.Race is not { } race || cold.Stats is not { } stats) return;
         ref var n = ref table.Next[i];
-        if (medical.Dead && cold.DiedTick < 0) cold.DiedTick = world.Tick;   // also when something outside the tick killed it (a hit)
+        if (medical.Dead && cold.DiedTick < 0) cold.DiedTick = world.ClockTick;   // also when something outside the tick killed it (a hit)
         StopIncapacitated(table, i, cold, medical, ref n);
         SheatheRagdolled(cold);
         if (medical.Dead) return;
@@ -369,7 +375,7 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
         // The combat system's own context (hits) reads the encumbrance from the fighter, so it matches the one used here.
         if (cold.Fighter is { } fighter) fighter.EncumbranceFactor = encumbrance;
         if (world.BloodMarks is { } marks && medical.Bleeding > 0 && cold.WaterState == 0)
-            BloodTrail(world, marks, i, cold, medical.Bleeding, race, in n);
+            BloodTrail(world, marks, i, cold, medical.Bleeding, race, in n, dt + MathF.Max(0, ctx.BudgetSeconds));
         events ??= [];
         events.Clear();
         HealthObservers.Before(world, i);
@@ -384,6 +390,7 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
         cold.SwimSpeed = Speed.Swim(race, stats, medical, encumbrance);
         float dry = DryTopSpeed(world, i, cold, race, stats, medical, encumbrance);
         cold.WaterTime = WaterTime(dry, cold, race, medical);
+        cold.DrySpeed = dry;
         float now = TopSpeedIn(cold.WaterState, dry, cold, race, medical);
         cold.TopSpeedNow = now;
 
@@ -482,6 +489,7 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
             Seed = world.Seed,
             CharacterKey = Rng.Key(world.Characters.IdOf(i)),
             BodyTimeScale = BodyTimeScale,
+            MaxKoSeconds = world.MaxKoSeconds,
             // In a bed (state 1) a character rests: degeneration stops, the bed scales healing, blood and hunger take the resting rates; held
             // (state 2) the organic rate doubles.
             Bed = bed,
@@ -490,8 +498,10 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
             Resting = bed != BedKind.None,
             HungerFloor = HungerFloor(world, cold, medical),
             HoldHungerFloor = world.HungerFloorFix,
+            NoProstheticLegKo = world.ProstheticLegKoFix,
             HungerStopped = world.Departures.Unattended(cold),
             HealMult = cold.InSomething == Locks.HeldState.Imprisoned ? 2 : 1,
+            AnimalDownHeal = cold.IsPlayer && cold.Fighter is { IsAnimal: true } && CharacterFacts.Down(cold),
             PlayDead = i < _playDead.Length && _playDead[i],
             GetUpUnasked = i < _unasked.Length && _unasked[i],
             PeriodicTurn = cold.PeriodicDue,
@@ -575,25 +585,27 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
     }
 
     /// <summary>
-    /// The blood a bleeding character out of the water leaves (<c>FUN_140652000</c>, docs/game/blood-decals.md): standing still (by its carrier's
-    /// speed when carried) its pool grows; walking, a smear every 4 units, as opaque as the bleeding (at most 1); carried, drops of min(0.5, bleeding
-    /// / 10) once a build-up of random × bleeding × dt × 10 passes 1, where it has moved more than a unit. Display only
-    /// (<see cref="World.BloodMarks"/>): the trail's state on the cold row is not hashed.
+    /// The blood a bleeding character out of the water leaves (<c>FUN_140652000</c>, docs/game/blood-decals.md). One that is down or low (posture
+    /// not 0) grows its pool while still (by its carrier's speed when carried) and crawls on a smear every 4 units, as opaque as the bleeding (at
+    /// most 1). Everyone else, upright or carried along, leaves drops of min(0.5, bleeding / 10) once a build-up of random × bleeding ×
+    /// <paramref name="dt"/> (the medical time) × 10 passes 1, where it has moved more than a unit. Display only (<see cref="World.BloodMarks"/>): the trail's state
+    /// on the cold row is not hashed.
     /// </summary>
     static void BloodTrail(
-        World world, ConcurrentQueue<BloodMark> marks, int slot, CharacterCold cold, float bleeding, RaceData race, in CharacterHot n)
+        World world, ConcurrentQueue<BloodMark> marks, int slot, CharacterCold cold, float bleeding, RaceData race, in CharacterHot n, float dt)
     {
         var table = world.Characters;
         var id = table.IdOf(slot);
         var velocity = table.IsAlive(cold.CarriedBy) ? table.Previous[cold.CarriedBy.Slot].Velocity : n.Velocity;
         var at = n.Position;
         float moved = Vector2.DistanceSquared(new Vector2(cold.BloodMark.X, cold.BloodMark.Z), new Vector2(at.X, at.Z));
-        if (velocity.X == 0 && velocity.Z == 0)
+        bool low = !CharacterFacts.PostureZero(cold);
+        if (low && velocity.X == 0 && velocity.Z == 0)
         {
             marks.Enqueue(new BloodMark(BloodMarkKind.Pool, id, at, default, bleeding, race.BloodColour));
             cold.BloodMark = at;
         }
-        else if (cold.CarriedBy.IsNone)
+        else if (low && cold.CarriedBy.IsNone)
         {
             if (moved <= 16) return;
             cold.BloodMark = at;
@@ -603,7 +615,7 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
         else if (bleeding > 0.01f)
         {
             float roll = Rng.Float(Rng.Hash(world.Seed, Rng.Key(id), RngPurpose.BloodTrail, (ulong)world.Tick * 3));
-            cold.BloodDrip += roll * bleeding * world.TickSeconds * 10;
+            cold.BloodDrip += roll * bleeding * dt * 10;
             if (cold.BloodDrip <= 1) return;
             cold.BloodDrip = 0;
             if (moved <= 1) return;
@@ -765,7 +777,8 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
         if (load <= 0 && !carrying) return 1;
 
         float strengthMult = medical.StatMultiplier(StatsEnumerated.Strength);
-        return Encumbrance.Factor(Constants, load, carrying, stats.Strength, strengthMult, stats.CarryModifiersOrNull, stats.Terms);
+        return Encumbrance.Factor(
+            Constants, load, carrying, stats.Strength * stats.Scale, strengthMult, stats.CarryModifiersOrNull, stats.Terms);
     }
 
     /// <summary>
@@ -775,30 +788,37 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
         cold.StealthExposureTick >= world.Tick - (long)MathF.Ceiling(1 / world.TickSeconds) ? cold.StealthExposure : StealthExposure.Unobserved;
 
     /// <summary>
-    /// The exposure a sneaker's stealth XP is paid at: <see cref="ExposureOf"/>, raised to noticed by a watcher of the last 4 s. The Stealth
-    /// tooltip's "XP rate:" shows its rate (the original prints the rate its XP call stored, <c>FUN_14088f9a0</c>, <c>FUN_1408c65a0</c>), so both
-    /// read this.
+    /// The exposure a sneaker's stealth XP is paid at: <see cref="StealthExposure.Unobserved"/> unless it counts as observed (<see cref="Observed"/>),
+    /// however closely a neutral looks at it; then <see cref="StealthExposure.Noticed"/> with a looker that noticed it now or in the last 4 s, else
+    /// <see cref="StealthExposure.Near"/>. The Stealth tooltip's "XP rate:" shows its rate (the original prints the rate its XP call stored,
+    /// <c>FUN_14088f9a0</c>, <c>FUN_1408c65a0</c>), so both read this.
     /// </summary>
-    internal static StealthExposure PaidExposureOf(World world, CharacterCold cold)
+    internal static StealthExposure PaidExposureOf(World world, int slot, CharacterCold cold)
     {
-        var exposure = ExposureOf(world, cold);
-        return exposure < StealthExposure.Noticed && Watched(world, cold) ? StealthExposure.Noticed : exposure;
+        if (!Observed(world, slot, cold)) return StealthExposure.Unobserved;
+
+        bool noticed = ExposureOf(world, cold) >= StealthExposure.Noticed || Watched(world, cold);
+        return noticed ? StealthExposure.Noticed : StealthExposure.Near;
     }
 
     /// <summary>
+    /// The 'observed' argument of the sneak XP (<c>FUN_1408586d0</c>, <b>Verified</b>): the sneaker senses an enemy, is a slave (slave state 1) or
+    /// has a pending crime. The original's fourth case, a building of an allied faction that is not public, is not modelled.
+    /// </summary>
+    static bool Observed(World world, int slot, CharacterCold cold) =>
+        cold.Pending is not null || cold.SlaveState == 1 || CharacterFacts.Senses(world, slot) is { Enemies: > 0 };
+
+    /// <summary>
     /// One sneaker's stealth XP (<c>FUN_1408586d0</c> calls <c>FUN_1408c65a0</c> when someone is watched or sensed and the sneaker is moving or has a
-    /// pending crime): a mover with someone sensed or watching, a sneaker standing still with a pending crime counts as observed, and at x0.1 for not
-    /// moving (<b>Verified</b>; the building trigger of the original is unresolved and not modelled).
+    /// pending crime, <b>Verified</b>), at the rate of <see cref="PaidExposureOf"/>, x0.1 for one standing still.
     /// </summary>
     void SneakXp(World world, int i, CharacterCold cold, CharacterStats stats, RaceData race, bool moving, float dt)
     {
         if (!moving && cold.Pending is null) return;
-        var exposure = PaidExposureOf(world, cold);
-        if (exposure == StealthExposure.Unobserved && !SomeoneAbout(world, i)) return;
+        if (!Watched(world, cold) && !SomeoneAbout(world, i)) return;
+
         cold.StealthFactor = 1;   // the sneak XP step resets the hearing checks' exposure factor (FUN_1408c65a0)
-        // the 'observed' argument is forced by a pending crime
-        if (cold.Pending is not null && exposure == StealthExposure.Unobserved) exposure = StealthExposure.Near;
-        _xp.Sneaking(stats, race, exposure, dt, moving);
+        _xp.Sneaking(stats, race, PaidExposureOf(world, i, cold), dt, moving);
     }
 
     /// <summary>
@@ -994,10 +1014,10 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
     {
         if (cold.IsImprisoned && world.Settings.Server is { } server && server.PrisonerDecayFor(world.Players.Mode) is > 0 and float decayHours
             && Population.NpcRedress.IsNpc(world, cold))
-            return (long)(decayHours * World.SecondsPerGameHour / world.TickSeconds);
+            return (long)(decayHours * World.SecondsPerGameHour / world.Settings.TickSeconds);
 
         if (!cold.CarriedBy.IsNone || cold.InSomething != Locks.HeldState.None)
-            cold.KeepDeadAtMost(world.Tick, (long)(HeldCorpseHours * World.SecondsPerGameHour / world.TickSeconds));
+            cold.KeepDeadAtMost(world.ClockTick, (long)(HeldCorpseHours * World.SecondsPerGameHour / world.Settings.TickSeconds));
 
         return CorpseTicksOf(world);
     }
@@ -1020,7 +1040,7 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
             bool unloaded = world.RequestedZones is { } requested
                 && WorldLayout.ZoneOf(table.Next[i].Position.X, table.Next[i].Position.Z) is { IsInsideGrid: true } zone
                 && !requested.Contains(zone);
-            if (!unloaded && cold.DeadTicks(world.Tick) <= lifetime)
+            if (!unloaded && cold.DeadTicks(world.ClockTick) <= lifetime)
             {
                 Flies(world, i, cold);
                 return;
@@ -1087,7 +1107,8 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
         bool calm = cold.Race is { IsRobot: false } && world.Weather?.At(at.X, at.Z) is { } here
             && (here.Affect == Data.World.WeatherAffecting.None || world.Shelters.At(world, at) != Shelter.None);
         if (!calm) cold.HasFlies = false;
-        else if (!cold.HasFlies && cold.DeadTicks(world.Tick) * world.TickSeconds > FliesHours * World.SecondsPerGameHour) cold.HasFlies = true;
+        else if (!cold.HasFlies && cold.DeadTicks(world.ClockTick) * world.Settings.TickSeconds > FliesHours * World.SecondsPerGameHour)
+            cold.HasFlies = true;
     }
 
     /// <summary>

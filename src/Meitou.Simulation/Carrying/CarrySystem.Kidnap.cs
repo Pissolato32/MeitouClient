@@ -101,7 +101,7 @@ public sealed partial class CarrySystem
         talk?.TagEnemy(world, b, i);
         Crimes?.SetPending(world, i, Crime.CrimeCode.Kidnapping, victim.Faction, victimId, Crime.CrimeSystem.MinTimer);
         float chance = KidnapChance(world, i, b);
-        float roll = Rng.Float(Rng.Hash(world.Seed, Rng.Key(kidnapperId), RngPurpose.Kidnap, (ulong)world.Tick)) * 100;
+        float roll = Rng.Float(Rng.Hash(world.RollSeed, Rng.Key(kidnapperId), RngPurpose.Kidnap, (ulong)world.Tick)) * 100;
         bool success = roll <= chance;
 
         // A miss always trains assassination by 300; a hit by 100 only on a victim neither out nor dead (the branch that knocks it out,
@@ -121,7 +121,7 @@ public sealed partial class CarrySystem
             if (victim.Medical is { Incapacitated: false } medical)
             {
                 float assassination = cold.Stats?[StatsEnumerated.Assassination] ?? 0;
-                medical.KnockOut(KidnapKoMin + (KidnapKoMax - KidnapKoMin) * assassination * 0.01f);
+                medical.KnockOut(MedicalState.CapKoSeconds(KidnapKoMin + (KidnapKoMax - KidnapKoMin) * assassination * 0.01f, world.MaxKoSeconds));
                 TaskStart.Stand(table, b);
                 table.Next[b].Velocity = System.Numerics.Vector3.Zero;
                 Train(100);

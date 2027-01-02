@@ -17,13 +17,14 @@ static class GameRelaunch
     [
         "--load", "--connect", "--player-id", "--title-notice", "--listen", "--player-mode", "--motd", "--exec", "--setup", "--quit-after",
         "--screenshot", "--screenshot-after", "--screenshot-out", "--send-rate", "--bots", "--bot-order", "--transport", "--max-players",
-        "--interaction-time", "--boss-attack-slots", "--raid-scaling", "--sparring-xp",
-        "--admin-pause-key", "--boss-respawn", "--boss-leash",
+        "--interaction-time", "--boss-attack-slots", "--raid-scaling", "--raid-budget", "--sparring-xp", "--logout-near-enemies", "--max-ko-minutes",
+        "--admin-pause-key", "--boss-respawn", "--boss-leash", "--vendor-leash",
         "--boss-guards", "--boss-guard-respawn", "--nest-respawn", "--loot-respawn", "--unique-respawn", "--reclaim-notice",
-        "--blueprint-recovery", "--pvp-zone", "--release-normal-speed", "--dye-all-gear", "--max-houses-per-town", "--chat-local-radius",
+        "--blueprint-recovery", "--pvp-zone", "--release-normal-speed", "--release-normal-seconds", "--dye-all-gear", "--max-houses-per-town",
+        "--chat-local-radius",
         "--chat-translation", "--chat-translation-url", "--chat-translation-region",
-        "--chat-translation-daily-chars", "--chat-translation-channels", "--server-name", "--public-port",
-        "--spawn-towns", "--world-setting", "--adaptive-send-rate",
+        "--chat-translation-daily-chars", "--chat-translation-channels", "--server-name", "--public-port", "--public-host",
+        "--spawn-towns", "--start-stats", "--world-setting", "--adaptive-send-rate", "--adaptive-patrol-spawns", "--local-patrols",
         Meitou.Join.JoinParser.ConnectSwitch, Meitou.Join.JoinParser.ConnectLobbySwitch,
     ];
 
@@ -32,10 +33,10 @@ static class GameRelaunch
     /// </summary>
     static readonly HashSet<string> Dropped =
         ["--continue", "--server", "--stop-with-host", "--title-preview", "--pause-when-empty", "--public",
-            "--allow-non-latin-names", "--relocate-nests",
-            "--freeze-offline", "--no-offline-raids", "--no-offline-war", "--offline-cages-open", "--force-camera-leash", "--mutual-war", "--no-sparring", "--learn-in-place",
-            "--vendor-respawn", "--daily-restock", "--per-player-vendor-cats", "--no-takeovers", "--npc-relations-change", "--no-boss-assassination", "--no-landlords", "--no-road-building", "--no-meitou-chat-highlight",
-            "--free-building-moves", "--local-hidden-slots", "--shared-hidden-slots"];
+            "--allow-non-latin-names", "--relocate-nests", "--guard-lab-loot",
+            "--freeze-offline", "--no-offline-war", "--offline-cages-open", "--force-camera-leash", "--mutual-war", "--no-sparring", "--learn-in-place",
+            "--vendor-respawn", "--daily-restock", "--per-player-vendor-cats", "--no-takeovers", "--npc-relations-change", "--npc-ally-town-fights", "--no-boss-assassination", "--no-landlords", "--no-road-building", "--no-meitou-chat-highlight",
+            "--free-building-moves", "--local-hidden-slots", "--shared-hidden-slots", "--hide-speed-voters"];
 
     /// <summary>
     /// The options a hosted server takes over from this run: the plain flags, and the ones with a value.
@@ -127,7 +128,7 @@ static class GameRelaunch
         {
             string arg = args[i];
             if (DroppedWithValue.Contains(arg)) i++;
-            else if (arg is "--new-game" or "--local-raid-spawns" or "--no-offline-break-ins")
+            else if (arg is "--new-game" or "--local-raid-spawns" or "--no-offline-raids" or "--no-offline-break-ins")
             {
                 if (Host.GameOptions.HasOptionalValue(args, i)) i++;
             }

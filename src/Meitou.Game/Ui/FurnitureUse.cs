@@ -1,6 +1,8 @@
 using System.Numerics;
+using Meitou.Data.Gameplay;
 using Meitou.Data.Gameplay.Ai;
 using Meitou.Data.Gameplay.Construction;
+using Meitou.Data.World;
 using Meitou.Game.Building;
 using Meitou.Simulation;
 using Meitou.Simulation.Locks;
@@ -53,9 +55,7 @@ sealed class FurnitureUse(PlayerInterface player)
         {
             if (player.Build.Services?.Placement.Footprint(b.Record) is { } footprint)
             {
-                var yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, b.Yaw);
-                var placed = footprint.Place(b.Position, yaw);
-                if (player.Picking.BuildingRayT(ray, placed, footprint.YMin, footprint.YMax, b.Record, b.Position, b.Position.Y, yaw) is { } t
+                if (player.Picking.FurnitureRayT(ray, footprint, b.Record, b.Position, b.Yaw) is { } t
                     && t < bestT && !Unseen(b.Id, b.Position) && !player.Obscured(ray, t))
                 {
                     (hit, bestT) = ((b, t), t);
@@ -186,9 +186,7 @@ sealed class FurnitureUse(PlayerInterface player)
         {
             if (placement.Footprint(c.Record) is not { } footprint) continue;
 
-            var yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, c.Yaw);
-            var placed = footprint.Place(c.Position, yaw);
-            if (player.Picking.BuildingRayT(ray, placed, footprint.YMin, footprint.YMax, c.Record, c.Position, c.Position.Y, yaw) is { } t
+            if (player.Picking.FurnitureRayT(ray, footprint, c.Record, c.Position, c.Yaw) is { } t
                 && t < bestT && !Unseen(c.Id, c.Position) && !player.Obscured(ray, t))
             {
                 (hit, bestT) = ((c, t), t);
@@ -434,9 +432,7 @@ sealed class FurnitureUse(PlayerInterface player)
         {
             if (placement.Footprint(c.Record) is not { } footprint) continue;
 
-            var yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, c.Yaw);
-            var placed = footprint.Place(c.Position, yaw);
-            if (player.Picking.BuildingRayT(ray, placed, footprint.YMin, footprint.YMax, c.Record, c.Position, c.Position.Y, yaw) is { } t
+            if (player.Picking.FurnitureRayT(ray, footprint, c.Record, c.Position, c.Yaw) is { } t
                 && t < bestT && !Unseen(c.Id, c.Position) && !player.Obscured(ray, t))
             {
                 (hit, bestT) = ((c, t), t);
@@ -564,14 +560,27 @@ sealed class FurnitureUse(PlayerInterface player)
 
     /// <summary>
     /// The pointer over a door: <c>spanner</c> for a broken one (<c>FUN_1407fc6e0</c>), <c>lock</c> for the player's own locked one, <c>lockpick</c>
-    /// for another faction's, else <c>door</c>.
+    /// for another faction's, else <c>door</c>, also for a locked one that lets the viewer through (<see cref="DoorLetsIn"/>, engine).
     /// </summary>
     internal string DoorPointer((DoorPick Door, bool Locked) pick) =>
-        DoorBroken(pick.Door) ? "spanner" : !pick.Locked ? "door" : pick.Door.Owner == player.Viewer.Faction ? "lock" : "lockpick";
+        DoorBroken(pick.Door) ? "spanner" : !pick.Locked || DoorLetsIn(pick.Door) ? "door" : pick.Door.Owner == player.Viewer.Faction ? "lock" : "lockpick";
+
+    /// <summary>
+    /// Whether <paramref name="door"/> is another faction's locked door whose owner lets the viewer's faction in: the entry tier Ally or Coalition
+    /// (<see cref="Meitou.Simulation.Locks.DoorView.Entry"/>; the simulation's rule is <c>PlayerRoster.MayPassDoor</c>).
+    /// </summary>
+    internal bool DoorLetsIn(DoorPick door)
+    {
+        var snapshot = player.Session.CurrentSnapshot;
+        return door.Owner != player.Viewer.Faction
+            && snapshot.Doors.GetValueOrDefault((door.Building, door.Door)).Entry is (AccessTier.Ally or AccessTier.Coalition) and { } tier
+            && DiplomacySection.AllowsAccess(snapshot, tier, door.Owner);
+    }
 
     /// <summary>
     /// A right press on a door (true, with a selection): another faction's locked door opens its context menu
-    /// (<see cref="ContextMenuWindow.DoorVerbs"/>) at once unless Shift is held (<c>FUN_140800250</c>, <b>Verified</b>); any other door, released
+    /// (<see cref="ContextMenuWindow.DoorVerbs"/>) at once unless Shift is held (<c>FUN_140800250</c>, <b>Verified</b>) or it lets the viewer in
+    /// (<see cref="DoorLetsIn"/>, engine); any other door, released
     /// quickly, gives the door order, where Alt picks another faction's locked lock, held, the menu (titled "Door": the door's own name is not
     /// published, engine choice).
     /// </summary>
@@ -580,7 +589,7 @@ sealed class FurnitureUse(PlayerInterface player)
         if (player.SelectedIds().Count == 0 || PickDoor(p) is not { } pick) return false;
 
         if (!player.InventoryWindows.PressShift && pick.Locked && !DoorBroken(pick.Door) && pick.Door.Owner != player.Viewer.Faction
-            && player.ContextMenuWindow.Menu(Loc.Tr("Door"), p, player.ContextMenuWindow.DoorVerbs(pick)) is { } now)
+            && !DoorLetsIn(pick.Door) && player.ContextMenuWindow.Menu(Loc.Tr("Door"), p, player.ContextMenuWindow.DoorVerbs(pick)) is { } now)
         {
             player.ContextMenuWindow.OpenMenu = now;
             return true;
@@ -630,9 +639,7 @@ sealed class FurnitureUse(PlayerInterface player)
         {
             if (player.Build.Services?.Placement.Footprint(d.Record) is { } footprint)
             {
-                var yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, d.Yaw);
-                var placed = footprint.Place(d.Position, yaw);
-                if (player.Picking.BuildingRayT(ray, placed, footprint.YMin, footprint.YMax, d.Record, d.Position, d.Position.Y, yaw) is { } t
+                if (player.Picking.FurnitureRayT(ray, footprint, d.Record, d.Position, d.Yaw) is { } t
                     && t < bestT && AboveViewedFloor?.Invoke(d.Position) != true && !player.Obscured(ray, t))
                 {
                     (hit, bestT) = ((d, t), t);
@@ -707,15 +714,15 @@ sealed class FurnitureUse(PlayerInterface player)
     // the pointer over one is <c>use</c>; a quick right click mans it (UseTurretOrder), with Shift it becomes the Turret guard job; held, the menu
     // offers "Man Turret". A player's own turret is a build site and goes through the site verbs instead.
     /// <summary>
-    /// The nearest town turret under the pixel, before the ground: its placement key, BUILDING record and ray distance, picked on its collision as a
-    /// level building is (<see cref="BuildingSelection.PickBuildingAt"/>).
+    /// The nearest turret of a town or a camp under the pixel, before the ground: its placement key (a camp's piece id), BUILDING record, world
+    /// position, and ray distance, picked on its collision as a level building is (<see cref="BuildingSelection.PickBuildingAt"/>).
     /// </summary>
-    internal (string Key, string Record, float T)? PickTownTurretAt(Vector2 pixel)
+    internal (string Key, string Record, Vector3 Position, float T)? PickTownTurretAt(Vector2 pixel)
     {
         if (player.Ray(pixel) is not { } ray || player.Build.Services is not { } host) return null;
 
         float bestT = player.Picking.PickReach(ray.Origin, ray.Direction).Reach;
-        (string, string, float)? best = null;
+        (string, string, Vector3, float)? best = null;
         foreach (var candidate in host.Placement.StaticAlong(ray.Origin, ray.Direction, bestT))
         {
             var b = candidate.Placement;
@@ -727,7 +734,14 @@ sealed class FurnitureUse(PlayerInterface player)
                 b.Rotation);
             if (hit is not { } t || t >= bestT || player.Obscured(ray, t) || host.WorldInfo(b) is not { Turret: true, Destroyed: false }) continue;
 
-            (best, bestT) = ((b.Key, b.BuildingId, t), t);
+            (best, bestT) = ((b.Key, b.BuildingId, new Vector3(b.Position.X, y, b.Position.Z), t), t);
+        }
+
+        foreach (var camp in player.Session.CurrentSnapshot.NestBuildings)
+        {
+            if (player.BuildingSelection.Useable.DataOf(camp.Record) is not { Function: ObjectRanges.TurretFunction }) continue;
+
+            if (player.BuildingSelection.CampRayT(ray, camp, bestT) is { } t) (best, bestT) = ((camp.Id, camp.Record, camp.Position, t), t);
         }
 
         return best;
@@ -743,7 +757,13 @@ sealed class FurnitureUse(PlayerInterface player)
 
         string site = ProductionSystem.TownWorkPrefix + turret.Key;
         string title = player.Build.Services?.ShownName(turret.Record) ?? turret.Record;
-        ContextMenuWindow.ContextMenu? TurretMenu(Vector2 at) => player.ContextMenuWindow.Menu(title, at, [("Man Turret", () => ManTurret(site))]);
+        var target = new UiMenuTarget(UiMenuTargetKind.Building, title, turret.Position) { Id = site, Record = turret.Record };
+        ContextMenuWindow.ContextMenu? TurretMenu(Vector2 at)
+        {
+            var verbs = new List<(string, Action)> { ("Man Turret", () => ManTurret(site)) };
+            verbs.AddRange(player.ModTargetVerbs(target));
+            return player.ContextMenuWindow.Menu(title, at, verbs);
+        }
 
         if (!player.ContextMenuWindow.ContextPressOn(p, TurretMenu, () => ManTurret(site, clicked: true))) ManTurret(site, clicked: true);
         return true;
@@ -792,9 +812,7 @@ sealed class FurnitureUse(PlayerInterface player)
         {
             if (player.Build.Services?.Placement.Footprint(b.Record) is { } footprint)
             {
-                var yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, b.PlacementYaw);
-                var placed = footprint.Place(b.Position, yaw);
-                if (player.Picking.BuildingRayT(ray, placed, footprint.YMin, footprint.YMax, b.Record, b.Position, b.Position.Y, yaw) is { } t
+                if (player.Picking.FurnitureRayT(ray, footprint, b.Record, b.Position, b.PlacementYaw) is { } t
                     && t < bestT && AboveViewedFloor?.Invoke(b.Position) != true && !player.Obscured(ray, t))
                 {
                     (hit, bestT) = ((b, t), t);

@@ -603,7 +603,7 @@ sealed class LoadingScreen : IDisposable
             float stampScale = headH * 0.78f / _stamp.LineHeight;
             float stampTop = headCy - _stamp.LineHeight * stampScale * 0.5f;
             _stamp.Target = _overlay.Target;
-            _stamp.TextScaled("LOADING...", x0 + 2f * s, stampTop + 2f * s, new Vector4(0, 0, 0, 0.75f * opacity), stampScale);
+            _stamp.TextScaled("LOADING...", x0 + 2f * s, stampTop + 2f * s, new Vector4(0, 0, 0, 0.75f * opacity), stampScale, shadow: true);
             _stamp.TextScaled("LOADING...", x0, stampTop, new Vector4(217 / 255f, 206 / 255f, 184 / 255f, opacity), stampScale);
             _stamp.Flush(width, height);
         }
@@ -806,12 +806,17 @@ sealed class LoadingScreen : IDisposable
     public bool Exiting => _exitStart is not null && ExitProgress < 1;
 
     /// <summary>
-    /// Reveal the ready scene while the panels slide out (Faithful: hidden at once, as the original's window). A fast sky load that never showed
+    /// Reveal the ready scene with the UI mode's usual timing.
+    /// </summary>
+    public void Finish() => Finish(immediate: false);
+
+    /// <summary>
+    /// Reveal the ready scene while the panels slide out (Faithful or headless: hidden at once). A fast sky load that never showed
     /// panels has nothing to dismiss.
     /// </summary>
-    public void Finish()
+    public void Finish(bool immediate)
     {
-        if (_drawn) _exitStart ??= _clock.Elapsed.TotalSeconds - (Faithful ? ExitSeconds : 0);
+        if (_drawn) _exitStart ??= _clock.Elapsed.TotalSeconds - (Faithful || immediate ? ExitSeconds : 0);
     }
 
     /// <summary>

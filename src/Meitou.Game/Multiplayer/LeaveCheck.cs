@@ -29,8 +29,9 @@ static class LeaveCheck
                 && c.Body is not ({ Unconscious: true } or { Dead: true }))
             .Select(c => c.Position)
             .ToList();
+        var byId = snapshot.Characters.ToDictionary(c => c.Id);
         return snapshot.Characters.Any(c => alone.Contains(c.Id) && c.Body is not { Dead: true }
-            && (Held(c) || Fighting(snapshot, c, foughtTick(c.Id)) || EnemyNear(c.Position, enemies)));
+            && (Held(c, alone, byId) || Fighting(snapshot, c, foughtTick(c.Id)) || EnemyNear(c.Position, enemies)));
     }
 
     /// <summary>
@@ -49,19 +50,31 @@ static class LeaveCheck
 
     /// <summary>
     /// Whether <paramref name="player"/> commands <paramref name="squad"/> of its faction, as the server's <see cref="ClanMembership.Commands"/>: a
-    /// squad delegated to members follows them even without its owner; one with no delegate left is its owner's.
+    /// squad delegated to members follows them even without its owner, and its owner too when it is the owner's own; one with no delegate left is its
+    /// owner's.
     /// </summary>
     static bool Commands(SquadView squad, SeatListing player)
     {
         if (squad.Controllers is not { } controllers || controllers.Contains(player.Seat)) return true;
+        if (player.Role != FactionRole.Owner) return false;
 
-        return controllers.Count == 0 && squad.OfflineControllers == 0 && player.Role == FactionRole.Owner;
+        return squad.OwnersOwn || controllers.Count == 0 && squad.OfflineControllers == 0;
     }
 
     /// <summary>
-    /// Whether the character cannot leave by itself: someone carries it or it is locked up (<see cref="OfflineDepartures.MayLeave"/>).
+    /// Whether the character cannot leave by itself: it is locked up, or carried by someone who is not leaving with it in the same faction and squad
+    /// (<see cref="OfflineDepartures.MayLeave"/>, <see cref="OfflineDepartures.CarrierOf"/>).
     /// </summary>
-    static bool Held(CharacterSnapshot c) => !c.CarriedBy.IsNone || c.Imprisoned;
+    static bool Held(CharacterSnapshot c, HashSet<CharacterId> alone, Dictionary<CharacterId, CharacterSnapshot> byId)
+    {
+        if (c.Imprisoned) return true;
+        if (c.CarriedBy.IsNone) return false;
+
+        return !alone.Contains(c.CarriedBy)
+            || !byId.TryGetValue(c.CarriedBy, out var carrier)
+            || carrier.Faction != c.Faction
+            || carrier.SquadId != c.SquadId;
+    }
 
     /// <summary>
     /// Whether the character fights, someone fights it, or its last fight (<paramref name="foughtTick"/>) is within the server's logout timer.

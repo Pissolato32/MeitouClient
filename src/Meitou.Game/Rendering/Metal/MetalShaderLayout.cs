@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Meitou.Game.Rendering.Gpu;
 using Meitou.Game.Rendering.Gpu.Shaders;
 using Silk.NET.SPIRV;
@@ -28,6 +29,13 @@ internal static class MetalShaderLayout
     internal const uint VertexBlockBase = 16;
 
     /// <summary>
+    /// The set-0 binding base glslang assigns to a legacy fragment stage (<see cref="ShaderCompileOptions.FragmentBindingBase"/>): keeps vertex
+    /// (0..31) and fragment (32..) set-0 bindings disjoint in <see cref="LegacyProgram"/>'s flat binding list, while Metal's fragment SPIR-V and
+    /// encoder binds shift set-0 bindings back to 0 so they fit within Metal's 16-sampler table.
+    /// </summary>
+    internal const uint LegacyFragmentBase = 32;
+
+    /// <summary>
     /// A slot's index in its stage's MSL table. The bases are per kind (Metal has one table per kind and only the
     /// buffer tables carry the vertex buffers): a vertex module's buffers shift by <see cref="VertexBlockBase"/>, its images
     /// and samplers — and the fragment stage's everything — flatten from 0.
@@ -45,7 +53,7 @@ internal static class MetalShaderLayout
     /// buffer's arrays with them so the ids stay in order and within the argument buffer's limits; the runtime's table
     /// mirrors them (<c>MetalBindlessTable</c>). 2D textures get most of the room, as the Vulkan table's shares do.
     /// </summary>
-    internal static readonly uint[] TableCapacity = [2048, 512, 128, 128, 128, 128, 64];
+    internal static readonly uint[] TableCapacity = [8192, 512, 128, 128, 128, 128, 64];
 
     /// <summary>
     /// The argument buffer's members' offsets, in entries (8 bytes each), by kind: the arrays follow one another in
@@ -221,6 +229,68 @@ internal static class MetalShaderLayout
         if (r.Samplers.Count(s => s.Set == 0) > 16)
             throw new InvalidOperationException("a compute kernel has more than Metal's 16 samplers in its plain set");
     }
+
+    #endregion
+
+    #region Compile options
+
+    /// <summary>
+    /// SPIR-V opcodes and decorations that require Metal's fast-math to stay off for a stage: <c>OpDecorate</c> (71) with <c>NoContraction</c>
+    /// (42, GLSL <c>precise</c>), <c>OpIsNan</c> (156) and <c>OpIsInf</c> (157).
+    /// </summary>
+    const uint OpDecorate = 71, DecorationNoContraction = 42, OpIsNan = 156, OpIsInf = 157;
+
+    /// <summary>
+    /// Whether SPIR-V <paramref name="spirv"/> carries operations that Metal's default fast-math (<c>-ffast-math</c> / <c>-ffinite-math-only</c>)
+    /// breaks: <c>OpIsNan</c>/<c>OpIsInf</c> (folded to <c>false</c>) or <c>OpDecorate ... NoContraction</c> (GLSL <c>precise</c>, which
+    /// spirv-cross drops and fast-math contracts into FMA).
+    /// </summary>
+    internal static bool SpirvNeedsStrictMath(byte[] spirv)
+    {
+        var words = MemoryMarshal.Cast<byte, uint>(spirv);
+        for (int i = 5; i < words.Length;)
+        {
+            uint opcode = words[i] & 0xFFFF, count = words[i] >> 16;
+            if (count == 0 || count > (uint)(words.Length - i)) return false;
+            if (opcode is OpIsNan or OpIsInf) return true;
+            if (opcode == OpDecorate && count >= 3 && words[i + 2] == DecorationNoContraction) return true;
+            i += (int)count;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether translated MSL <paramref name="msl"/> calls <c>isnan(</c> or <c>isinf(</c>, which Metal's fast-math folds to <c>false</c>.
+    /// </summary>
+    internal static bool MslUsesFiniteChecks(string msl) => ContainsCall(msl, "isnan(") || ContainsCall(msl, "isinf(");
+
+    /// <summary>
+    /// Whether a Metal stage translated from <paramref name="spirv"/> to <paramref name="msl"/> needs <c>FastMathEnabled = false</c> so NaN/Inf
+    /// guards and GLSL <c>precise</c> (<c>NoContraction</c>) arithmetic are preserved, while leaving fast-math on for stages that do not use them.
+    /// </summary>
+    internal static bool NeedsStrictMath(byte[] spirv, string msl) => SpirvNeedsStrictMath(spirv) || MslUsesFiniteChecks(msl);
+
+    /// <summary>
+    /// Whether <paramref name="msl"/> contains a standalone call to <paramref name="call"/> (not preceded by an identifier character).
+    /// </summary>
+    static bool ContainsCall(string msl, string call)
+    {
+        int at = 0;
+
+        while ((at = msl.IndexOf(call, at, StringComparison.Ordinal)) >= 0)
+        {
+            if (at == 0 || !IsIdentChar(msl[at - 1])) return true;
+            at += call.Length;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="c"/> can precede a function name as part of a larger MSL identifier.
+    /// </summary>
+    static bool IsIdentChar(char c) => char.IsAsciiLetterOrDigit(c) || c == '_';
 
     #endregion
 }

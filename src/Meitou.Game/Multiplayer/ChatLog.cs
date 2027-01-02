@@ -25,6 +25,26 @@ sealed record ChatEntry(ChatChannel? Channel, string Sender, string SenderTag, s
     public bool IsAdmin { get; init; }
 
     /// <summary>
+    /// The sender disabled the admin colour when sending this message.
+    /// </summary>
+    public bool PlainAdminName { get; init; }
+
+    /// <summary>
+    /// Server-selected badge in the low three bits and palette index above.
+    /// </summary>
+    public byte BadgeStyle { get; init; }
+
+    /// <summary>
+    /// Admin-granted custom title name when <see cref="BadgeStyle"/> identifies <see cref="Simulation.Progression.ChatBadge.Custom"/>.
+    /// </summary>
+    public string CustomTitle { get; init; } = "";
+
+    /// <summary>
+    /// Optional <c>#RRGGBB</c> hex color for <see cref="CustomTitle"/>, or empty for the unmodified name color.
+    /// </summary>
+    public string CustomColor { get; init; } = "";
+
+    /// <summary>
     /// Whether the sender carried a Meitou-grade weapon when they said it (<see cref="ChatLine.HasMeitou"/>).
     /// </summary>
     public bool HasMeitou { get; init; }
@@ -178,6 +198,11 @@ sealed class ChatLog(Action<string> announce)
     bool _guided;
 
     /// <summary>
+    /// Admin title syntax in help and rejected requests.
+    /// </summary>
+    internal static string TitleUsage => Loc.Tr("/granttitle or /revoketitle <title> <player> [#RRGGBB]");
+
+    /// <summary>
     /// The serial of the last server answer looked at by <see cref="TakeQuickAnswer"/>.
     /// </summary>
     int _shownAnswer;
@@ -250,7 +275,17 @@ sealed class ChatLog(Action<string> announce)
         _shownAnswer = reply.Serial;
         if (reply.Result == HostResult.Soon) return;
 
-        if (reply.Kind == HostRequestKind.Save)
+        if (reply.Kind is HostRequestKind.GrantTitle or HostRequestKind.RevokeTitle)
+        {
+            Notice(reply.Result switch
+            {
+                HostResult.Ok => Loc.Tr("Title updated."),
+                HostResult.NoSuchPlayer => Loc.Tr("That player is not connected."),
+                HostResult.NotAdmin => Loc.Tr("Only the server's host and its admins can do this."),
+                _ => TitleUsage,
+            });
+        }
+        else if (reply.Kind == HostRequestKind.Save)
         {
             if (_askedSave == 0) return;
 
@@ -343,7 +378,6 @@ sealed class ChatLog(Action<string> announce)
     /// </summary>
     public static string ChannelName(ChatChannel channel) => channel switch
     {
-        ChatChannel.Trade => Loc.Tr("Trade"),
         ChatChannel.Local => Loc.Tr("Local"),
         ChatChannel.Faction => Loc.Tr("Faction"),
         ChatChannel.Coalition => Loc.Tr("Coalition"),
@@ -477,6 +511,10 @@ sealed class ChatLog(Action<string> announce)
         return new ChatEntry(line.Channel, sender, line.SenderTag, text, Stopwatch.GetTimestamp())
         {
             IsAdmin = line.IsAdmin,
+            BadgeStyle = line.BadgeStyle,
+            CustomTitle = line.CustomTitle,
+            CustomColor = line.CustomColor,
+            PlainAdminName = line.PlainAdminName,
             HasMeitou = line.HasMeitou,
             IsServer = server,
             IsOwn = own,

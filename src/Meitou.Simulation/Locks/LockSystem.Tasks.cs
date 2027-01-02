@@ -203,14 +203,16 @@ public sealed partial class LockSystem : ITaskOwner, ITaskHandler, IOrderOwner
                 var container = world.Fixtures.Find(request.Site!)!;
                 c.Shackles = null;
                 c.PickingLock = container.Id;
-                MovementSystem.GoToFloor(world, slot, container.Position, MoveStart.Start(c));
+                MovementSystem.GoToFloor(world, slot, LockPoint(world, container, table.Next[slot].Position), MoveStart.Start(c));
                 break;
             case TaskType.PickLockOnShackles or TaskType.CutShackles or TaskType.BruteForceShackles or TaskType.None:
                 c.PickingLock = null;
                 c.Shackles = new ShackleJob(request.Target, (ShackleWork)request.Detail!);
-                if (request.Target != table.IdOf(slot) && !c.IsImprisoned && table.TryResolveNext(request.Target, out int w))
-                    MovementSystem.GoToAt(table, slot, table.Next[w].Position, MoveStart.Start(c));   // a prisoner works where it stands
-
+                if (c.IsImprisoned) break;   // a prisoner works where it stands
+                // isAtLocation asks for one that is not moving (docs/game/locks.md)
+                if (request.Target == table.IdOf(slot)) TaskStart.Stand(table, slot);
+                else if (table.TryResolveNext(request.Target, out int w))
+                    MovementSystem.GoToAt(table, slot, MovementSystem.FloorApproach(world, table.Next[w].Position), MoveStart.Start(c));
                 break;
             case TaskType.ReleasePrisoner:
                 ClearWork(c);
@@ -247,7 +249,7 @@ public sealed partial class LockSystem : ITaskOwner, ITaskHandler, IOrderOwner
 
     /// <summary>
     /// The walk to a door: opened or closed when reached (72 / 73), or its lock picked (76); another faction's locked door without Alt is only walked
-    /// to.
+    /// to, unless it lets the walker's faction through (<see cref="Player.PlayerRoster.MayPassDoor"/>).
     /// </summary>
     static void StartDoor(World world, int slot, Fixture door, bool pick)
     {
@@ -259,7 +261,8 @@ public sealed partial class LockSystem : ITaskOwner, ITaskHandler, IOrderOwner
         walker.DoorJob = null;
         walker.DoorWalk = null;
         if (door.DoorBroken) return;
-        if (door.Lock is { EffectivelyLocked: true } && door.Motion == DoorMotion.Closed && !world.Players.SideOwns(walker, door.Owner))
+        if (door.Lock is { EffectivelyLocked: true } && door.Motion == DoorMotion.Closed && !world.Players.SideOwns(walker, door.Owner)
+            && (pick || !world.Players.MayPassDoor(world, door, walker.Faction)))
         {
             if (pick) walker.PickingLock = door.Id;
         }
@@ -305,6 +308,20 @@ public sealed partial class LockSystem : ITaskOwner, ITaskHandler, IOrderOwner
         else (walker.ForcingLock, walker.Force) = (fixture.Id, force);
 
         if (walker.IsImprisoned) return;
-        MovementSystem.GoToFloor(world, slot, WorkPoint(world, fixture, at), MoveStart.Start(walker));
+        var goal = fixture.Kind == FixtureKind.Container ? LockPoint(world, fixture, table.Next[slot].Position) : WorkPoint(world, fixture, at);
+        MovementSystem.GoToFloor(world, slot, goal, MoveStart.Start(walker));
+    }
+
+    /// <summary>
+    /// Where a walk from <paramref name="from"/> to the lock of <paramref name="container"/> ends: where a walk to open it does
+    /// (<see cref="Items.ContainerAccess.WalkSpot"/>), so on its own floor under a gallery (#4416), when its lock is well in reach there
+    /// (<see cref="WorkSpot"/>, less half the slack: a walk can end a step short); else its position.
+    /// </summary>
+    static Vector3 LockPoint(World world, Fixture container, Vector3 from)
+    {
+        if (Items.ContainerAccess.WalkSpot(world, container.Id, from) is not { } spot) return container.Position;
+
+        var (at, reach) = WorkSpot(world, container, Flat(spot));
+        return Vector2.Distance(Flat(spot), at) <= reach - Reach / 2 ? spot : container.Position;
     }
 }

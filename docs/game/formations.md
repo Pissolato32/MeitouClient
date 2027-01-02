@@ -7,7 +7,7 @@ squad formations** (`UserConfig.SquadFormations`). Neither is in the original ga
 
 ## Formation drag
 
-With two or more characters selected, hold the right mouse button on open ground (nothing else took the press) and drag sideways: the dragged
+With two or more characters selected, hold the right mouse button (the one the Command action is bound to) on open ground (nothing else took the press) and drag sideways: the dragged
 line is the formation's front, and the characters walk to stand along it. A longer drag spaces them further apart. Shift queues it as it queues
 a move. Off while Instant move is on. The drag takes the right press in place of steering (the move order that follows the pointer while the
 button is held, `PlayerInterface.Steer`): with Formation drag on, two or more characters no longer steer, one still does
@@ -59,6 +59,15 @@ leader box clear keeps the AI tab's Formation.
 
 With the leader box ticked, whoever is followed walks alone in front and the shape of the others follows one gap behind
 (`FollowSlots.Of(..., ahead: true)`).
+
+## Following another squad
+
+With Formation drag on, a player squad's members following a character of another squad (Follow or Bodyguard; when split, the target most of them
+follow, breaking ties by the leader's target) march behind that character's squad in the squad's own shape and spacing
+(`MovementSystem.OutsideHeadOf`, `FollowSlots.Behind`, `Squad.OutsideSlots`): the front of its shape one gap behind the farthest back of the
+followed squad's followers in their places, or behind the followed character alone when no squad follows it in shape. With the leader box ticked
+its leader walks alone between them. The original gives a follower of a character outside its squad no place: each keeps its own distance round
+the target, so a bodyguard squad crowds round it.
 
 ## Saving
 

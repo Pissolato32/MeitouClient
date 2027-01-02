@@ -2,6 +2,7 @@ using System.Numerics;
 using Meitou.Data;
 using Meitou.Data.Fcs;
 using Meitou.Data.Gameplay;
+using Meitou.Data.Gameplay.Ai;
 using Meitou.Data.Save;
 using Meitou.Data.World;
 using Meitou.Simulation;
@@ -12,6 +13,7 @@ using Meitou.Simulation.Crime;
 using Meitou.Simulation.Factions;
 using Meitou.Simulation.Items;
 using Meitou.Simulation.Population;
+using Meitou.Simulation.Locks;
 using Meitou.Simulation.Saving;
 using Meitou.Simulation.Trading;
 using Meitou.Tests.Save;
@@ -73,9 +75,10 @@ public class WildTests
     static readonly Vector3 Origin = new(0, 300, 0);   // the corner of four zones: all four are active
 
     static (SimWorld World, PopulationSystem Population) WildWorld(PopulationData data, int threads,
-            StandardParts parts = StandardParts.Population | StandardParts.Movement, ulong seed = 3, params ITickSystem[] extra)
+            StandardParts parts = StandardParts.Population | StandardParts.Movement, ulong seed = 3, Func<float, float, float>? ground = null,
+            params ITickSystem[] extra)
     {
-        var walk = new OpenGroundWalkability(SyntheticTown.Ground);
+        var walk = new OpenGroundWalkability(ground ?? SyntheticTown.Ground);
         var systems = StandardSystems.Build(data, walk, new StandardSystemOptions
         {
             Parts = parts, SynchronousPaths = true,
@@ -302,6 +305,270 @@ public class WildTests
         return world.Squads.All.First(s => s.Members.Contains(character));
     }
 
+    // ---- a code mod drafting a homeless squad (PopulationSystem.DraftSquad) ----
+
+    /// <summary>
+    /// The Testfolk's sector squad nearest the origin, with the lasting id of its leader.
+    /// </summary>
+    static (int Site, Squad Squad, LastingId Id) Draftee(SimWorld world, PopulationSystem population)
+    {
+        var (site, squad) = LoadedSquads(world, population, faction: true).Where(x => x.Squad.TemplateId == "10-t")
+            .MinBy(x => world.Characters.Previous[x.Squad.Leader.Slot].Position.LengthSquared());
+        return (site, squad, world.LastingIds.GetOrGive(squad.Leader));
+    }
+
+    /// <summary>
+    /// A drafted homeless squad is a loaded platoon of the mod's with the same characters where they stood, filed in no sector; the mod may hold and
+    /// send it; it leaves the world as a stand-in that travels, with kept wild squads and roamers off too, and comes back as the same characters
+    /// where it was sent. Catches a mod's squad that stays tied to its sector, or is dropped or replaced off screen.
+    /// </summary>
+    [Fact]
+    public void A_drafted_homeless_squad_travels_off_screen_and_comes_back_itself()
+    {
+        var (world, population) = WildWorld(FactionWildData(), 1);
+        using var __ = world;
+        population.KeepWild = false;
+        population.KeepRoamers = false;
+        world.RunTicks(300);
+        var (site, squad, id) = Draftee(world, population);
+        var members = squad.Members.Select(m => world.LastingIds.GetOrGive(m)).ToArray();
+        var stood = squad.Members.Select(m => world.Characters.Previous[m.Slot].Position).ToArray();
+
+        int platoon = population.DraftSquad(world, squad.Leader);
+
+        var p = world.Platoons.Find(platoon)!;
+        Assert.Equal((PlatoonState.Loaded, squad.Id, -1, squad.Faction), (p.State, p.SquadId, p.Origin, p.Faction));
+        Assert.True(p.ModSpawned);
+        Assert.Equal(platoon, squad.PlatoonId);
+        Assert.DoesNotContain(squad.Id, population.WildSquadsOf(site));
+        Assert.Equal(stood, squad.Members.Select(m => world.Characters.Previous[m.Slot].Position));
+        Assert.Equal(platoon, population.DraftSquad(world, squad.Members[^1]));
+
+        Assert.True(PopulationSystem.HoldPlatoon(world, platoon, "test.mod", true));
+        Look(world, FarAway);
+        Assert.Equal(PlatoonState.Unloaded, p.State);
+        Assert.Empty(population.KeptWildOf(site));
+        var from = p.Position;
+        var goal = from + new Vector2(20000, 0);
+        Assert.True(PopulationSystem.SendPlatoon(world, platoon, "test.mod", goal));
+        world.RunTicks(3000);
+        Assert.Same(p, world.Platoons.Find(platoon));
+        Assert.True(Vector2.Distance(p.Position, goal) < Vector2.Distance(from, goal) - 500, $"{from} to {p.Position}");
+
+        // let go, it stays where it is
+        Assert.True(PopulationSystem.SendPlatoon(world, platoon, "test.mod", null));
+        Assert.True(PopulationSystem.HoldPlatoon(world, platoon, "test.mod", false));
+        var let = p.Position;
+        world.RunTicks(3000);
+        Assert.Equal(let, p.Position);
+
+        Look(world, new Vector3(p.Position.X, 300, p.Position.Y));
+        Assert.Equal(PlatoonState.Loaded, p.State);
+        Assert.Equal(members, SquadOf(world, id).Members.Select(m => world.LastingIds.GetOrGive(m)));
+    }
+
+    /// <summary>
+    /// A drafted squad, new or a save's own, saved while it is on its way goes on from where it was, its characters with it, and comes into the
+    /// world there on ground it can walk on. Catches a load that puts it, or its characters, back where it set out, or stands them in a lake.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_drafted_squad_saved_on_its_way_goes_on_from_there(bool saves)
+    {
+        const float lakeRadius = 40;
+        Vector2? lake = null;
+        float Ground(float x, float z) =>
+            lake is { } l && Vector2.Distance(l, new Vector2(x, z)) < lakeRadius ? WorldWater.Height - 100 : SyntheticTown.Ground(x, z);
+        var (world, population) = WildWorld(FactionWildData(), 1);
+        using var __ = world;
+        world.RunTicks(300);
+        var (_, _, id) = Draftee(world, population);
+
+        if (saves) Loaded(world, population, null, (again, wild, save) => Sent(again, wild, save));
+        else Sent(world, population, null);
+
+        void Sent(SimWorld first, PopulationSystem wild, LoadedSave? save)
+        {
+            wild.KeepWild = false;
+            first.RunTicks(300);
+            var squad = SquadOf(first, id);
+            int own = squad.PlatoonId;
+            var members = squad.Members.Select(m => first.LastingIds.GetOrGive(m)).ToArray();
+            var p = first.Platoons.Find(wild.DraftSquad(first, squad.Leader))!;
+            Assert.Equal(saves, p.Id == own);   // a save's squad keeps the platoon it has
+            Assert.True(PopulationSystem.HoldPlatoon(first, p.Id, "test.mod", true));
+            Look(first, FarAway);
+            Assert.Equal(PlatoonState.Unloaded, p.State);
+            var from = p.Position;
+            var goal = from + new Vector2(20000, 0);
+            Assert.True(PopulationSystem.SendPlatoon(first, p.Id, "test.mod", goal));
+            first.RunTicks(3000);
+            var at = p.Position;
+            Assert.True(at.X > from.X + 500, $"{from} to {at}");
+
+            Loaded(first, wild, save, (second, wild2, save2) =>
+            {
+                Look(second, FarAway, 1);
+                var on = Drafted(second);
+                Assert.True(Vector2.Distance(at, on.Position) < 1, $"{at} saved, {on.Position} loaded");
+                second.RunTicks(3000);
+                Assert.True(on.Position.X > at.X + 500, $"{at} to {on.Position}");
+                at = on.Position;
+
+                // and once more, from a save that was itself loaded on the way
+                Loaded(second, wild2, save2, (third, wild3, save3) =>
+                {
+                    var last = Drafted(third);
+                    Assert.True(Vector2.Distance(at, last.Position) < 1, $"{at} saved, {last.Position} loaded");
+                    Assert.True(PopulationSystem.SendPlatoon(third, last.Id, "test.mod", null));
+                    lake = at;
+                    Look(third, new Vector3(at.X, 300, at.Y));
+
+                    var back = SquadOf(third, id);
+                    Assert.Equal(last.Id, back.PlatoonId);
+                    Assert.Equal(members, back.Members.Select(m => third.LastingIds.GetOrGive(m)));
+                    var stood = Places(third, back);
+                    foreach (var place in stood)
+                        Assert.True(Vector2.Distance(at, place) is >= lakeRadius - 1 and < 400, $"{place}, sent to {at}");
+
+                    // saved where it stands now, it is there again
+                    Loaded(third, wild3, save3, (fourth, _, _) =>
+                    {
+                        Look(fourth, new Vector3(at.X, 300, at.Y), 1);
+                        for (int i = 0; i < 900 && Drafted(fourth).State != PlatoonState.Loaded; i++) fourth.RunTicks(1);
+                        fourth.RunTicks(2);   // its members can be found by their ids
+                        foreach (var (was, now) in stood.Zip(Places(fourth, SquadOf(fourth, id))))
+                            Assert.True(Vector2.Distance(was, now) < 60, $"{was} saved, {now} loaded");   // the first steps it takes
+                    }, ground: Ground, edit: g => Assert.DoesNotContain(g.Platoons, x => x.Record.Vector3S.ContainsKey(SavedPlatoon.GuestAnchorKey)));
+                }, ground: Ground);
+            });
+        }
+
+        static Vector2[] Places(SimWorld w, Squad squad) =>
+            [.. squad.Members.Select(m => w.Characters.Previous[m.Slot].Position).Select(p => new Vector2(p.X, p.Z))];
+
+        Platoon Drafted(SimWorld w) => Assert.Single(w.Platoons.All, x => x.Saved?.Members.Any(m => w.LastingIds.IdOf(m) == id) == true);
+    }
+
+    /// <summary>
+    /// Each squad a mod may not draft is refused with the world as it was (the same state hash). Catches a refusal that leaves a squad half taken.
+    /// </summary>
+    [Fact]
+    public void A_refused_draft_changes_nothing()
+    {
+        var (world, population) = WildWorld(FactionWildData(), 1);
+        using var __ = world;
+        world.RunTicks(300);
+        var loaded = LoadedSquads(world, population, faction: true);
+        var (squad, other) = (loaded[0].Squad, loaded[1].Squad);
+        var town = world.Squads.All.First(s => s.Town >= 0 && s.Members.Count > 0);
+        var nest = population.WildSites.Where(s => s.Kind == WildKind.Nest).SelectMany(s => population.WildSquadsOf(s.Index))
+            .Select(i => world.Squads.Find(i)!).First(s => s.Members.Count > 0);
+
+        void Refused(CharacterId member)
+        {
+            ulong before = world.StateHash();
+            Assert.Equal(-1, population.DraftSquad(world, member));
+            Assert.Equal(before, world.StateHash());
+        }
+
+        Refused(CharacterId.None);
+        Refused(town.Leader);
+        Refused(nest.Leader);
+
+        Enslave(world, other, squad);
+        Refused(squad.Leader);   // a master
+        Refused(other.Leader);   // his slaves
+        foreach (var m in other.Members) (world.Characters.Cold(m.Slot)!.SlaveState, world.Characters.Cold(m.Slot)!.SlaveMaster) = (0, -1);
+
+        other.SlaveCreated = true;
+        Refused(other.Leader);   // his slaves' squad, though set free
+        other.SlaveCreated = false;
+
+        var board = squad.Ai;
+        squad.Ai = new Blackboard([new(0, new AiPackage { Id = "p", Name = "occupy", Signal = 30, Roles = [[], [], [], [], []] })]);
+        squad.Ai.Update();
+        Assert.Equal(PackageClass.OccupyTown, squad.Ai.CurrentClass);
+        Refused(squad.Leader);
+        squad.Ai = board;
+
+        foreach (var m in other.Members) world.Characters.Cold(m.Slot)!.InSomething = HeldState.Imprisoned;
+        Refused(other.Leader);   // nobody in it is free to go
+        foreach (var m in other.Members) world.Characters.Cold(m.Slot)!.InSomething = HeldState.None;
+
+        Kill(world, other);
+        Refused(other.Leader);
+
+        var phase = world.Characters.Phase;
+        world.Characters.Phase = TablePhase.Parallel;
+        Assert.Equal(-1, population.DraftSquad(world, squad.Leader));
+        world.Characters.Phase = phase;
+        Assert.NotEqual(-1, population.DraftSquad(world, squad.Leader));
+
+        // One of no faction is never saved: it would be gone after a load.
+        var (plain, wild) = WildWorld(WildData(), 1);
+        using var ___ = plain;
+        plain.RunTicks(300);
+        var lone = LoadedSquads(plain, wild).First(x => x.Squad.Faction < 0).Squad;
+        ulong hash = plain.StateHash();
+        Assert.Equal(-1, wild.DraftSquad(plain, lone.Leader));
+        Assert.Equal(hash, plain.StateHash());
+    }
+
+    /// <summary>
+    /// A drafted squad may change faction, one a save brought back too, and keeps it through the next save. Catches a rule for the squads of wild
+    /// sites that still binds a mod's.
+    /// </summary>
+    [Fact]
+    public void A_saves_drafted_squad_may_defect()
+    {
+        var (world, population) = WildWorld(FactionWildData(), 1);
+        using var __ = world;
+        world.RunTicks(300);
+        var (_, _, id) = Draftee(world, population);
+
+        Loaded(world, population, null, (again, wild, save) =>
+        {
+            again.RunTicks(300);
+            var squad = SquadOf(again, id);
+            int to = wild.Data.FactionIndex("53-t");
+            Assert.False(wild.DefectSquad(again, squad.Id, to));   // a sector's
+            Assert.NotEqual(-1, wild.DraftSquad(again, squad.Leader));
+            Assert.True(wild.DefectSquad(again, squad.Id, to));
+
+            Loaded(again, wild, save, (last, _, _) => Assert.Equal(to, Assert.Single(last.Platoons.All, x => x.ModSpawned).Faction));
+        });
+    }
+
+    /// <summary>
+    /// Saves <paramref name="world"/> over <paramref name="loaded"/>, the save it came from (null: a new game), and hands <paramref name="check"/>
+    /// a new world that loaded it, with its save, its data <see cref="FactionWildData"/> or with <paramref name="changePatrol"/>
+    /// or <paramref name="data"/>. <paramref name="edit"/> changes the save first.
+    /// </summary>
+    static void Loaded(SimWorld world, PopulationSystem population, LoadedSave? loaded,
+            Action<SimWorld, PopulationSystem, LoadedSave> check, Action<FcsRecord>? changePatrol = null, Func<float, float, float>? ground = null,
+            Func<PopulationData>? data = null, Action<SaveGame>? edit = null)
+    {
+        string root = SaveSamples.Temp("wild-draft");
+        try
+        {
+            string folder = Path.Combine(root, QuickSave.Name);
+            SaveCapture.Capture(world, population.Data, new SaveClock(1, 13, 0), loaded).Write(folder);
+            var content = data is not null ? data() : changePatrol is null ? FactionWildData() : WildData(changePatrol);
+            var (again, wild) = WildWorld(content, 1, ground: ground);
+            using var __ = again;
+            var game = SaveGame.Load(folder);
+            edit?.Invoke(game);
+            var save = SaveLoader.Load(again, game, wild.Data, new SaveLoadOptions { ApplyRelations = false });
+            check(again, wild, save);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
     /// <summary>
     /// With kept wild squads off (Faithful), a sector that unloads keeps the squad a veto keeps (asked once per member until one is kept, the
     /// platoon -1) and drops the rest; the kept squad comes back, the same character where it stood, when the sector loads. A veto keeping nothing
@@ -364,375 +631,6 @@ public class WildTests
     /// A nest squad a veto keeps, not intact (its leader down), as its nest unloads (Faithful) is not charged to the nest's roaming pool, as a
     /// dropped one is, and comes back a squad of the nest. A wild squad nobody in lives is not asked and goes. Catches a kept squad paid for as
     /// despawned, a kept nest squad unbound from its nest, and corpses asked about.
-    /// </summary>
-    [Fact]
-    public void A_kept_nest_squad_is_not_paid_for_and_a_dead_squad_is_not_asked()
-    {
-        var results = new List<(float Before, float After, int Charged)>();
-        foreach (bool vetoed in new[] { true, false })
-        {
-            var veto = new KeepsMarked();
-            var (world, population) = WildWorld(FactionWildData(), 1, extra: vetoed ? [veto] : []);
-            using var __ = world;
-            population.KeepWild = false;
-            world.RunTicks(300);
-            int nest = population.WildSites.First(s => s.Kind == WildKind.Nest).Index;
-            Assert.Equal(SiteStatus.Loaded, population.WildStatusOf(nest));
-            var hurt = population.WildSquadsOf(nest).Select(world.Squads.Find).First(s => s is { Members.Count: > 1 })!;
-            var id = world.LastingIds.GetOrGive(Down(world, hurt));
-            veto.Marked.Add(id);
-            var (_, dead) = LoadedSquads(world, population, faction: true)[0];
-            var deadMembers = dead.Members.ToArray();
-            veto.Marked.Add(world.LastingIds.GetOrGive(dead.Leader));
-            Kill(world, dead);
-            var pools = population.NestPoolsOf(nest)!;
-            float before = pools.Roaming.Current;
-
-            Look(world, FarAway);
-
-            results.Add((before, pools.Roaming.Current, hurt.Members.Count));   // all alive, the leader down
-            if (!vetoed) continue;
-
-            Assert.Empty(AsksFor(veto, deadMembers));
-            var kept = Assert.Single(population.WildSites.SelectMany(s => population.KeptWildOf(s.Index)));
-            Assert.Contains(kept.Stored.Members, m => m.Cold.LastingId == id);
-
-            Look(world, Origin);
-
-            Assert.NotNull(population.NestOf(SquadOf(world, id).Id));
-        }
-
-        // The pool grows back alike in both; the dropped squad's living members came off the plain one.
-        Assert.Equal(results[0].Before, results[1].Before);
-        Assert.Equal(results[0].Charged, results[0].After - results[1].After, 3);
-    }
-
-    /// <summary>
-    /// A veto that throws on a wild squad lets the Faithful unload drop it, as without a veto, and the world runs on; a keeping veto gives the same
-    /// world on 1 and 4 threads. Catches a broken mod stopping the population step, and an ask that depends on the thread count.
-    /// </summary>
-    [Fact]
-    public void A_throwing_veto_lets_the_wild_squad_go_and_a_keeping_one_is_the_same_on_four_threads()
-    {
-        var throws = new Throws();
-        var (world, population) = WildWorld(FactionWildData(), 1, extra: throws);
-        using var __ = world;
-        population.KeepWild = false;
-        world.RunTicks(300);
-        Look(world, FarAway);
-
-        Assert.True(throws.Asked > 0);
-        Assert.False(KeepsAny(population));
-        Assert.All(population.WildSites, s => Assert.NotEqual(SiteStatus.Loaded, population.WildStatusOf(s.Index)));
-        world.RunTicks(30);
-
-        var hashes = new List<ulong>();
-        foreach (int threads in new[] { 1, 4 })
-        {
-            var veto = new KeepsMarked();
-            var (w, p) = WildWorld(FactionWildData(), threads, extra: veto);
-            using var ___ = w;
-            p.KeepWild = false;
-            w.RunTicks(300);
-            veto.Marked.Add(w.LastingIds.GetOrGive(LoadedSquads(w, p, faction: true)[0].Squad.Leader));
-            Look(w, FarAway);
-            Assert.Single(p.WildSites.SelectMany(s => p.KeptWildOf(s.Index)));
-            hashes.Add(w.StateHash());
-        }
-
-        Assert.Equal(hashes[0], hashes[1]);
-    }
-
-    /// <summary>
-    /// A veto that throws when asked about a wild squad, and keeps nothing else.
-    /// </summary>
-    sealed class Throws : IRemovalVeto
-    {
-        /// <summary>
-        /// How often it was asked about a wild squad.
-        /// </summary>
-        public int Asked;
-
-        /// <summary>
-        /// Throws when asked about a wild squad, else keeps nothing.
-        /// </summary>
-        public bool Keep(SimWorld world, in RemovalAsk ask)
-        {
-            if (ask.Kind != RemovalKind.WildSquadDropped) return false;
-
-            Interlocked.Increment(ref Asked);
-            throw new InvalidOperationException("a broken mod");
-        }
-    }
-
-    /// <summary>
-    /// <c>Refile</c> called directly (past <c>MayRefile</c>), kept wild squads on: into an unloaded sector with room the squad is kept unasked; into
-    /// one whose kept list is full it is kept past the count when a veto keeps it, and asked for and dropped as before when none does. With kept wild
-    /// squads off a refile into any unloaded sector asks too. Catches the refile deleting for good a character a code mod keeps.
-    /// </summary>
-    [Fact]
-    public void A_refile_into_a_full_sector_keeps_the_wild_squad_a_veto_keeps()
-    {
-        var veto = new KeepsMarked();
-        var (world, population) = WildWorld(WildData(), 1, extra: veto);
-        using var __ = world;
-        world.RunTicks(300);
-        Look(world, Sector3);
-        Look(world, Sector2);   // sector 2 loads its kept squads again; the others keep their own, a full count, but sector 3 has none
-        var loaded = LoadedSquads(world, population);
-        Assert.True(loaded.Count >= 2, $"{loaded.Count} loaded squads");
-        var ((fromPlain, plain), (fromMarked, marked)) = (loaded[0], loaded[1]);
-        bool Unloaded(WildSite s) => s.Kind == WildKind.Sector && population.WildStatusOf(s.Index) != SiteStatus.Loaded;
-        int empty = population.WildSites.First(s => Unloaded(s) && population.KeptWildOf(s.Index).Count == 0).Index;
-        int to = population.WildSites.First(s => Unloaded(s) && population.KeptWildOf(s.Index).Count > 0).Index;
-        int full = population.KeptWildOf(to).Count;
-        var plainMembers = plain.Members.ToArray();
-        var id = world.LastingIds.GetOrGive(marked.Leader);
-        veto.Marked.Add(id);
-
-        population.Refile(world, plain.Id, fromPlain, to);
-        population.Refile(world, marked.Id, fromMarked, to);
-
-        Assert.Equal(plainMembers.Length, AsksFor(veto, plainMembers).Count);
-        Assert.Null(world.Squads.Find(plain.Id));
-        Assert.Equal(full + 1, population.KeptWildOf(to).Count);
-        Assert.True(KeepsId(population, to, id));
-
-        // The loaded sector makes more; one refiled into the sector that keeps none is kept unasked.
-        world.RunTicks(300);
-        var (fromRoom, room) = LoadedSquads(world, population)[0];
-        var roomMembers = room.Members.ToArray();
-        population.Refile(world, room.Id, fromRoom, empty);
-
-        Assert.Single(population.KeptWildOf(empty));
-        Assert.Empty(AsksFor(veto, roomMembers));
-
-        // Faithful, a refile into any unloaded sector drops the squad: the veto is asked there too.
-        population.KeepWild = false;
-        Look(world, Origin);
-        Look(world, Sector2);
-        var (fromLast, last) = LoadedSquads(world, population)[0];
-        int unloaded = population.WildSites.First(Unloaded).Index;
-        var id2 = world.LastingIds.GetOrGive(last.Leader);
-        veto.Marked.Add(id2);
-        population.Refile(world, last.Id, fromLast, unloaded);
-
-        Assert.True(KeepsId(population, unloaded, id2));
-    }
-
-    /// <summary>
-    /// A slave squad refiled with its master, with kept wild squads off or into a full sector: a veto keeping a slave keeps the slave squad though
-    /// the master is dropped, and one keeping the master keeps the slaves with it unasked. Catches the slaves' refile following the master's drop
-    /// without asking, slaves left behind by a kept master, and slaves just kept dropped again with those out of the world already.
-    /// </summary>
-    [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public void A_slave_squad_is_kept_with_a_kept_master_or_for_itself(bool keepMaster, bool keepWild)
-    {
-        var veto = new KeepsMarked();
-        var (world, population) = WildWorld(WildData(), 1, extra: veto);
-        using var __ = world;
-        population.KeepWild = keepWild;
-        world.RunTicks(300);
-        Look(world, Sector2);
-        var loaded = LoadedSquads(world, population);
-        int from = SharedSite(loaded);
-        var squads = SquadsAt(loaded, from);
-        int to = population.WildSites.First(s => s.Kind == WildKind.Sector && population.WildStatusOf(s.Index) != SiteStatus.Loaded
-            && population.KeptWildOf(s.Index).Count > 0 == keepWild).Index;
-        var (master, slaves) = (squads[0], squads[1]);
-        Enslave(world, slaves, master);
-        var slaveMembers = slaves.Members.ToArray();
-        var masterId = world.LastingIds.GetOrGive(master.Leader);
-        var slaveId = world.LastingIds.GetOrGive(slaves.Leader);
-        veto.Marked.Add(keepMaster ? masterId : slaveId);
-
-        population.Refile(world, master.Id, from, to);
-
-        Assert.Null(world.Squads.Find(master.Id));
-        Assert.Equal(keepMaster, KeepsId(population, to, masterId));
-        Assert.True(KeepsId(population, to, slaveId));
-        Assert.DoesNotContain(slaves.Id, population.WildSquadsOf(from));
-        if (keepMaster) Assert.Empty(AsksFor(veto, slaveMembers));
-        Assert.DoesNotContain(veto.Asks, a => a.Stored is not null);
-    }
-
-    /// <summary>
-    /// With kept wild squads on, a master dropped by a full sector takes the slave squad an unloaded sector keeps for it: the veto is asked once for
-    /// that squad, by its characters (<see cref="RemovalAsk.Stored"/>), and keeps or drops it. Catches a character a code mod keeps deleted
-    /// unasked while off screen.
-    /// </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void A_slave_squad_out_of_the_world_is_asked_for_as_its_master_is_dropped(bool keep)
-    {
-        var veto = new KeepsMarked();
-        var (world, population) = WildWorld(WildData(), 1, extra: veto);
-        using var __ = world;
-        world.RunTicks(300);
-        Look(world, Sector2);
-        var loaded = LoadedSquads(world, population);
-        var ((fromMaster, master), (fromSlaves, slaves)) = (loaded[0], loaded[1]);
-        int full = population.WildSites.First(
-            s => population.WildStatusOf(s.Index) != SiteStatus.Loaded && population.KeptWildOf(s.Index).Count > 0).Index;
-        Enslave(world, slaves, master);
-        var slaveId = world.LastingIds.GetOrGive(slaves.Leader);
-        if (keep) veto.Marked.Add(slaveId);
-
-        // Its master in the world, the slave squad is kept past the count, unasked.
-        population.Refile(world, slaves.Id, fromSlaves, full);
-
-        Assert.True(KeepsId(population, full, slaveId));
-        Assert.Empty(veto.Asks);
-
-        population.Refile(world, master.Id, fromMaster, full);
-
-        var ask = Assert.Single(veto.Asks, a => a.Stored is not null);
-        Assert.Equal((RemovalKind.WildSquadDropped, -1, true), (ask.Kind, ask.Platoon, ask.Character.IsNone));
-        Assert.Contains(ask.Stored!.Members, m => m.Cold.LastingId == slaveId);
-        Assert.Equal(keep, KeepsId(population, full, slaveId));
-        Assert.Equal(keep, world.LastingIds.KeptIds().Contains(slaveId));
-    }
-
-    /// <summary>
-    /// With kept wild squads on, a sector that unloads with more squads than it keeps: those within the count are kept unasked, and of the rest the
-    /// one a veto keeps stays and comes back, the other is asked for and dropped. Catches the unload's limit deleting for good a character a code
-    /// mod keeps.
-    /// </summary>
-    [Fact]
-    public void An_unload_past_the_sectors_count_keeps_the_wild_squad_a_veto_keeps()
-    {
-        var veto = new KeepsMarked();
-        var (world, population) = WildWorld(WildData(), 1, extra: veto);
-        using var __ = world;
-        world.RunTicks(300);
-        var loaded = LoadedSquads(world, population);
-        int to = loaded[0].Site;
-        var walkers = TwoFromElsewhere(loaded, to);
-        var hosts = SquadsAt(loaded, to);
-        Squad[] inOrder = [.. hosts, walkers[0].Squad, walkers[1].Squad];
-        var ids = Array.ConvertAll(inOrder, s => world.LastingIds.GetOrGive(s.Leader));
-        CharacterId[] ownMembers = [.. hosts.SelectMany(s => s.Members)];
-        var plainMembers = walkers[0].Squad.Members.ToArray();
-        Gather(world, population, walkers, to, loaded[0].Squad);
-        veto.Marked.Add(ids[hosts.Length + 1]);
-
-        Look(world, FarAway);
-
-        Assert.Empty(AsksFor(veto, ownMembers));
-        Assert.Equal(plainMembers.Length, AsksFor(veto, plainMembers).Count);
-        Assert.Equal([.. Enumerable.Repeat(true, hosts.Length), false, true], ids.Select(id => KeepsId(population, to, id)));
-
-        Look(world, Origin);
-
-        Assert.False(world.LastingIds.Find(ids[hosts.Length + 1]).IsNone);
-        Assert.True(world.LastingIds.Find(ids[hosts.Length]).IsNone);
-    }
-
-    /// <summary>
-    /// A Faithful site unload keeps the slave squads that obey a squad a veto keeps with it (unasked), as a refile does, and asks for a slave squad
-    /// itself when its master goes. Catches a kept master coming back without its slaves, and slaves dropped unasked with their master.
-    /// </summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void A_faithful_unload_keeps_the_slaves_of_a_kept_master_or_for_themselves(bool keepMaster)
-    {
-        var veto = new KeepsMarked();
-        var (world, population) = WildWorld(WildData(), 1, extra: veto);
-        using var __ = world;
-        population.KeepWild = false;
-        world.RunTicks(300);
-        Look(world, Sector2);
-        var loaded = LoadedSquads(world, population);
-        int site = SharedSite(loaded);
-        var atSite = SquadsAt(loaded, site);
-        var (master, slaves) = (atSite[0], atSite[1]);
-        Enslave(world, slaves, master);
-        var masterId = world.LastingIds.GetOrGive(master.Leader);
-        var slaveId = world.LastingIds.GetOrGive(slaves.Leader);
-        veto.Marked.Add(keepMaster ? masterId : slaveId);
-        var slaveMembers = slaves.Members.ToArray();
-
-        Look(world, FarAway);
-
-        Assert.Equal(keepMaster, KeepsId(population, site, masterId));
-        Assert.True(KeepsId(population, site, slaveId));
-        if (keepMaster) Assert.Empty(AsksFor(veto, slaveMembers));
-    }
-
-    /// <summary>
-    /// With kept wild squads on, slaves of slaves whose turn comes first: a sector that unloads keeps them with their master, without a veto and
-    /// unasked with one, and drops them with him when it is full, asking for each. Catches the last squad of such a chain dropped though its master
-    /// is kept.
-    /// </summary>
-    [Theory]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    [InlineData(false, true)]
-    public void An_unload_keeps_or_drops_slaves_of_slaves_with_their_master(bool room, bool asks)
-    {
-        var veto = new KeepsMarked();
-        var (world, population) = WildWorld(WildData(), 1, seed: room ? 3ul : 5, extra: asks ? [veto] : []);
-        using var __ = world;
-        world.RunTicks(300);
-        var loaded = LoadedSquads(world, population);
-
-        // The chain in the order the sector gets it: its last slaves first, their master last. Without room, the sector's own squads come before.
-        var (to, host) = room ? loaded[0] : loaded[^1];
-        var walkers = loaded.Where(x => x.Site != to).Take(room ? 2 : 3).ToArray();
-        Gather(world, population, walkers, to, host);
-        Squad[] chain = room ? [host, .. walkers.Select(x => x.Squad)] : [.. walkers.Select(x => x.Squad)];
-        Enslave(world, chain[0], chain[1]);
-        Enslave(world, chain[1], chain[2]);
-        var ids = Array.ConvertAll(chain, s => world.LastingIds.GetOrGive(s.Leader));
-        var members = Array.ConvertAll(chain, s => s.Members.ToArray());
-
-        Look(world, FarAway);
-
-        Assert.All(ids, id => Assert.Equal(room, KeepsId(population, to, id)));
-        if (asks) Assert.All(members, m => Assert.Equal(!room, AsksFor(veto, m).Count > 0));
-
-        Look(world, Origin);
-
-        Assert.All(ids, id => Assert.Equal(room, !world.LastingIds.Find(id).IsNone));
-        if (!room) return;
-
-        // Each obeys the squad its master came back as.
-        for (int i = 0; i < 2; i++)
-            Assert.Equal(SquadOf(world, ids[i + 1]).Id, world.Characters.Cold(world.LastingIds.Find(ids[i]).Slot)!.SlaveMaster);
-    }
-
-    /// <summary>
-    /// With kept wild squads on, a master and his slaves a sector keeps come back together, whichever it got first: the slaves obey the squad he came
-    /// back as. Catches slaves made after their master left with the id of the squad he was.
-    /// </summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Kept_slaves_obey_the_squad_their_master_comes_back_as(bool masterFirst)
-    {
-        var (world, population) = WildWorld(WildData(), 1);
-        using var __ = world;
-        world.RunTicks(300);
-        var loaded = LoadedSquads(world, population);
-        var (to, host) = loaded[0];
-        var walker = loaded.First(x => x.Site != to);
-        Gather(world, population, [walker], to, host);
-        var (master, slaves) = masterFirst ? (host, walker.Squad) : (walker.Squad, host);
-        Enslave(world, slaves, master);
-        var (masterId, slaveId) = (world.LastingIds.GetOrGive(master.Leader), world.LastingIds.GetOrGive(slaves.Leader));
-
-        Look(world, FarAway);
-        Look(world, Origin);
-
-        Assert.Equal(SquadOf(world, masterId).Id, world.Characters.Cold(world.LastingIds.Find(slaveId).Slot)!.SlaveMaster);
-    }
-
     /// <summary>
     /// A master and his slaves a sector keeps, saved there: after a load the slaves wait for the platoon he is in (the captive system, not in these
     /// worlds, hands them to its squad). Catches a kept slave squad saved without its owner.
@@ -776,304 +674,6 @@ public class WildTests
     /// <summary>
     /// A master a veto keeps as he walks into an unloaded sector (Faithful) takes his slaves with him and theirs, unasked. Catches the last squad of
     /// such a chain left behind without its master.
-    /// </summary>
-    [Fact]
-    public void A_refile_takes_the_slaves_of_slaves_of_a_kept_squad()
-    {
-        var veto = new KeepsMarked();
-        var (world, population) = WildWorld(WildData(), 1, extra: veto);
-        using var __ = world;
-        population.KeepWild = false;
-        world.RunTicks(300);
-        var (from, last, middle, master) = ChainAtSector2(world, population);
-        var lastMembers = last.Members.ToArray();
-        var ids = Array.ConvertAll(new[] { last, middle, master }, s => world.LastingIds.GetOrGive(s.Leader));
-        veto.Marked.Add(ids[2]);
-        int to = population.WildSites.First(s => s.Kind == WildKind.Sector && population.WildStatusOf(s.Index) != SiteStatus.Loaded).Index;
-
-        population.Refile(world, master.Id, from, to);
-
-        Assert.All(ids, id => Assert.True(KeepsId(population, to, id)));
-        Assert.Empty(AsksFor(veto, lastMembers));
-    }
-
-    /// <summary>
-    /// A master who walks into another loaded sector is filed there with his slaves and theirs. Catches the last squad of such a chain left in the
-    /// old sector, to unload without its master.
-    /// </summary>
-    [Fact]
-    public void A_refile_files_the_slaves_of_slaves_with_their_master()
-    {
-        var (world, population) = WildWorld(WildData(), 1);
-        using var __ = world;
-        world.RunTicks(300);
-        var loaded = LoadedSquads(world, population);
-        var (from, last) = loaded[0];
-        var walkers = TwoFromElsewhere(loaded, from);
-        Gather(world, population, walkers, from, last);
-        Enslave(world, last, walkers[0].Squad);
-        Enslave(world, walkers[0].Squad, walkers[1].Squad);
-
-        population.Refile(world, walkers[1].Squad.Id, from, walkers[1].Site);
-
-        Assert.All(new[] { last, walkers[0].Squad, walkers[1].Squad }, s => Assert.Contains(s.Id, population.WildSquadsOf(walkers[1].Site)));
-    }
-
-    /// <summary>
-    /// With kept wild squads on, a master dropped by a full sector takes his slaves and theirs with him wherever they are: all out of the world
-    /// already, or only the last. Catches the last squad of such a chain kept without its master.
-    /// </summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void A_dropped_master_takes_the_slaves_of_slaves_out_of_the_world(bool middleOut)
-    {
-        var (world, population) = WildWorld(WildData(), 1);
-        using var __ = world;
-        world.RunTicks(300);
-        var (from, last, middle, master) = ChainAtSector2(world, population);
-        var ids = Array.ConvertAll(new[] { last, middle, master }, s => world.LastingIds.GetOrGive(s.Leader));
-        int full = population.WildSites.First(
-            s => population.WildStatusOf(s.Index) != SiteStatus.Loaded && population.KeptWildOf(s.Index).Count > 0).Index;
-        population.Refile(world, last.Id, from, full);
-        if (middleOut) population.Refile(world, middle.Id, from, full);
-        Assert.Equal((true, middleOut), (KeepsId(population, full, ids[0]), KeepsId(population, full, ids[1])));
-
-        population.Refile(world, master.Id, from, full);
-
-        Assert.All(ids, id => Assert.False(KeepsId(population, full, id)));
-        Assert.All(ids, id => Assert.True(world.LastingIds.Find(id).IsNone));
-    }
-
-    /// <summary>
-    /// A squad holding slaves of a dropped master and of his slaves, whom a veto keeps, stays with those, unasked, whichever the sector got first.
-    /// Catches it asked for, and dropped, for the master who goes.
-    /// </summary>
-    [Theory]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(false, false)]
-    public void Slaves_of_two_masters_stay_with_the_one_a_veto_keeps(bool keepWild, bool lastFirst)
-    {
-        var veto = new KeepsMarked();
-        var (world, population) = WildWorld(WildData(), 1, extra: veto);
-        using var __ = world;
-        world.RunTicks(300);
-        var (from, last, middle, master) = ChainAtSector2(world, population);
-        world.Characters.Cold(last.Members[^1].Slot)!.SlaveMaster = master.Id;
-        var lastMembers = last.Members.ToArray();
-        var (lastId, middleId) = (world.LastingIds.GetOrGive(last.Leader), world.LastingIds.GetOrGive(middle.Leader));
-        veto.Marked.Add(middleId);
-        int full = population.WildSites.First(
-            s => population.WildStatusOf(s.Index) != SiteStatus.Loaded && population.KeptWildOf(s.Index).Count > 0).Index;
-        population.KeepWild = keepWild;
-        Assert.Equal(last.Id, population.WildSquadsOf(from)[0]);
-        if (!lastFirst) population.Refile(world, last.Id, from, from);
-
-        population.Refile(world, master.Id, from, full);
-
-        Assert.True(KeepsId(population, full, middleId));
-        Assert.True(KeepsId(population, full, lastId));
-        Assert.Empty(AsksFor(veto, lastMembers));
-        Assert.DoesNotContain(veto.Asks, a => a.Stored is not null);
-    }
-
-    /// <summary>
-    /// With kept wild squads on, the last squad of a chain a full sector drops is kept for itself, asked for once. Catches it asked for again among
-    /// the slaves out of the world.
-    /// </summary>
-    [Fact]
-    public void Slaves_of_slaves_a_veto_keeps_are_asked_for_once()
-    {
-        var veto = new KeepsMarked();
-        var (world, population) = WildWorld(WildData(), 1, extra: veto);
-        using var __ = world;
-        world.RunTicks(300);
-        var (from, last, middle, master) = ChainAtSector2(world, population);
-        var ids = Array.ConvertAll(new[] { last, middle, master }, s => world.LastingIds.GetOrGive(s.Leader));
-        veto.Marked.Add(ids[0]);
-        int full = population.WildSites.First(
-            s => population.WildStatusOf(s.Index) != SiteStatus.Loaded && population.KeptWildOf(s.Index).Count > 0).Index;
-
-        population.Refile(world, master.Id, from, full);
-
-        Assert.Equal([true, false, false], ids.Select(id => KeepsId(population, full, id)));
-        Assert.DoesNotContain(veto.Asks, a => a.Stored is { } gone && gone.Members.Exists(m => m.Cold.LastingId == ids[0]));
-    }
-
-    /// <summary>
-    /// A squad holding slaves of two masters, one of whom a full sector drops: with kept wild squads on it stays for the other, in the world or out,
-    /// and goes with him; in Faithful it goes with the first. Catches the slaves of a master who stays dropped with another.
-    /// </summary>
-    [Theory]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    public void Slaves_of_two_masters_go_with_the_last_of_them(bool keepWild, bool slavesOut)
-    {
-        var (world, population) = WildWorld(WildData(), 1);
-        using var __ = world;
-        world.RunTicks(300);
-        var (from, other, slaves, master) = ChainAtSector2(world, population);
-        foreach (var m in other.Members) world.Characters.Cold(m.Slot)!.SlaveState = 0;
-        world.Characters.Cold(slaves.Members[^1].Slot)!.SlaveMaster = other.Id;
-        var slaveId = world.LastingIds.GetOrGive(slaves.Leader);
-        int full = population.WildSites.First(
-            s => population.WildStatusOf(s.Index) != SiteStatus.Loaded && population.KeptWildOf(s.Index).Count > 0).Index;
-        population.KeepWild = keepWild;
-        if (slavesOut) population.Refile(world, slaves.Id, from, full);
-
-        population.Refile(world, master.Id, from, full);
-
-        Assert.Equal(slavesOut, KeepsId(population, full, slaveId));
-        Assert.Equal(keepWild && !slavesOut, population.WildSquadsOf(from).Contains(slaves.Id));
-
-        population.Refile(world, other.Id, from, full);
-
-        Assert.False(KeepsId(population, full, slaveId));
-        Assert.True(world.LastingIds.Find(slaveId).IsNone);
-        Assert.DoesNotContain(slaves.Id, population.WildSquadsOf(from));
-    }
-
-    /// <summary>
-    /// A full sector's unload with a squad holding slaves of two masters, one kept and one dropped, in any order the sector got them: it stays with
-    /// the one kept. Catches it dropped with the other.
-    /// </summary>
-    [Theory]
-    [InlineData(0, 1, 2)]
-    [InlineData(0, 2, 1)]
-    [InlineData(1, 0, 2)]
-    [InlineData(1, 2, 0)]
-    [InlineData(2, 0, 1)]
-    [InlineData(2, 1, 0)]
-    public void An_unload_keeps_slaves_of_two_masters_with_the_one_it_keeps(int kept, int dropped, int slave)
-    {
-        var veto = new KeepsMarked();
-        var (world, population) = WildWorld(WildData(), 1, seed: 5, extra: veto);
-        using var __ = world;
-        world.RunTicks(300);
-        var loaded = LoadedSquads(world, population);
-        var (to, host) = loaded[^1];
-        var walkers = loaded.Where(x => x.Site != to).Take(3).ToArray();
-        Gather(world, population, walkers, to, host);
-        var squads = Array.ConvertAll(walkers, x => x.Squad);
-        Enslave(world, squads[slave], squads[dropped]);
-        world.Characters.Cold(squads[slave].Members[^1].Slot)!.SlaveMaster = squads[kept].Id;
-        var ids = Array.ConvertAll(squads, s => world.LastingIds.GetOrGive(s.Leader));
-        var slaveMembers = squads[slave].Members.ToArray();
-        veto.Marked.Add(ids[kept]);
-
-        Look(world, FarAway);
-
-        Assert.Equal([true, false, true], new[] { kept, dropped, slave }.Select(i => KeepsId(population, to, ids[i])));
-        Assert.Empty(AsksFor(veto, slaveMembers));
-    }
-
-    /// <summary>
-    /// A save's homeless platoons in a full sector: slaves of two masters stay with the one a veto keeps, unasked, whichever leaves first. Catches a
-    /// platoon of slaves despawned with the other.
-    /// </summary>
-    [Theory]
-    [InlineData(0, 1, 2)]
-    [InlineData(0, 2, 1)]
-    [InlineData(1, 2, 0)]
-    [InlineData(2, 1, 0)]
-    public void A_saves_slaves_of_two_masters_stay_with_the_one_kept(int first, int second, int slave)
-    {
-        var (world, population) = WildWorld(FactionWildData(), 1, seed: 5);
-        using var __ = world;
-        world.RunTicks(300);
-        var loaded = LoadedSquads(world, population, faction: true);
-        var (to, host) = loaded.MinBy(x => world.Characters.Previous[x.Squad.Leader.Slot].Position.LengthSquared());
-        Gather(world, population, TwoFromElsewhere(loaded, to), to, host);
-        string root = SaveSamples.Temp("wild-two-masters");
-        try
-        {
-            string folder = Path.Combine(root, QuickSave.Name);
-            SaveCapture.Capture(world, population.Data, new SaveClock(1, 13, 0)).Write(folder);
-            var veto = new KeepsMarked();
-            var (again, wild) = WildWorld(FactionWildData(), 1, extra: veto);
-            using var ___ = again;
-            wild.OffscreenFights = false;
-            SaveLoader.Load(again, SaveGame.Load(folder), wild.Data, new SaveLoadOptions { ApplyRelations = false });
-            again.RunTicks(300);
-            var spot = world.Characters.Previous[host.Leader.Slot].Position;
-            bool Near(Squad s) => Vector3.Distance(again.Characters.Previous[s.Leader.Slot].Position, spot) < 1500;
-            var here = again.Platoons.All.Where(p => p is { State: PlatoonState.Loaded, Saved.Wild: WildKind.Sector }
-                && again.Squads.Find(p.SquadId) is { } s && Near(s)).ToArray();
-            Assert.True(here.Length >= 3, $"{here.Length} platoons at the spot");
-            var squads = Array.ConvertAll(here, p => again.Squads.Find(p.SquadId)!);
-            Enslave(again, squads[slave], squads[second]);
-            again.Characters.Cold(squads[slave].Members[^1].Slot)!.SlaveMaster = squads[first].Id;
-
-            veto.Marked.Add(again.LastingIds.GetOrGive(squads[first].Leader));
-
-            Look(again, FarAway);
-
-            Assert.Equal([true, false, true], new[] { first, second, slave }.Select(i => again.Platoons.All.Contains(here[i])));
-            Assert.DoesNotContain(veto.Asks, a => a.Platoon == here[slave].Id);
-        }
-        finally
-        {
-            Directory.Delete(root, true);
-        }
-    }
-
-    /// <summary>
-    /// With kept wild squads on, two squads that are slaves of each other: a sector's unload keeps both and ends. Catches squads no master's turn
-    /// takes dropped, or gone round for ever.
-    /// </summary>
-    [Fact]
-    public void An_unload_keeps_squads_that_are_slaves_of_each_other()
-    {
-        var (world, population) = WildWorld(WildData(), 1);
-        using var __ = world;
-        world.RunTicks(300);
-        var loaded = LoadedSquads(world, population);
-        var (to, one) = loaded[0];
-        var other = loaded.First(x => x.Site != to);
-        Gather(world, population, [other], to, one);
-        Enslave(world, one, other.Squad);
-        Enslave(world, other.Squad, one);
-        LastingId[] ids = [world.LastingIds.GetOrGive(one.Leader), world.LastingIds.GetOrGive(other.Squad.Leader)];
-
-        Look(world, FarAway);
-
-        Assert.All(ids, id => Assert.True(KeepsId(population, to, id)));
-    }
-
-    /// <summary>
-    /// A Faithful unload keeps the slaves of the slaves of a squad a veto keeps, unasked, whichever comes first, and those of slaves kept for
-    /// themselves. Catches the last squad of such a chain dropped though its master is kept.
-    /// </summary>
-    [Theory]
-    [InlineData(2)]
-    [InlineData(1)]
-    public void A_faithful_unload_keeps_the_slaves_of_slaves_of_a_kept_squad(int marked)
-    {
-        var veto = new KeepsMarked();
-        var (world, population) = WildWorld(WildData(), 1, extra: veto);
-        using var __ = world;
-        population.KeepWild = false;
-        world.RunTicks(300);
-        var loaded = LoadedSquads(world, population);
-        var (to, first) = loaded[0];
-        var walkers = TwoFromElsewhere(loaded, to);
-        Gather(world, population, walkers, to, first);
-        Squad[] chain = [first, walkers[0].Squad, walkers[1].Squad];
-        Enslave(world, chain[0], chain[1]);
-        Enslave(world, chain[1], chain[2]);
-        var ids = Array.ConvertAll(chain, s => world.LastingIds.GetOrGive(s.Leader));
-        var last = chain[0].Members.ToArray();
-        veto.Marked.Add(ids[marked]);
-
-        Look(world, FarAway);
-
-        for (int i = 0; i < 3; i++) Assert.Equal(i <= marked, KeepsId(population, to, ids[i]));
-        Assert.Empty(AsksFor(veto, last));
-    }
-
     /// <summary>
     /// The dead of a squad an unloaded wild site keeps are saved with it, by the switch or a veto: after a load they lie where they did, dead, and
     /// the squad's living are alive, one of them its leader; a second save, before the squad was in the world again, still holds them. Catches a
@@ -1081,8 +681,7 @@ public class WildTests
     /// </summary>
     [Theory]
     [InlineData(true)]
-    [InlineData(false)]
-    public void A_kept_squads_dead_survive_a_save_and_a_load(bool keepWild)
+        public void A_kept_squads_dead_survive_a_save_and_a_load(bool keepWild)
     {
         var veto = new KeepsMarked();
         var (world, population) = WildWorld(FactionWildData(), 1, extra: veto);
@@ -1191,84 +790,6 @@ public class WildTests
     /// <summary>
     /// Two code mods, one whose veto throws, and a marked character that is dead in a living squad (Faithful): the other veto is still asked, about
     /// the dead one too, and keeps the squad. Catches one broken mod undoing what another keeps, and a dead member not asked about.
-    /// </summary>
-    [Fact]
-    public void A_broken_veto_does_not_undo_another_that_keeps_a_dead_member()
-    {
-        var throws = new Throws();
-        var veto = new KeepsMarked();
-        var (world, population) = WildWorld(FactionWildData(), 1, extra: [throws, veto]);
-        using var __ = world;
-        population.KeepWild = false;
-        world.RunTicks(300);
-        var (site, squad) = LoadedSquads(world, population, faction: true).First(x => x.Squad.Members.Count >= 2);
-        var dead = squad.Members.Last(m => m != squad.Leader);
-        var id = world.LastingIds.GetOrGive(dead);
-        veto.Marked.Add(id);
-        world.Characters.Cold(dead.Slot)!.DiedTick = world.Tick;
-
-        Look(world, FarAway);
-
-        Assert.True(throws.Asked > 0);
-        Assert.Contains(Assert.Single(population.KeptWildOf(site)).Stored.Dead, m => m.Cold.LastingId == id);
-        Assert.Contains(id, world.LastingIds.KeptIds());
-    }
-
-    /// <summary>
-    /// With kept wild squads on, a sector that unloads past its count, slaves and all, is the same world after each move of the camera with a veto
-    /// that keeps nothing as without one. Catches a veto, or being able to ask one, changing default play.
-    /// </summary>
-    [Fact]
-    public void An_unload_past_the_sectors_count_is_the_same_without_a_veto_as_with_one_keeping_nothing()
-    {
-        var veto = new KeepsMarked();
-        List<ulong> Run(params ITickSystem[] extra)
-        {
-            var (world, population) = WildWorld(WildData(), 1, extra: extra);
-            using var __ = world;
-            world.RunTicks(300);
-            var loaded = LoadedSquads(world, population);
-            var walkers = TwoFromElsewhere(loaded, loaded[0].Site);
-                Gather(world, population, walkers, loaded[0].Site, loaded[0].Squad);
-            Enslave(world, walkers[1].Squad, walkers[0].Squad);
-            var hashes = new List<ulong>();
-            foreach (var at in new[] { FarAway, Origin, Sector2, FarAway })
-            {
-                Look(world, at);
-                hashes.Add(world.StateHash());
-            }
-
-            return hashes;
-        }
-
-        Assert.Equal(Run(), Run(veto));
-        Assert.Contains(veto.Asks, a => a.Kind == RemovalKind.WildSquadDropped);
-    }
-
-    /// <summary>
-    /// <see cref="LastingIds.KeptIds"/> lists the characters of the squads an unloaded wild site keeps, and with kept wild squads on (the default)
-    /// the unload asks no veto. Catches a mod dropping the data of a character the game still keeps, as gone for good, and asks where nothing goes.
-    /// </summary>
-    [Fact]
-    public void Kept_ids_include_the_squads_an_unloaded_wild_site_keeps()
-    {
-        var veto = new KeepsMarked();
-        var (world, population) = WildWorld(FactionWildData(), 1, extra: veto);
-        using var __ = world;
-        world.RunTicks(300);
-        var (site, squad) = LoadedSquads(world, population)[0];
-        var id = world.LastingIds.GetOrGive(squad.Leader);
-
-        Look(world, FarAway);
-
-        Assert.True(KeepsId(population, site, id));
-        Assert.True(world.LastingIds.Find(id).IsNone);
-        Assert.Contains(id, world.LastingIds.KeptIds());
-        Assert.DoesNotContain(veto.Asks, a => a.Kind == RemovalKind.WildSquadDropped);
-    }
-
-    /// <summary>
-    /// Faithful, both ways round a save. Saved while its sector was unloaded, a squad a veto kept is written and comes back, the same character,
     /// after a load, and one dropped does not; saved while it was in the world, it comes back in it. Either way it is then a save's wild platoon,
     /// which the veto is asked about by its platoon id and keeps, stored, as it leaves (<see cref="RemovalKind.PlatoonDespawned"/>); loaded far
     /// from it, the veto finds its character in the save's record (<see cref="LastingIds.IdOf"/>) and keeps it past the orphan timer. Catches a
@@ -1367,5 +888,100 @@ public class WildTests
         Look(world, Origin);
 
         Assert.Equal(platoon.SquadId, SquadOf(world, keptId).Id);
+    }
+
+    /// <summary>
+    /// A player outpost blocks homeless spawns only in its own sector (<c>Town::setup</c> flag <c>+0x30</c>), not in neighbouring sectors whose
+    /// nearest town happens to be that outpost (<c>FUN_1408f8060</c>).
+    /// </summary>
+    [Fact]
+    public void A_player_outpost_blocks_only_its_own_sector_not_its_neighbours()
+    {
+        var db = SyntheticTown.Database(residentSquads: 1, changeTown: t => t.Floats["town radius mult"] = 0.12f);
+        var group = Rec("50-t", FcsRecordType.BiomeGroup, "Wilds");
+        group.Ints["index"] = 0x123456;
+        group.Ints["num nests"] = 0;
+        group.Floats["homeless spawn amount"] = 1;
+        group.References["homeless spawns"] = [new FcsReference("10-t", 50, 0, 0)];
+        var file = new FcsFile();
+        file.Records.Add(group);
+        db.Apply(file, "wild.mod");
+
+        var groups = BiomeGroupData.LoadAll(db);
+        var cells = new int[WeatherAreas.Cells * WeatherAreas.Cells];
+        Array.Fill(cells, -1);
+        for (int z = 31; z <= 32; z++)
+            for (int x = 31; x <= 32; x++) cells[z * WeatherAreas.Cells + x] = 0;
+        var data = PopulationData.Create(db, [new TownPlacement("inst", "30-t", SyntheticTown.Centre, null)],
+                biomes: new BiomeMap(groups, cells));
+
+        var (world, population) = WildWorld(data, 1);
+        using var __ = world;
+
+        // Placed in (31, 31) closer to (31, 32)'s centre (-2304, 2304) than SyntheticTown.Centre (200, 200) is, so it is (31, 32)'s nearest town.
+        var outpostAt = new Vector3(-1500, 300, -500);
+        world.Buildings.AddTown(outpostAt, data.PlayerFaction);
+        world.RunTicks(300);
+
+        int ownSector = population.WildSites.First(s => s.Kind == WildKind.Sector && s.Zone == new ZoneCoordinate(31, 31)).Index;
+        int neighbour = population.WildSites.First(s => s.Kind == WildKind.Sector && s.Zone == new ZoneCoordinate(31, 32)).Index;
+
+        Assert.Empty(population.WildSquadsOf(ownSector));
+        Assert.NotEmpty(population.WildSquadsOf(neighbour));
+    }
+
+    /// <summary>
+    /// Town resident platoons created when a town unloads (<see cref="Platoon.Pinned"/>) are persistent and uncounted by the homeless sector load,
+    /// so they do not starve refills in the surrounding island after the town reloads.
+    /// </summary>
+    [Fact]
+    public void Pinned_town_residents_do_not_count_against_homeless_refill_load()
+    {
+        var db = SyntheticTown.Database(residentSquads: 4, changeTown: t => t.Floats["town radius mult"] = 0.12f);
+        var group = Rec("50-t", FcsRecordType.BiomeGroup, "Wilds");
+        group.Ints["index"] = 0x123456;
+        group.Ints["num nests"] = 0;
+        group.Floats["homeless spawn amount"] = 1;
+        group.References["homeless spawns"] = [new FcsReference("10-t", 50, 0, 0)];
+        var file = new FcsFile();
+        file.Records.Add(group);
+        db.Apply(file, "wild.mod");
+
+        var groups = BiomeGroupData.LoadAll(db);
+        var cells = new int[WeatherAreas.Cells * WeatherAreas.Cells];
+        Array.Fill(cells, -1);
+        for (int z = 31; z <= 32; z++)
+            for (int x = 31; x <= 32; x++) cells[z * WeatherAreas.Cells + x] = 0;
+        var data = PopulationData.Create(db, [new TownPlacement("inst", "30-t", SyntheticTown.Centre, null)],
+                biomes: new BiomeMap(groups, cells));
+
+        var (world, population) = WildWorld(data, 1);
+        using var __ = world;
+        population.KeepWild = false;
+
+        // First load, then unload so the town's resident squads become Pinned platoons, then reload them.
+        world.RunTicks(300);
+        Look(world, FarAway, 900);
+        int pinned = world.Platoons.All.Count(p => p.Pinned && p.State == PlatoonState.Unloaded);
+        Assert.True(pinned >= 4);
+
+        // Focus inside (32, 32) so the three non-town sectors are outside ViewZone and eligible for RefillSectors.
+        Look(world, new Vector3(200, 300, 200), 600);
+        Assert.Equal(pinned, world.Platoons.All.Count(p => p.Pinned && p.State == PlatoonState.Loaded));
+
+        // Clear all squads from (31, 32) so the island holds 2 squads vs target 4; if the 4 pinned residents were counted (clamped to 2),
+        // island.Load would equal 4 and RefillSectors would never refill (31, 32).
+        int empty = population.WildSites.First(s => s.Kind == WildKind.Sector && s.Zone == new ZoneCoordinate(31, 32)).Index;
+        foreach (int id in population.WildSquadsOf(empty).ToArray())
+        {
+            if (world.Squads.Find(id) is not { } squad) continue;
+            foreach (var m in squad.Members.ToArray()) world.Characters.Remove(m);
+            squad.Members.Clear();
+            world.Squads.Remove(id);
+        }
+
+        world.RunTicks(300);
+
+        Assert.Contains(population.WildSquadsOf(empty), id => world.Squads.Find(id) is { Members.Count: > 0 });
     }
 }

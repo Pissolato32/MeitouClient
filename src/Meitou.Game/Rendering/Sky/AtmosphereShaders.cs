@@ -198,6 +198,16 @@ static class AtmosphereShaders
         // room's footprint.
         float lampRoomSlack = 0.0;
         #define LAMP_ROOM_SLACK lampRoomSlack
+        // How much of a fillet pixel's indirect light is the ground's, the rest the face's (tobIndirectShare): the radiance cache takes the
+        // two apart and mixes them by it (GiCacheShaders texelSurface), and lampBandFace gates lamps behind the geometric face. In bits 24-31 of
+        // the surface target's z.
+        float atmoFilletShare = 1.0;
+        #if !defined(NO_GROUND_BLEND) && !defined(TERRAIN_NO_FEATURES)
+        // The unwelded geometric face normal and smooth ground normal of a terrain-object ground blend pixel (zero outside the band): stops lamps
+        // on the far side of a wall or boulder from leaking through the band's upward-tilted ground normal.
+        vec3 atmoBandFace = vec3(0.0), atmoBandGround = vec3(0.0);
+        #define LAMP_FACE_SHARE(l) (dot(atmoBandFace, atmoBandFace) > 0.5 ? lampBandFace(atmoBandFace, atmoBandGround, l, atmoFilletShare) : 1.0)
+        #endif
         {{LampShaders.Lighting}}
 
         // ---- the weather's surfaces (docs/formats/weather.md "Rain and wetness", "Dust") ----
@@ -346,9 +356,12 @@ static class AtmosphereShaders
             vec3 bead;
             float lens, cover = wetDrops(p, pixel, amount, rain, face, vec3(0.0, -1.0, 0.0), sun, bead, lens);
             if (cover <= 0.0) return;
-            n = normalize(mix(n, bead, 0.8 * cover));
-            gloss = mix(gloss, 0.9, cover);
-            albedo *= 1.0 + cover * (0.25 * smoothstep(0.0, 0.9, -lens) - 0.2 * smoothstep(0.1, 0.9, lens));
+            // Perturb n by the droplet's curvature relative to the geometric face rather than blending n toward face:
+            // grass blades use an upward shading normal (0, 1, 0) on vertical quads, so mixing toward face flipped droplets
+            // on backlit blades away from the light and sky into black dots.
+            n = normalize(n + (bead - face) * (0.65 * cover));
+            gloss = mix(gloss, 0.85, cover);
+            albedo *= 1.0 + cover * (0.25 * smoothstep(0.0, 0.9, -lens) - 0.15 * smoothstep(0.1, 0.9, lens));
         }
         // The slope (x, z) the rain's impacts give a puddle's surface at xz: in each 16 cm cell a drop lands 1 to 1.75 times a second, somewhere new each
         // time, and its ring widens to 11 cm as it dies down. The slope is the ring's profile differentiated (no height is sampled twice).
@@ -391,7 +404,7 @@ static class AtmosphereShaders
         // one for the outline) less hollow, how far the ground really lies under what is round it (TerrainShaders wetHollow, and the relief's troughs
         // where the ground is displaced): a dip fills first and deepest, a rise stays dry. The water's level rises with the weather's wetness (none under 0.2; at 1 about a third of level ground, less on
         // ground that takes the rain in, absorbance). None on slopes over about 10 degrees. In a puddle the ground shows darker through the water, the
-        // surface is level and shines (gloss 0.95), ringed by the rain's impacts while it rains and by the feet that step in it (wetSteps; WetPuddles is this
+        // surface shines (gloss 0.95), ringed by the rain's impacts while it rains and by the feet that step in it (wetSteps; WetPuddles is this
         // rule on the CPU, which finds those feet); round it a rim of soaked ground. world: the fragment;
         // level: the ground's own normal; pixel: the ground a pixel covers (the fine outline and the rings go where it is over 30 cm and 15 cm);
         // shown: how much of the puddles shows here (they go with the distance: the weather is where the camera is, not across the map).
@@ -426,15 +439,16 @@ static class AtmosphereShaders
             if (water <= 0.0) return 0.0;
             surface.a = mix(surface.a, 0.95, water * water);
             atmoPuddle = true;
-            vec3 up = vec3(0.0, 1.0, 0.0);
+            // The fill follows the ground's slope. A horizontal mirror stretches reflections on inclines.
+            vec3 up = level;
             float fine = 1.0 - smoothstep(0.6, 1.5, pixel);
             if (fine > 0.0)
             {
                 vec2 s = wetSteps(world.xz) * 0.5 * fine;
                 if (rain > 0.0) s += wetRings(world.xz + uWorldOrigin.xy) * 0.35 * rain * fine;
-                up = normalize(vec3(-s.x, 1.0, -s.y));
+                up = normalize(level + vec3(-s.x, 0.0, -s.y));
             }
-            n = normalize(mix(n, up, smoothstep(0.0, 0.5, water)));   // level before it shines: a bumpy mirror along the edge outlined every puddle in white glints
+            n = normalize(mix(n, up, smoothstep(0.0, 0.5, water)));   // smooth before it shines: a bumpy mirror along the edge outlined every puddle in white glints
             return water;
         }
         // objects.hlsl / triplanar.hlsl: how far a surface is covered by dust (0..1). n: its normal, gloss: the diffuse alpha before `specular mult`, amount: dustAmount.x (.y inside).
@@ -656,6 +670,9 @@ static class AtmosphereShaders
         {{EnvBrdfFunction}}
         float atmoMetalness = 0.0;   // the surface's metalness (a worn item's colour map blue, CharacterShaders), set before kenshiLight / stageLight; 0 dielectric
         float atmoMetalDiffuse = 0.0;   // how much of a metal's diffuse is kept (Meitou's estimated metal, kenshiLight)
+        float atmoAo = 1.0;   // baked ambient occlusion from a PBR mask's alpha channel (1.0 for vanilla materials; active only under OBJ_PBR_MASKS / CHAR_PBR_MASKS)
+        bool atmoIsPbr = false;   // whether the current fragment uses authored PBR channels (OBJ_PBR_MASKS / CHAR_PBR_MASKS)
+        bool atmoIsMewa = false;   // whether the current fragment uses Kindrad's MEWA PBR layout and lighting model
         vec3 atmoSurfaceNormal = vec3(0.0);   // the surface's own normal under its normal map (terrain, objects), set before kenshiLight; zero: none
         // The normal the indirect light (the sky's ambient, the probes and the radiance cache) takes where it is not n; zero: n. The ground's contact
         // heap
@@ -675,7 +692,7 @@ static class AtmosphereShaders
         // (UNORM, as the icons). l: towards the light, v: towards the eye.
         // hdr (Meitou's stage and the portraits, CharacterRenderer.Look and PortraitKeyView): unclamped, for the preview resolve's tone map.
         // diffuseNl: the sun's diffuse term in place of the clamped N.L (the Meitou skin, CharacterShaders.skinDiffuse).
-        vec3 rttLight(vec3 albedo, vec3 n, vec3 v, vec3 l, float gloss, bool hdr, vec3 diffuseNl, float key)
+        vec3 rttLight(vec3 albedo, vec3 n, vec3 v, vec3 l, float gloss, bool hdr, vec3 diffuseNl, float key, float specKeep)
         {
             const float PI = 3.14159265;
             vec3 specColour = mix(vec3(0.04), albedo, atmoMetalness);   // metalness as in kenshiLight (rtt.hlsl)
@@ -698,10 +715,15 @@ static class AtmosphereShaders
                 vec4 r = textureLod(uAtmoSpecular, dominant, (1.0 - gloss) * 7.0);
                 envSpecular = kenshiEnvBrdf(gloss, nv, specColour) * r.rgb * r.a * 10.0;
             }
-            vec3 lit = (albedo * (sunDiffuse + envDiffuse) + sunSpecular + envSpecular) * 0.5;
+            #if defined(OBJ_PBR_MASKS) || defined(CHAR_PBR_MASKS)
+            if (atmoIsMewa) sunDiffuse *= alpha;
+            envDiffuse *= atmoAo;
+            envSpecular *= atmoAo;
+            #endif
+            vec3 lit = (albedo * (sunDiffuse + envDiffuse) + (sunSpecular + envSpecular) * specKeep) * 0.5;
             return hdr ? lit : clamp(lit, 0.0, 1.0);
         }
-        vec3 stageLight(vec3 albedo, vec3 n, vec3 v, vec3 l, float gloss, bool hdr) { return rttLight(albedo, n, v, l, gloss, hdr, vec3(clamp(dot(n, l), 0.0, 1.0)), 0.6); }
+        vec3 stageLight(vec3 albedo, vec3 n, vec3 v, vec3 l, float gloss, bool hdr) { return rttLight(albedo, n, v, l, gloss, hdr, vec3(clamp(dot(n, l), 0.0, 1.0)), 0.6, 1.0); }
         // What a lit fragment writes to the GI resolve's surface target (GiResolveShaders.WithAlbedo; RGBA32UI, 0: no probes here), set by kenshiLight:
         // x, y the shading normal's octahedral position (16 bits each), z sqrt(albedo) red | green << 8 (| a fillet's drop << 16 and share << 24,
         // atmoFilletDrop), w blue | takes the probes << 8 | interior << 9 | gloss << 10
@@ -722,9 +744,6 @@ static class AtmosphereShaders
         // (GiCacheShaders texelSurface). In bits 16-23 of the surface target's z in eighths (0..31.875 units): a fillet pixel keeps no metal's
         // specular there, the band is sand.
         float atmoFilletDrop = 0.0;
-        // How much of a fillet pixel's indirect light is the ground's, the rest the face's (tobIndirectShare): the radiance cache takes the
-        // two apart and mixes them by it (GiCacheShaders texelSurface). In bits 24-31 of the surface target's z.
-        float atmoFilletShare = 1.0;
         // The sun term the traced sun's pass adds where its rays reach (location 2, GiResolveShaders.WithAlbedo), before the haze, and the kind of surface, set before kenshiLight:
         // 0 solid, 1 grass, 2 foliage cards, 3 characters; below 0: stays with the cascades (impostors, whose quad is not their surface).
         vec3 tracedSunOut = vec3(0.0);
@@ -804,10 +823,13 @@ static class AtmosphereShaders
             #endif
             bool sunFaced = max(max(nl, max(diffuseNl.x, max(diffuseNl.y, diffuseNl.z))), 0.0) > 0.0;
             bool sunReaches = sunFaced && max(sunBase.x, max(sunBase.y, sunBase.z)) > 0.0 && atmoSelfShadow > 0.0;
+            float envShadow = 0.0;
             #ifdef LIGHTING_LEAN
+            envShadow = sunReaches ? atmoSelfShadow : 0.0;
             vec3 sun = sunReaches ? sunBase * atmoSelfShadow : vec3(0.0);
             #elif defined(LIGHTING_NO_PROBES)
-            float sunShadow = sunReaches ? kenshiShadow(shadowPoint, n) : 1.0;
+            float sunShadow = sunReaches ? kenshiShadow(shadowPoint, n) : 0.0;
+            envShadow = sunShadow;
             vec3 sun = sunReaches ? sunBase * sunShadow * atmoSelfShadow : vec3(0.0);
             #else
             float tracedShare = atmoTracedShare(world);
@@ -828,14 +850,41 @@ static class AtmosphereShaders
             }
             msCascadesOnly = false;
             msTraced = false;
+            envShadow = sunReaches ? min(sunShadow, tracedShadow) : 0.0;
             vec3 sun = sunShadowed ? sunBase * sunShadow * atmoSelfShadow * (1.0 - tracedShare) : vec3(0.0);
             vec3 tracedSun = tracedShadowed ? sunBase * tracedShadow * atmoSelfShadow * tracedShare : vec3(0.0);
             #endif
             msPlaneSet = false;
             gloss = clamp(gloss, 0.0, 1.0);
             float roughness = 1.0 - gloss * 0.99, a = roughness * roughness, a2 = a * a;
-            vec3 diffuse = ATMO_PI * diffuseNl * sun * fresnelDiffuse;
+            vec3 diffuseFactor = vec3(fresnelDiffuse);
             vec3 sunGlint = vec3(0.0);
+            #if defined(OBJ_PBR_MASKS) || defined(CHAR_PBR_MASKS)
+            if (atmoIsMewa)
+            {
+                // Kindrad MEWA punctual lighting (lightingFunctions.hlsl CalcPunctualLight):
+                // diffuse scales by a (= roughness^2) and (1 - sunFresnel); specular uses Smith-GGX correlated at the same energy scale
+                // without pbrspec's 7.75x multiplier so MEWA materials look identical regardless of PBR highlights.
+                vec3 h = normalize(v + l);
+                float nh = clamp(dot(ns, h), 0.0, 1.0), lh = clamp(dot(l, h), 0.0, 1.0);
+                vec3 fSchlick = specColour + (1.0 - specColour) * pow(1.0 - lh, 5.0);
+                vec3 sunFresnel = fSchlick * mix(0.5, 1.0, gloss) * nl;
+                diffuseFactor = a * clamp(vec3(1.0) - sunFresnel, 0.0, 1.0);
+                if (nl > 0.0 && sunReaches)
+                {
+                    float planetNight = smoothstep(-0.095, -0.17, uAtmoSun.y);
+                    float specA = mix(a, max(a, 0.04), planetNight), specA2 = specA * specA;
+                    float nvSafe = abs(dot(ns, v)) + 1e-5, nlSafe = nl + 1e-5;
+                    float lgv = nlSafe * sqrt((-nvSafe * specA2 + nvSafe) * nvSafe + specA2);
+                    float lgl = nvSafe * sqrt((-nlSafe * specA2 + nlSafe) * nlSafe + specA2);
+                    float vis = 0.5 / max(lgv + lgl, 1e-6);
+                    float dDen = (nh * specA2 - nh) * nh + 1.0;
+                    float D = specA2 / max(dDen * dDen, 1e-6);
+                    sunGlint = (ATMO_PI * ATMO_PI) * sunFresnel * vis * D * atmoSkyFogVis();
+                }
+            }
+            else
+            #endif
             if (nl > 0.0 && sunReaches)
             {
                 // Under planetshine at night (uAtmoSun.y below Planetshine.NoneAbove), uAtmoSunLight is boosted 60x for diffuse visibility:
@@ -851,16 +900,24 @@ static class AtmosphereShaders
                 float k = specA * 0.5, vis = 1.0 / (lh * lh * (1.0 - k * k) + k * k);
                 sunGlint = nl * D * (specColour * vis + (1.0 - specColour) * fresnel * vis);
                 // The normalised specular (uLightModel.x, the pbrspec switch): the glint made consistent with the diffuse (Sky.LightModel.SpecularNormalisation)
-                // plus Kulla-Conty punctual multi-scatter for rough surfaces (lightPunctualMultiScatter).
-                if (uLightModel.x > 0.5)
+                // plus Kulla-Conty punctual multi-scatter for rough surfaces (lightPunctualMultiScatter). Grass blades (atmoReceiver == 1) use a synthetic
+                // flat upward normal (0, 1, 0) with no normal map, so skip the 7.75x boost and modulate by blade albedo detail to keep backlit grass from
+                // washing out into a featureless flat silhouette.
+                if (atmoReceiver == 1)
+                {
+                    if (uLightModel.x > 0.5 || uWetWorld > 0.5)
+                        sunGlint *= 0.75 * clamp(dot(albedo, vec3(0.333)) * 5.0 + 0.18, 0.18, 1.0);
+                }
+                else if (uLightModel.x > 0.5)
                     sunGlint *= mix(LIGHT_SPECULAR_NORM, 1.0, planetNight) * lightPunctualMultiScatter(specColour, specA, dot(ns, v));
                 sunGlint *= atmoSkyFogVis();
             }
+            vec3 diffuse = ATMO_PI * diffuseNl * sun * diffuseFactor;
             vec3 sunSpecular = sun * sunGlint / ATMO_PI;
             #ifndef LIGHTING_NO_PROBES
             if (tracedShare > 0.0)
             {
-                tracedSunOut = albedo * (ATMO_PI * diffuseNl * tracedSun * fresnelDiffuse) + tracedSun * sunGlint / ATMO_PI;
+                tracedSunOut = albedo * (ATMO_PI * diffuseNl * tracedSun * diffuseFactor) + tracedSun * sunGlint / ATMO_PI;
                 giAlbedoOut.xy = uvec2((giOct(n) * 0.5 + 0.5) * 65535.0 + 0.5);
                 giAlbedoOut.w = (giInterior ? 512u : 0u) | 65536u | (uint(atmoReceiver) << 17) | (atmoFillet && atmoReceiver != 3 ? 2147483648u : 0u);
             }
@@ -877,7 +934,11 @@ static class AtmosphereShaders
             if (atmoReceiver == 3 && (GI_BITS & 16) != 0)
             {
                 uvec2 o = uvec2((giOct(n) * 0.5 + 0.5) * 65535.0 + 0.5);
+                #ifdef CHAR_PBR_MASKS
+                uvec3 c = uvec3(sqrt(clamp(albedo * atmoAo, 0.0, 1.0)) * 255.0 + 0.5);
+                #else
                 uvec3 c = uvec3(sqrt(clamp(albedo, 0.0, 1.0)) * 255.0 + 0.5);
+                #endif
                 giAlbedoOut = uvec4(o, c.r | (c.g << 8), c.b | 524288u | (giInterior ? 512u : 0u) | (giAlbedoOut.w & 458752u));
             }
             // Grass and foliage the same way with bit 22, their gloss in bits 23-27 (bits 10-15 would have the reflections trace them): what moves shades
@@ -927,7 +988,11 @@ static class AtmosphereShaders
             if (useGi ? (giFlags & 3) != 0 : (giFlags & 2) != 0 || lampSurface)
             {
                 uvec2 o = uvec2((giOct(nInd) * 0.5 + 0.5) * 65535.0 + 0.5);
+                #if defined(OBJ_PBR_MASKS) || defined(CHAR_PBR_MASKS)
+                uvec3 c = uvec3(sqrt(clamp(albedo * atmoAo, 0.0, 1.0)) * 255.0 + 0.5);
+                #else
                 uvec3 c = uvec3(sqrt(clamp(albedo, 0.0, 1.0)) * 255.0 + 0.5);
+                #endif
                 uint stored = c.b | (useGi || lampSurface ? 256u : 0u) | (giInterior ? 512u : 0u);
                 bool glossStored = (giFlags & 18) != 0;   // for the reflections and the traced lamps' highlights
                 if (glossStored) stored |= (uint(gloss * 62.0 + 0.5) + 1u) << 10;
@@ -970,6 +1035,16 @@ static class AtmosphereShaders
                 envDiffuse = resolved;
             }
             #endif
+            #if defined(OBJ_PBR_MASKS) || defined(CHAR_PBR_MASKS)
+            envDiffuse *= atmoAo;
+            #ifdef GI_IN_SHADER
+            specularOcclusion *= atmoAo;
+            #else
+            // When SSR runs (GI_BITS & 2), SsrShaders.Apply subtracts 1.0 * sky assuming un-attenuated sky in the base pass; multiplying here
+            // would double-subtract into negative specular in occluded crevices.
+            if ((GI_BITS & 2) == 0) specularOcclusion *= atmoAo;
+            #endif
+            #endif
             // A code mod's post pass reads the surfaces' normals (uGiParams.z bit 32, docs/modding.md "Post passes"): a fragment that stored none
             // above (no resolve, no reflections, or one that reads the probes itself) stores its own, and nothing else.
             if ((GI_BITS & 32) != 0 && giAlbedoOut.xy == uvec2(0u)) giAlbedoOut.xy = uvec2((giOct(n) * 0.5 + 0.5) * 65535.0 + 0.5);
@@ -978,7 +1053,77 @@ static class AtmosphereShaders
             {
                 float nv = clamp(dot(v, n), 0.0, 1.0);
                 vec3 dominant = mix(n, reflect(-v, n), gloss * (sqrt(gloss) + roughness));
-                envSpecular = kenshiEnvBrdf(gloss, nv, specColour) * atmoSkyReflection(dominant, gloss, am.rgb, env, atmoPuddle, world) * specularOcclusion;
+                vec3 rawRefl = atmoSkyReflection(dominant, gloss, am.rgb, env, atmoPuddle, world);
+                envSpecular = kenshiEnvBrdf(gloss, nv, specColour) * rawRefl * specularOcclusion;
+                if (atmoReceiver == 1 && (uLightModel.x > 0.5 || uWetWorld > 0.5))
+                    envSpecular *= mix(0.50, 1.0, clamp(dot(albedo, vec3(0.333)) * 4.5, 0.0, 1.0)) * mix(0.60, 1.0, nv);
+                #if defined(CHAR_PBR_MASKS) || defined(OBJ_PBR_MASKS)
+                if ((atmoIsMewa || (atmoIsPbr && atmoMetalness > 0.0))
+                #ifndef GI_IN_SHADER
+                    && (GI_BITS & 2) == 0
+                #endif
+                )
+                {
+                    // Kenshi's static mp_specularity.dds is a bright blue-sky cube (rgb*a*10 ~ [1.7, 2.3, 3.4]).
+                    // Keep its directional contrast for polished highlights while matching local GI / ambient energy and tinting
+                    // lower/horizon reflections toward the biome ground colour so desert metals look like forged metal, not blue chrome.
+                    #ifdef LIGHTING_NO_PROBES
+                    bool hasGi = false;
+                    #else
+                    bool hasGi = useGi;
+                    #endif
+                    vec3 envIrr = envDiffuse / max(fresnelDiffuse, 0.04);
+                    #if !defined(GI_IN_SHADER) && !defined(LIGHTING_NO_PROBES)
+                    if (hasGi && (GI_BITS & 1) != 0) envIrr *= specularOcclusion;
+                    #endif
+                    float rawLuma = dot(rawRefl, vec3(0.2126, 0.7152, 0.0722));
+                    float baseLuma = max(dot(am.rgb, vec3(0.2126, 0.7152, 0.0722)) * env * 1.85, 1e-4);
+                    float dirContrast = mix(1.0, clamp(rawLuma / baseLuma, 0.3, 1.8), smoothstep(0.05, 0.75, gloss));
+                    float irrLuma = dot(envIrr, vec3(0.2126, 0.7152, 0.0722));
+                    HALF vec3 groundTint = vec3(1.0);
+                    if (!giInterior && uAtmoMaps.z > 0.5)
+                    {
+                        HALF vec3 groundCol = textureLod(uWeatherGround, (world.xz + uAtmoMaps.w) / (2.0 * uAtmoMaps.w), GI_GROUND_LOD).rgb;
+                        HALF float gMax = max(groundCol.r, max(groundCol.g, groundCol.b));
+                        if (gMax > 1e-4) groundTint = groundCol / gMax;
+                    }
+                    HALF float gndHalf = clamp((dominant.y + 1.0) * 0.5, 0.0, 1.0);
+                    HALF float gndBlend = clamp(1.0 - gndHalf * gndHalf, 0.0, 1.0);
+                    // Outdoors, mp_irradiance.dds is strongly blue-biased (R/B ~ 0.70); use neutral local irradiance energy
+                    // for horizon/ground reflections (matching Kindrad's neutral specularityTexCube.rgb + full groundLight tint),
+                    // keeping sky chroma only where the reflection actually points up into the sky. Indoors keep full GI chroma.
+                    vec3 pbrRefl = envIrr * dirContrast;
+                    if (!giInterior)
+                    {
+                        HALF float skyUp = smoothstep(0.15, 0.75, dominant.y);
+                        HALF vec3 reflChroma = mix(vec3(1.0), envIrr / max(irrLuma, 1e-4), skyUp * 0.55);
+                        pbrRefl = vec3(irrLuma * dirContrast) * reflChroma * mix(vec3(1.0), groundTint, gndBlend);
+                    }
+                    if (atmoIsMewa)
+                    {
+                        // Kindrad CalcEnvironmentLight (lightingFunctions.hlsl:286-325): warm ground hemisphere tint on both
+                        // diffuse irradiance and specular reflection, Lazarov BRDF + shadow-attenuated Fresnel rim.
+                        if (!giInterior)
+                        {
+                            HALF float dHalf = clamp((nInd.y + 1.0) * 0.5, 0.0, 1.0);
+                            envDiffuse *= mix(vec3(1.0), groundTint, (1.0 - dHalf * dHalf) * (hasGi ? 0.55 : 0.95));
+                        }
+                        vec3 mainRefl = pbrRefl * 1.45 * kenshiEnvBrdf(gloss, nv, specColour);
+                        HALF vec3 rimFresnel = (specColour + (1.0 - specColour) * pow(1.0 - nv, 5.0)) * mix(0.5, 1.0, gloss);
+                        HALF float rimShadow = mix(0.15, 1.0, clamp(dot(-l, reflect(-v, n)), 0.0, 1.0));
+                        vec3 rimRefl = pbrRefl * 0.55 * rimFresnel * mix(rimShadow, 1.0, envShadow);
+                        envSpecular = pow(max(mainRefl + rimRefl, vec3(0.0)), vec3(1.22));
+                    }
+                    else
+                    {
+                        float skyHint = smoothstep(0.5, 0.92, gloss) * smoothstep(0.15, 0.75, dominant.y);
+                        if (skyHint > 0.0 && rawLuma > 1e-4)
+                            pbrRefl = mix(pbrRefl, rawRefl * (irrLuma * dirContrast / rawLuma), skyHint * 0.4);
+                        vec3 pbrSpec = kenshiEnvBrdf(gloss, nv, specColour) * pbrRefl;
+                        envSpecular = mix(envSpecular, pbrSpec, atmoMetalness);
+                    }
+                }
+                #endif
             }
             float glossTaken = dot(envSpecular, vec3(0.2126, 0.7152, 0.0722));
             #if defined(GI_IN_SHADER) && !defined(LIGHTING_NO_PROBES)
@@ -1013,9 +1158,14 @@ static class AtmosphereShaders
                 lampModel = vec4(0.0);
                 if (max(lampDiffuse.r, max(lampDiffuse.g, lampDiffuse.b)) > 0.0 || max(lampSpecular.r, max(lampSpecular.g, lampSpecular.b)) > 0.0)
                 {
-                    vec3 lampAlbedo = linear ? lightDecode(albedo) : albedo;
+                    #if (defined(OBJ_PBR_MASKS) && !defined(GI_IN_SHADER)) || defined(CHAR_PBR_MASKS)
+                    vec3 lampBase = albedo * atmoAo;
+                    #else
+                    vec3 lampBase = albedo;
+                    #endif
+                    vec3 lampAlbedo = linear ? lightDecode(lampBase) : lampBase;
                     if (linear) lampLinear = lampAlbedo * lampDiffuse + lampSpecular;
-                    else { lit += albedo * lampDiffuse + lampSpecular; }
+                    else { lit += lampBase * lampDiffuse + lampSpecular; }
                     lampDiffuseOut = dot(lampAlbedo * lampDiffuse, vec3(1.0 / 3.0));   // the channels' mean, not the luminance: LampShadowShaders.Apply
                     lampSpecularOut = dot(lampSpecular, vec3(0.2126, 0.7152, 0.0722));
                 }

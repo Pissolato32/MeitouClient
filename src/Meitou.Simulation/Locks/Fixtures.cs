@@ -217,8 +217,8 @@ public enum DoorMotion : byte
 }
 
 /// <summary>
-/// What becomes of a door opened for somebody who only passes it, a visitor leaving a frozen base or an inn tenant, once they are through
-/// (<see cref="CloseBehindDoors"/>). Engine choice, not in the original.
+/// What becomes of a door opened for somebody who only passes it, a visitor leaving a frozen base, an inn tenant or an ally the owner lets in, once
+/// they are through (<see cref="CloseBehindDoors"/>). Engine choice, not in the original.
 /// </summary>
 public enum ShutBehind : byte
 {
@@ -300,6 +300,11 @@ public sealed class LockState
     internal LockState Copy() => new() { Level = Level, Hardness = Hardness, Locked = Locked, Broken = Broken, OwnerBroken = OwnerBroken };
 
     /// <summary>
+    /// Takes the level, hardness, locked and broken flags of <paramref name="left"/>, the lock this one stands in for; picking starts over.
+    /// </summary>
+    internal void Take(LockState left) => (Level, Hardness, Locked, Broken) = (left.Level, left.Hardness, left.Locked, left.Broken);
+
+    /// <summary>
     /// Adds the lock's state to the world's state hash.
     /// </summary>
     internal void Hash(ref StateHasher h)
@@ -339,6 +344,12 @@ public sealed class Fixture
     /// think gets a sleeper out of it (#1568), so a change publishes a new array and a reader keeps the one it took.
     /// </summary>
     CharacterId[] _occupants = [];
+
+    /// <summary>
+    /// Invalidates the power system's list of occupied skeleton beds on the first arrival and last departure.
+    /// </summary>
+    internal Action? BedUseChanged { get; set; }
+
     /// <summary>
     /// Serialises the changes to <see cref="_occupants"/> (two sleepers of one shared bed may leave it from different partitions).
     /// </summary>
@@ -370,6 +381,12 @@ public sealed class Fixture
     /// The town site it was registered with, and the owner faction (a position in the data's factions; -1 none).
     /// </summary>
     public int Site { get; init; } = -1;
+
+    /// <summary>
+    /// The registration order of this fixture's building, stable when earlier buildings leave the registry.
+    /// </summary>
+    internal long BuildingOrder { get; set; }
+
     /// <summary>
     /// The owner faction (a position in the data's factions; -1 none; see <see cref="Site"/>).
     /// </summary>
@@ -383,6 +400,10 @@ public sealed class Fixture
     /// camp piece as the nest that made it (the building factory's town argument, <c>FUN_140930120</c> -> <c>FUN_14057cc70</c>).
     /// </summary>
     public int Wild { get; set; } = -1;
+    /// <summary>
+    /// A camp's piece that stands on its residents' building (<see cref="NestPiece.OnHome"/>), so inside another building.
+    /// </summary>
+    internal bool OnHome { get; set; }
     /// <summary>
     /// Backing fields for <see cref="Position"/>, <see cref="Yaw"/> and <see cref="Rotation"/> so a moved player building updates its fixtures in
     /// place (<see cref="MoveTo"/>).
@@ -603,7 +624,7 @@ public sealed class Fixture
         }
         set
         {
-            lock (_occupantsGate) Volatile.Write(ref _occupants, value.IsNone ? [] : [value]);
+            lock (_occupantsGate) SetOccupants(value.IsNone ? [] : [value]);
         }
     }
 
@@ -612,6 +633,16 @@ public sealed class Fixture
     /// holds up to <see cref="Capacity"/>. An entry may be stale (gone, or no longer held here): <see cref="FixtureRegistry.Holds"/> tells.
     /// </summary>
     public IReadOnlyList<CharacterId> Occupants => Volatile.Read(ref _occupants);
+
+    /// <summary>
+    /// Publishes an edit under the occupants lock. Only a change between empty and in use affects the set of powered beds to count.
+    /// </summary>
+    void SetOccupants(CharacterId[] next)
+    {
+        bool wasEmpty = _occupants.Length == 0;
+        Volatile.Write(ref _occupants, next);
+        if (wasEmpty != (next.Length == 0)) BedUseChanged?.Invoke();
+    }
 
     /// <summary>
     /// How many it holds at once: a bed's <c>max operators</c> (<see cref="BedData.Operators"/>, at least 1), 1 for anything else.
@@ -629,7 +660,7 @@ public sealed class Fixture
         {
             if (Array.IndexOf(_occupants, id) >= 0) return;
 
-            Volatile.Write(ref _occupants, [.. _occupants, id]);
+            SetOccupants([.. _occupants, id]);
         }
     }
 
@@ -642,7 +673,7 @@ public sealed class Fixture
         {
             if (Array.IndexOf(_occupants, id) < 0) return;
 
-            Volatile.Write(ref _occupants, Array.FindAll(_occupants, o => o != id));
+            SetOccupants(Array.FindAll(_occupants, o => o != id));
         }
     }
 
@@ -651,7 +682,7 @@ public sealed class Fixture
     /// </summary>
     internal void PruneOccupants(Predicate<CharacterId> stale)
     {
-        lock (_occupantsGate) Volatile.Write(ref _occupants, Array.FindAll(_occupants, o => !stale(o)));
+        lock (_occupantsGate) SetOccupants(Array.FindAll(_occupants, o => !stale(o)));
     }
     /// <summary>
     /// Cages: a torture rack (<see cref="Meitou.Data.World.TownBuildings.IsRack"/>); derived from the data.
@@ -733,6 +764,12 @@ public sealed class Fixture
 public readonly record struct DoorView(float Open, DoorMotion Motion, bool Locked, bool WantsLock, bool Broken = false, Vector3 Position = default,
         string Record = "", int Level = 0, bool Damaged = false)
 {
+    /// <summary>
+    /// For a locked door of a played faction, whom the owner lets into its building (<see cref="Player.PlayerRoster.EntryTierOf"/>): the menu of
+    /// one it names has Open beside Pick Lock. Null for any other door.
+    /// </summary>
+    public Data.Gameplay.AccessTier? Entry { get; init; }
+
     /// <summary>
     /// The signature before <c>Damaged</c>, kept for code mods built against it (docs/modding.md "API compatibility").
     /// </summary>

@@ -73,6 +73,90 @@ public sealed record SurfaceMaterial
     public string? Metal { get; init; }
 
     /// <summary>
+    /// The second set's metalness / PBR mask map (<c>metalness map 2</c>; BuildingShader.DUAL).
+    /// </summary>
+    public string? Metal2 { get; init; }
+
+    /// <summary>
+    /// The primary material's decoder and its authored overrides, kept together for sidecar discovery and character material fallback.
+    /// </summary>
+    internal Frame.PbrMaterialSpec Pbr { get; init; } = Frame.PbrMaterialSpec.Default;
+
+    /// <summary>
+    /// Channels of the primary layer.
+    /// </summary>
+    public Frame.PbrChannels PbrChannels
+    {
+        get => Pbr.Channels;
+        init => Pbr = Pbr.WithChannels(value);
+    }
+
+    /// <summary>
+    /// The secondary layer's decoder when it differs from the primary one. An explicit zero keeps a vanilla layer vanilla.
+    /// </summary>
+    internal Frame.PbrChannels? PbrChannels2 { get; init; }
+
+    /// <summary>
+    /// Whether either layer needs PBR decoding.
+    /// </summary>
+    public bool IsPbr => Pbr.IsPbr || PbrChannels2 is { IsPbr: true };
+
+    /// <summary>
+    /// An explicit FCS layout or studio selection takes precedence over auto-detected layouts.
+    /// </summary>
+    public bool ExplicitFcs
+    {
+        get => Pbr.ExplicitFcs;
+        init => Pbr = Pbr with { ExplicitFcs = value };
+    }
+
+    /// <summary>
+    /// A vanilla opt-out blocks auto-detection.
+    /// </summary>
+    public bool ExplicitVanilla
+    {
+        get => Pbr.ExplicitVanilla;
+        init => Pbr = Pbr with { ExplicitVanilla = value };
+    }
+
+    /// <summary>
+    /// Optional separate RGB emissive map (<c>*_emissive</c> sidecar or explicit studio/record override).
+    /// </summary>
+    public string? EmissiveMap { get; init; }
+
+    /// <summary>
+    /// Emission intensity. An explicitly assigned value survives sidecar detection.
+    /// </summary>
+    public float EmissiveMult
+    {
+        get => Pbr.EmissiveMult;
+        init => Pbr = Pbr with { EmissiveMult = value, HasEmissiveOverride = true };
+    }
+
+    /// <summary>
+    /// Explicit tangent-space normal convention override (sets <see cref="PbrMaterialSpec.HasNormalOverride"/>).
+    /// </summary>
+    public Frame.NormalSpace NormalSpace
+    {
+        get => Pbr.Normals;
+        init => Pbr = Pbr with { Normals = value, HasNormalOverride = true };
+    }
+
+    /// <summary>
+    /// Legacy boolean view of <see cref="NormalSpace"/>: <c>true</c> for OpenGL green-up, <c>false</c> for DirectX green-down.
+    /// </summary>
+    public bool OpenGlNormals
+    {
+        get => Pbr.Normals == Frame.NormalSpace.OpenGl;
+        init => Pbr = Pbr with { Normals = value ? Frame.NormalSpace.OpenGl : Frame.NormalSpace.DirectX, HasNormalOverride = true };
+    }
+
+    /// <summary>
+    /// Whether the object shader must negate tangent-space normal Y relative to Kenshi's OpenGL green-up <c>objects.hlsl</c> baseline.
+    /// </summary>
+    internal bool FlipNormalGreen => Pbr.ShouldFlipNormalGreen();
+
+    /// <summary>
     /// A see-through item's opacity map (MATERIAL_SPECS_CLOTHING <c>opacity map</c>, Meitou's own field: red 1 solid, 0 clear); null: none.
     /// </summary>
     public string? Opacity { get; init; }
@@ -265,10 +349,19 @@ public sealed class MaterialResolver
     }
 
     /// <summary>
-    /// What makes two candidates the same look: their maps (case-insensitive) and where the alpha comes from.
+    /// What makes two candidates the same look: everything but the record they came from, the maps' names case-insensitive. Two records can name
+    /// the same maps and lay them out differently (a foliage rock's and a map feature's, <see cref="SurfaceMaterial.Triplanar"/>), so the maps
+    /// alone would drop the placed record's own look (#4499).
     /// </summary>
-    static (string?, string?, string?, AlphaSource, string?) Identity(SurfaceMaterial m) =>
-        (m.Diffuse?.ToLowerInvariant(), m.Normal?.ToLowerInvariant(), m.Diffuse2?.ToLowerInvariant(), m.Alpha, m.Opacity?.ToLowerInvariant());
+    static SurfaceMaterial Identity(SurfaceMaterial m) => m with
+    {
+        Description = "",
+        Diffuse = m.Diffuse?.ToLowerInvariant(),
+        Normal = m.Normal?.ToLowerInvariant(),
+        Diffuse2 = m.Diffuse2?.ToLowerInvariant(),
+        Normal2 = m.Normal2?.ToLowerInvariant(),
+        Opacity = m.Opacity?.ToLowerInvariant(),
+    };
 
     /// <summary>
     /// The materials a record gives for the mesh named in its <paramref name="field"/>: by record type (foliage, map features, birds, hair, races,
@@ -362,6 +455,7 @@ public sealed class MaterialResolver
     {
         // MapFeatureMode { UV_MAPPED, TRIPLANAR, TERRAIN, DUAL_TEXTURE, FOLIAGE, DUAL_TRIPLANAR, EMISSIVE }
         bool dual = mode is 3 or 5;
+        var pbr = Frame.PbrMaterialMode.Resolve(record);
         return new SurfaceMaterial
         {
             Description = $"{via} (texture map, mode {MapFeatureModeName(mode)})",
@@ -370,6 +464,8 @@ public sealed class MaterialResolver
             Diffuse2 = dual ? Tex(record, "texture map 2") : null,
             Normal2 = dual ? Tex(record, "normal map 2") : null,
             Metal = Tex(record, "metalness map"),
+            Metal2 = dual ? Tex(record, "metalness map 2") : null,
+            Pbr = pbr,
             Triplanar = mode is 1 or 5,
             Dust = mode is 1 or 5,
             Foliage = mode == 4,
@@ -447,6 +543,7 @@ public sealed class MaterialResolver
                 {
                     // BuildingShader { DEFAULT, ALPHA, FOLIAGE, DUAL, EMISSIVE }
                     int type = spec.GetInt("material type");
+                    var pbr = Frame.PbrMaterialMode.Resolve(spec);
                     yield return new SurfaceMaterial
                     {
                         Description = $"{name} (type " +
@@ -456,6 +553,8 @@ public sealed class MaterialResolver
                         Diffuse2 = type == 3 ? Tex(spec, "texture map 2") : null,
                         Normal2 = type == 3 ? Tex(spec, "normal map 2") : null,
                         Metal = Tex(spec, "metalness map"),
+                        Metal2 = type == 3 ? Tex(spec, "metalness map 2") : null,
+                        Pbr = pbr,
                         Alpha = type is 1 or 2 ? AlphaSource.NormalAlpha : AlphaSource.None,
                         AlphaThreshold = type is 1 or 2 ? 0.5f : 0,
                         DoubleSided = type == 2,
@@ -470,14 +569,19 @@ public sealed class MaterialResolver
                 yield return Clothing(spec);
                 break;
             case FcsRecordType.MaterialSpecsWeapon:
-                yield return new SurfaceMaterial
                 {
-                    Description = name,
-                    Diffuse = Tex(spec, "texture map"),
-                    Normal = Tex(spec, "normal map"),
-                    SpecularMult = spec.GetFloat("specular mult", 1),
-                };
-                break;
+                    var pbr = Frame.PbrMaterialMode.Resolve(spec);
+                    yield return new SurfaceMaterial
+                    {
+                        Description = name,
+                        Diffuse = Tex(spec, "texture map"),
+                        Normal = Tex(spec, "normal map"),
+                        Metal = Tex(spec, "metalness map"),
+                        Pbr = pbr,
+                        SpecularMult = spec.GetFloat("specular mult", 1),
+                    };
+                    break;
+                }
         }
     }
 
@@ -491,6 +595,7 @@ public sealed class MaterialResolver
         int type = spec.GetInt("material type");
         string? opacity = Tex(spec, Frame.OpacityDither.MapField);
         bool cut = type == 1 && opacity is null;
+        var pbr = Frame.PbrMaterialMode.Resolve(spec);
         string typeName = type switch { 0 => "DEFAULT", 1 => "ALPHA", 2 => "DOUBLE_SIDED", _ => type.ToString() };
         var alpha = opacity is not null
             ? AlphaSource.Opacity
@@ -503,6 +608,8 @@ public sealed class MaterialResolver
             Description = $"{spec.Type} '{spec.Name}' (type {typeName})",
             Diffuse = Tex(spec, "texture map"),
             Normal = Tex(spec, "normal map"),
+            Metal = pbr.Channels.HasWildcard ? Tex(spec, "color map") ?? Tex(spec, "metalness map") : Tex(spec, "metalness map"),
+            Pbr = pbr,
             Opacity = opacity,
             Alpha = alpha,
             AlphaThreshold = cut ? 0.5f : 0,

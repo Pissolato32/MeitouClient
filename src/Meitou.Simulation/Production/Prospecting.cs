@@ -37,10 +37,15 @@ public readonly record struct ProspectLine(string Name, float Value)
 /// <param name="Resources">Water, Fertility, Stone, Iron, Copper in the window's order.</param>
 /// <param name="Map">The samples the window's map is drawn from (null: none taken).</param>
 /// <param name="WindSpeed">The current wind of the spot's weather region in units/s, 0 without one (the window shows it times 0.22369362
-/// as mph).</param>
+/// as mph or 0.36 as km/h).</param>
 public sealed record ProspectReport(long Serial, Vector3 Position, string Prospector, int Skill, string Zone, int Altitude, int AreaMetres,
     IReadOnlyList<ProspectLine> Environment, IReadOnlyList<ProspectLine> Resources, ProspectMap? Map = null, float WindSpeed = 0)
 {
+    /// <summary>
+    /// The unrounded science stat to sample the map on the receiving client. Null when the world made the map itself.
+    /// </summary>
+    public float? MapScience { get; init; }
+
     /// <summary>
     /// The human faction the prospector plays for (<see cref="Player.PlayerRoster.OfOrFirst(CharacterCold?)"/>'s index; -1 unknown).
     /// </summary>

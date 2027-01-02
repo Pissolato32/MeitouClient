@@ -114,6 +114,11 @@ public readonly record struct HomeSpot(HomeSpotKind Kind, Vector3 Position, floa
     /// </summary>
     public string? Piece { get; init; }
     /// <summary>
+    /// The id of the seat it is when it is none of its building's own numbered ones: a stool of the nest round a home, a camp piece of its own; null
+    /// for any other spot.
+    /// </summary>
+    public string? SeatId { get; init; }
+    /// <summary>
     /// A node a goal may stand at: neither a bed, a seat nor a dummy.
     /// </summary>
     public bool IsNode => Kind is not (HomeSpotKind.Bed or HomeSpotKind.Chair or HomeSpotKind.ThroneSeat or HomeSpotKind.Training
@@ -131,6 +136,12 @@ public readonly record struct TurretPost(Vector3 Position, float Yaw, float UseR
     /// Where its usage node stands (<see cref="UseNodeMarkerLayout.FirstUseNode"/>); null for a turret without one.
     /// </summary>
     public Vector3? UseNode { get; init; }
+
+    /// <summary>
+    /// The building's whole placed rotation, its lean included (a turret on a Watchtower's roof leans 45 degrees), a unit quaternion; null for one
+    /// standing upright at <see cref="Yaw"/>.
+    /// </summary>
+    public Quaternion? Rotation { get; init; }
 
     /// <summary>
     /// The yaw of its usage node's back (its -Z), the side of the node the original's gunners stand on (docs/game/combat.md "Manning").
@@ -582,6 +593,15 @@ public static class TownBuildings
         b.Resolved is { } resolved && b.LevelState is not null ? LayOut(db, layouts, b, resolved, b.InteriorLayout) : b;
 
     /// <summary>
+    /// <paramref name="b"/> laid out again with the furniture <paramref name="owner"/>'s building swaps give it
+    /// (<see cref="BuildingPlacement.FurnitureOwner"/>). A building without a placement stays as it is.
+    /// </summary>
+    public static TownBuilding Furnish(GameDatabase db, BuildingLayouts layouts, TownBuilding b, string owner) =>
+        b.Resolved is { } resolved
+            ? LayAgain(db, layouts, b with { Resolved = resolved with { Placement = resolved.Placement with { FurnitureOwner = owner } } })
+            : b;
+
+    /// <summary>
     /// <paramref name="b"/>, laid out as a ruin, laid out standing with the layout names it has now (docs/game/factions-squads-towns.md "Town
     /// residents"): housing stands a ruin up again and furnishes it from them. Its level <see cref="TownBuilding.Destroyed"/> stays. A building
     /// laid out standing, or without a level state or placement, stays as it is.
@@ -746,8 +766,13 @@ public static class TownBuildings
     /// </summary>
     public static float YawOf(Quaternion rotation)
     {
-        var q = rotation.LengthSquared() < 1e-12f ? Quaternion.Identity : Quaternion.Normalize(rotation);
-        var forward = Vector3.Transform(Vector3.UnitZ, q);
+        var forward = Vector3.Transform(Vector3.UnitZ, UnitOf(rotation));
         return StrictMathF.Atan2(forward.X, forward.Z);
     }
+
+    /// <summary>
+    /// A placed rotation at unit length; the identity for a near-zero one.
+    /// </summary>
+    public static Quaternion UnitOf(Quaternion rotation) =>
+        rotation.LengthSquared() < 1e-12f ? Quaternion.Identity : Quaternion.Normalize(rotation);
 }

@@ -109,17 +109,7 @@ sealed class AgentOrders(PlayerInterface player)
     /// <summary>
     /// The zone a building id's key names (<c>b:x.y:instance</c>); null for any other id.
     /// </summary>
-    internal static ZoneCoordinate? ZoneOfKey(string id)
-    {
-        int colon = id.IndexOf(':', 2);
-        string[] zone = colon > 2 ? id[2..colon].Split('.') : [];
-
-        if (zone.Length != 2 || !int.TryParse(zone[0], NumberStyles.None, CultureInfo.InvariantCulture, out int x)
-            || !int.TryParse(zone[1], NumberStyles.None, CultureInfo.InvariantCulture, out int y))
-            return null;
-
-        return new ZoneCoordinate(x, y);
-    }
+    internal static ZoneCoordinate? ZoneOfKey(string id) => id.Length > 2 ? BuildingKey.ZoneOf(id.AsSpan(2)) : null;
 
     /// <summary>
     /// A level-data building as the control channel keeps it (its place on the ground, name and hull), remembered by its id.
@@ -2034,12 +2024,13 @@ sealed class AgentOrders(PlayerInterface player)
     }
 
     /// <summary>
-    /// The newest prospecting of this world as JSON (spot, zone, coverages, the iron and copper rocks nearest the spot with their yields); null when
-    /// none was made.
+    /// The world's newest prospecting or the replica's own report. The side in cells is zero until the map is ready.
     /// </summary>
     string? ControlResourcesJson(Vector2 near)
     {
-        if ((player.Session as Host.WorldSession)?.World.Prospected is not { } r) return null;
+        var r = player.Session is Host.WorldSession local ? local.World.Prospected : player.Prospecting.Report;
+        if (r is null) return null;
+
         using var stream = new MemoryStream();
         using (var w = new Utf8JsonWriter(stream))
         {
@@ -2050,6 +2041,7 @@ sealed class AgentOrders(PlayerInterface player)
             w.WriteString("zone", r.Zone);
             w.WriteNumber("altitude", r.Altitude);
             w.WriteNumber("areaMetres", r.AreaMetres);
+            w.WriteNumber("mapSize", r.Map?.Size ?? 0);
             w.WriteStartObject("environment");
             foreach (var l in r.Environment) w.WriteNumber(l.Name, l.Percent);
             w.WriteEndObject();

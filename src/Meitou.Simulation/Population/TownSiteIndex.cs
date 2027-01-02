@@ -1,11 +1,13 @@
 using System.Numerics;
 using Meitou.Data.Gameplay;
+using Meitou.Data.World;
 
 namespace Meitou.Simulation.Population;
 
 /// <summary>
-/// The placed towns that count as a town (not a nest marker or a null one) in a grid of cells, for the nearest-town question that
-/// <c>AiSystem.TownAt</c> asks for every character's look: the answer of a scan of every site, found by walking the cells outward from the point.
+/// The placed towns of some types in a grid of cells, for the nearest-town questions asked for every character's look (<c>AiSystem.TownAt</c>) and
+/// every seat of a search (<see cref="Construction.TownLookup.NearestKey"/>): the answer of a scan of every site, found by walking the cells outward
+/// from the point.
 /// Made for one state of the sites (<see cref="Version"/>: a replacement changes a site's type); derived, not saved or hashed.
 /// </summary>
 internal sealed class TownSiteIndex
@@ -15,12 +17,12 @@ internal sealed class TownSiteIndex
     /// <summary>
     /// The side of a cell, in world units.
     /// </summary>
-    const float CellSize = 2000;
+    readonly float _cellSize;
 
     /// <summary>
-    /// The state of the sites it was made for (<see cref="PopulationData"/> counts the replacements).
+    /// The state of the sites it was made for. A changed roster or centre requires a new index.
     /// </summary>
-    public int Version { get; }
+    public long Version { get; }
 
     /// <summary>
     /// The site positions in the sites list of each cell (ascending), by column then row from the first cell; null for an empty cell.
@@ -38,17 +40,46 @@ internal sealed class TownSiteIndex
     readonly int _minX, _minY, _columns, _rows;
 
     /// <summary>
-    /// Indexes the sites that are towns, as <paramref name="version"/> stands.
+    /// Indexes the sites whose town <paramref name="counts"/> takes, as <paramref name="version"/> stands.
     /// </summary>
-    public TownSiteIndex(IReadOnlyList<TownSite> sites, int version)
+    public TownSiteIndex(IReadOnlyList<TownSite> sites, int version, Predicate<TownData> counts)
+        : this(version, sites.Count, i => new Vector2(sites[i].Position.X, sites[i].Position.Z), i => counts(sites[i].Town)) { }
+
+    /// <summary>
+    /// Nearest of a changing list of centres, in list order for ties. Concurrent readers can share a finished index for this revision.
+    /// </summary>
+    internal static (int Position, float D2) Nearest<T>(ref TownSiteIndex? cache, long version, IReadOnlyList<T> sites,
+        Func<T, Vector2> centre, Vector2 at)
+    {
+        var index = Volatile.Read(ref cache);
+        if (index is null || index.Version != version)
+        {
+            index = Build(version, sites, centre);
+            Volatile.Write(ref cache, index);
+        }
+
+        return index.Nearest(at);
+    }
+
+    /// <summary>
+    /// Capture the source list only on rebuild.
+    /// </summary>
+    static TownSiteIndex Build<T>(long version, IReadOnlyList<T> sites, Func<T, Vector2> centre) =>
+        new(version, sites.Count, i => centre(sites[i]), null);
+
+    /// <summary>
+    /// The level sites use 2000-unit cells. Use coarser cells for outposts and nests so a rebuild spans at most 32 by 32 cells in the world.
+    /// </summary>
+    TownSiteIndex(long version, int count, Func<int, Vector2> centre, Predicate<int>? counts)
     {
         Version = version;
-        _centres = new Vector2[sites.Count];
-        var eligible = new List<int>();
-        for (int i = 0; i < sites.Count; i++)
+        _cellSize = counts is null ? 2 * WorldLayout.ZoneSize : 2000;
+        _centres = new Vector2[count];
+        var eligible = new List<int>(count);
+        for (int i = 0; i < count; i++)
         {
-            _centres[i] = new Vector2(sites[i].Position.X, sites[i].Position.Z);
-            if (sites[i].Town.Type is not (TownType.NestMarker or TownType.Null)) eligible.Add(i);
+            _centres[i] = centre(i);
+            if (counts is null || counts(i)) eligible.Add(i);
         }
 
         if (eligible.Count == 0)
@@ -61,7 +92,10 @@ internal sealed class TownSiteIndex
         _minY = eligible.Min(i => CellOf(_centres[i].Y));
         _columns = eligible.Max(i => CellOf(_centres[i].X)) - _minX + 1;
         _rows = eligible.Max(i => CellOf(_centres[i].Y)) - _minY + 1;
-        _cells = Fill(eligible);
+
+        // A short list is cheaper to visit directly. Outlying coordinates from a save must not cause an unbounded grid allocation.
+        bool direct = eligible.Count <= 32 || _columns <= 0 || _rows <= 0 || (long)_columns * _rows > 65536;
+        _cells = direct ? [[.. eligible]] : Fill(eligible);
     }
 
     /// <summary>
@@ -82,7 +116,7 @@ internal sealed class TownSiteIndex
     /// <summary>
     /// The column or row a coordinate falls in.
     /// </summary>
-    static int CellOf(float v) => (int)MathF.Floor(v / CellSize);
+    int CellOf(float v) => (int)MathF.Floor(v / _cellSize);
 
     #endregion
 
@@ -90,17 +124,23 @@ internal sealed class TownSiteIndex
 
     /// <summary>
     /// The site nearest <paramref name="at"/> by its centre's squared distance: its position in the sites list (the lowest of equal ones, as a scan
-    /// that keeps the first strictly nearer would find) and the distance; -1 when no site is a town.
+    /// that keeps the first strictly nearer would find) and the distance; -1 when no site counts.
     /// </summary>
     public (int Position, float D2) Nearest(Vector2 at)
     {
         if (_cells.Length == 0) return (-1, float.MaxValue);
 
+        var best = (Position: -1, D2: float.MaxValue);
+        if (_cells.Length == 1)
+        {
+            Visit(at, 0, ref best);
+            return best;
+        }
+
         int cx = CellOf(at.X), cy = CellOf(at.Y);
         int first = Math.Max(Math.Max(_minX - cx, cx - (_minX + _columns - 1)), Math.Max(_minY - cy, cy - (_minY + _rows - 1)));
         int last = Math.Max(Math.Max(Math.Abs(cx - _minX), Math.Abs(cx - (_minX + _columns - 1))),
             Math.Max(Math.Abs(cy - _minY), Math.Abs(cy - (_minY + _rows - 1))));
-        var best = (Position: -1, D2: float.MaxValue);
 
         for (int ring = Math.Max(0, first); ring <= last; ring++)
         {
@@ -116,11 +156,11 @@ internal sealed class TownSiteIndex
     /// The least squared distance from the point to a site in a cell <paramref name="ring"/> cells (by the larger of the column and row steps) from
     /// its own: a whole cell lies between them for each ring past the first (less a unit for rounding).
     /// </summary>
-    static float RingBound(int ring)
+    float RingBound(int ring)
     {
         if (ring <= 1) return 0;
 
-        float gap = (ring - 1) * CellSize - 1;
+        float gap = (ring - 1) * _cellSize - 1;
         return gap * gap;
     }
 

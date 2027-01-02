@@ -59,7 +59,7 @@
   </ItemGroup>
   <ItemGroup Condition="'$(MeitouMetal)' != 'true'">
     <Compile Remove="Rendering/Metal/**;Rendering/Mac/**" />
-    <Compile Include="Rendering/Metal/MslTranslator.cs;Rendering/Metal/MetalShaderLayout.cs" />
+    <Compile Include="Rendering/Metal/MslTranslator.cs;Rendering/Metal/MetalShaderLayout.cs;Rendering/Metal/MetalLodBiasPatch.cs" />
     <!-- Silk.NET.SPIRV.Cross depends on its native package: kept out of a game that has no Metal backend. -->
     <PackageReference Include="Silk.NET.SPIRV.Cross.Native" Version="2.23.0" ExcludeAssets="all" />
   </ItemGroup>
@@ -82,6 +82,7 @@
     <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="16777216" />
     <!-- The window icon: the two moons, 256 x 256 raw RGBA (assets/branding). -->
     <EmbeddedResource Include="../../assets/branding/meitou-256.rgba" LogicalName="meitou-256.rgba" Link="Assets/meitou-256.rgba" />
+    <EmbeddedResource Include="../../assets/badges/*.svg" LogicalName="Badges.%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../assets/christmas/MenuLights.png" LogicalName="Christmas.MenuLights.png" />
     <EmbeddedResource Include="../../assets/branding/meitou-128.png" LogicalName="meitou-128.png" Link="Assets/meitou-128.png" />
     <!-- The Meitou title's wordmark (TitleLogo). -->

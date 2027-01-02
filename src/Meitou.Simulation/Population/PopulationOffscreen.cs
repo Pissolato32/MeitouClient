@@ -85,6 +85,9 @@ public sealed partial class PopulationSystem
             // A captive's stand-in does not travel (Platoon.Captive), so it meets nobody: prisoners in neighbouring cages do not fight.
             if (p.Captive) continue;
 
+            // One a player laid in a bed is out of the way: an enemy passing by wiped it out, as it has no strength knocked out (#4759).
+            if (LaidInBed(world, p)) continue;
+
             // One the population is about to make is in the world, not off screen: a load's first tick runs before the loading step makes the
             // saved squads round the player, so a knocked-out squad lying there (strength 0) lost to any enemy saved beside it (#2292).
             if (MakesNow(world, p)) continue;
@@ -313,7 +316,7 @@ public sealed partial class PopulationSystem
     /// </summary>
     void RecoverStored(World world, StoredSquad stored)
     {
-        float hours = (world.Tick - stored.StoredTick) * BodySystem.HoursPerTick;
+        float hours = (world.ClockTick - stored.StoredTick) * BodySystem.HoursPerTick;
         foreach (var m in stored.Members)
         {
             if (m.Cold is { Medical: { } medical } cold && world.Modifiers.RaceOf(cold) is { } race)
@@ -323,12 +326,13 @@ public sealed partial class PopulationSystem
                     Toughness = cold.Stats?.ScaledToughness ?? 1,
                     Strength = cold.Stats?.Strength ?? 50,
                     Resting = true,
+                    MaxKoSeconds = world.MaxKoSeconds,
                 };
                 medical.Recover(hours, context);
             }
         }
 
-        stored.StoredTick = world.Tick;
+        stored.StoredTick = world.ClockTick;
     }
 
     /// <summary>
@@ -345,7 +349,7 @@ public sealed partial class PopulationSystem
         }
         else if (p.Saved is { StoredTick: >= 0 } saved)
         {
-            float hours = (world.Tick - saved.StoredTick) * BodySystem.HoursPerTick;
+            float hours = (world.ClockTick - saved.StoredTick) * BodySystem.HoursPerTick;
             foreach (var m in saved.Members)
             {
                 if (m.Medical is not { } medical || m.Gone || m.Dead || _data.Db.Find(m.Source.RecordId) is not { } record) continue;
@@ -362,11 +366,12 @@ public sealed partial class PopulationSystem
                     Toughness = m.Stats?.ScaledToughness ?? 1,
                     Strength = m.Stats?.Strength ?? 50,
                     Resting = true,
+                    MaxKoSeconds = world.MaxKoSeconds,
                 };
                 medical.Recover(hours, context);
             }
 
-            saved.StoredTick = world.Tick;
+            saved.StoredTick = world.ClockTick;
         }
     }
 }

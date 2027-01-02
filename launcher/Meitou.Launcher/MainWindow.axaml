@@ -507,14 +507,19 @@
                   </DockPanel>
                 </Border>
 
-                <!-- Segmented release filter track -->
-                <Border DockPanel.Dock="Top" Classes="tab-track" Margin="0,0,0,10">
-                  <StackPanel Orientation="Horizontal" Spacing="3">
-                    <ToggleButton x:Name="ReleaseTabAll" Classes="tab" Content="All" Click="ReleaseTab_Click" />
-                    <ToggleButton x:Name="ReleaseTabNightly" Classes="tab" Content="Nightly" Click="ReleaseTab_Click" />
-                    <ToggleButton x:Name="ReleaseTabStable" Classes="tab" Content="Stable" Click="ReleaseTab_Click" />
-                  </StackPanel>
-                </Border>
+                <!-- Release filters and action for all installed versions -->
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                  <Button x:Name="UninstallOlderVersionsButton" DockPanel.Dock="Right" Classes="danger"
+                          Content="Uninstall older versions" Click="UninstallOlderVersions_Click" IsEnabled="False"
+                          ToolTip.Tip="Keep the latest installed version." ToolTip.ShowOnDisabled="True" VerticalAlignment="Center" />
+                  <Border Classes="tab-track">
+                    <StackPanel Orientation="Horizontal" Spacing="3">
+                      <ToggleButton x:Name="ReleaseTabAll" Classes="tab" Content="All" Click="ReleaseTab_Click" />
+                      <ToggleButton x:Name="ReleaseTabNightly" Classes="tab" Content="Nightly" Click="ReleaseTab_Click" />
+                      <ToggleButton x:Name="ReleaseTabStable" Classes="tab" Content="Stable" Click="ReleaseTab_Click" />
+                    </StackPanel>
+                  </Border>
+                </DockPanel>
 
                 <!-- Bottom version action dock -->
                 <Border DockPanel.Dock="Bottom" Classes="warm-well" Padding="10,8" Margin="0,10,0,0">
@@ -642,6 +647,12 @@
                             </DockPanel>
                           </Grid>
                         </Border>
+                        <Border Classes="row">
+                          <Grid ColumnDefinitions="*,150">
+                            <TextBlock Classes="name" Text="Multiplayer mod cache" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" Content="Clear cache" HorizontalAlignment="Stretch" Click="ClearMultiplayerCache_Click" />
+                          </Grid>
+                        </Border>
                         <Border Classes="row last">
                           <Grid ColumnDefinitions="*,150">
                             <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
@@ -735,7 +746,10 @@
                               <TextBlock Classes="name" Text="Launcher" />
                               <TextBlock x:Name="LauncherAbout" Classes="desc" />
                             </StackPanel>
-                            <Button Grid.Column="1" x:Name="LauncherUpdateButton" Classes="update" Click="LauncherUpdate_Click" IsVisible="False" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                              <Button x:Name="CheckUpdatesButton" Content="Check for updates" Click="CheckUpdates_Click" />
+                              <Button x:Name="LauncherUpdateButton" Classes="update" Click="LauncherUpdate_Click" IsVisible="False" />
+                            </StackPanel>
                           </Grid>
                         </Border>
                         <Border Classes="row">

@@ -16,26 +16,81 @@ public sealed record HubSettings
     public string? Motd { get; init; }
 
     /// <summary>
+    /// Optional Discord invite URL shown in the MOTD window (<c>--discord-url</c>).
+    /// </summary>
+    public string? DiscordUrl { get; init; }
+
+    /// <summary>
+    /// Optional Ko-fi page URL shown in the MOTD window (<c>--kofi-url</c>).
+    /// </summary>
+    public string? KofiUrl { get; init; }
+
+    /// <summary>
+    /// Enables the dedicated server's support inbox.
+    /// </summary>
+    public string? TicketFile { get; init; }
+
+    /// <summary>
+    /// Public server display name for the help menu.
+    /// </summary>
+    public string TicketServer { get; init; } = "";
+
+    /// <summary>
+    /// Shared persistent store supplied by the dedicated server. Standalone hubs can still use the individual files.
+    /// </summary>
+    internal IServerStore? Store { get; init; }
+
+    /// <summary>
+    /// Only a dedicated server reserves player names and owns remembered F10 logins in its data directory.
+    /// </summary>
+    internal bool Dedicated { get; init; }
+
+    /// <summary>
+    /// Receives committed events for optional server notifications.
+    /// </summary>
+    public Action<ServerNotice>? Notify { get; init; }
+
+    /// <summary>
     /// The most clients connected at once; 0 or less: no limit. A connection beyond it is closed at once.
     /// </summary>
-    public int MaxClients { get; init; }
+    public int MaxClients { get; init; } = ConnectionLimit;
+
+    /// <summary>
+    /// Bounds unfinished logins on servers without a player cap. Zero disables this separate check.
+    /// </summary>
+    internal int MaxUnseated { get; init; }
+
+    /// <summary>
+    /// Default transport ceiling for a hosted roster, the largest queue and handshake slots.
+    /// </summary>
+    internal const int ConnectionLimit = MostPlayers + MostQueue + HandshakeSlots;
+
+    /// <summary>
+    /// Extra connections available for handshakes and reconnects even when the login queue is full.
+    /// </summary>
+    internal const int HandshakeSlots = 16;
 
     /// <summary>
     /// The most players seated at once, the host's own connection among them; 0 or less: no limit. A player beyond it is refused with "the server is
     /// full" when its join would seat it (<see cref="SeatJoiner"/>); its own seat never counts against it, so a player whose dropped connection still
-    /// holds the seat gets it back. The host is never refused.
+    /// holds the seat gets it back. The host and admins are never refused.
     /// </summary>
     public int MaxPlayers { get; init; }
 
     /// <summary>
-    /// The highest <see cref="MaxPlayers"/> a server is given (<c>--max-players</c>, the Host window).
+    /// The largest explicit player limit in the Host window and on Steam. Also bounds pending logins when seats are unlimited.
     /// </summary>
     public const int MostPlayers = 200;
 
     /// <summary>
+    /// The largest explicit player limit on a dedicated UDP or TCP server.
+    /// </summary>
+    internal const int MostDedicatedPlayers = 500;
+
+    /// <summary>
     /// The default dedicated-server login admission rate, in players per second (<c>--join-rate</c>).
     /// </summary>
-    public const double DefaultJoinRate = 2.0;
+    public const double DefaultJoinRate = 6.0;
 
     /// <summary>
     /// The highest <see cref="JoinRate"/> a server is given (<c>--join-rate</c>).
@@ -45,7 +100,7 @@ public sealed record HubSettings
     /// <summary>
     /// The default maximum number of proven clients waiting in a dedicated server's login queue (<c>--max-queue</c>).
     /// </summary>
-    public const int DefaultMaxQueue = 64;
+    public const int DefaultMaxQueue = 500;
 
     /// <summary>
     /// The highest <see cref="MaxQueue"/> a server is given (<c>--max-queue</c>).
@@ -139,6 +194,12 @@ public sealed record HubSettings
     public bool NoPlayerShops { get; init; }
 
     /// <summary>
+    /// Whether only admins see who asks for which speed on a clans server (<see cref="PlayerRoster.HideClockVoters"/>;
+    /// <c>--hide-speed-voters</c>).
+    /// </summary>
+    public bool HideSpeedVoters { get; init; }
+
+    /// <summary>
     /// The least time between two feedback saves of one player (capturing a save holds the world for a moment, for every player).
     /// </summary>
     public TimeSpan FeedbackSaveInterval { get; init; } = TimeSpan.FromMinutes(1);
@@ -148,6 +209,11 @@ public sealed record HubSettings
     /// the client can show what differs. Null (the default: tests, the bots' own hub) checks nothing.
     /// </summary>
     public ModParityManifest? ModParity { get; init; }
+
+    /// <summary>
+    /// Optional allowlisted snapshots served on authenticated connections before seating.
+    /// </summary>
+    public ModPublisher? ModDownloads { get; init; }
 
     /// <summary>
     /// The Steam account of an in-game Steam server, for its token-authenticated loopback host only.
@@ -173,7 +239,7 @@ public sealed record HubSettings
     public string? ServerPassword { get; init; }
 
     /// <summary>
-    /// The server's moderation file, a JSON file of its bans and mutes (docs/replication.md "Moderation"); null keeps them in memory for the run.
+    /// The server's moderation file, with bans, mutes, warnings and join rule acceptances (docs/replication.md "Moderation"); null keeps them in memory for the run.
     /// </summary>
     public string? ModerationFile { get; init; }
 
@@ -184,7 +250,7 @@ public sealed record HubSettings
     public string? RulesFile { get; init; }
 
     /// <summary>
-    /// The server's persistent custom chat channels JSON file (docs/replication.md "Chat"); null keeps channels in memory for the run.
+    /// The server's persistent custom chat channels file (docs/replication.md "Chat"); null keeps channels in memory for the run.
     /// </summary>
     public string? ChannelsFile { get; init; }
 
@@ -237,10 +303,10 @@ public sealed record HubSettings
     public const long DefaultChatTranslationDailyChars = 16_000;
 
     /// <summary>
-    /// The channels whose lines are translated (Global, Trade and Local by default).
+    /// The channels whose lines are translated (Global and Local by default).
     /// </summary>
     public IReadOnlySet<ChatChannel> ChatTranslationChannels { get; init; } =
-        new HashSet<ChatChannel> { ChatChannel.Global, ChatChannel.Trade, ChatChannel.Local };
+        new HashSet<ChatChannel> { ChatChannel.Global, ChatChannel.Local };
 
     /// <summary>
     /// The most chat messages a player may send at once before the rate holds them back (<see cref="ChatRefill"/> gives one back).

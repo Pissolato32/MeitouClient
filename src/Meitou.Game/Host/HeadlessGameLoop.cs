@@ -104,6 +104,11 @@ sealed class HeadlessGameLoop(GameHost host)
     ServerWorkload? _workload;
 
     /// <summary>
+    /// Loop costs between hub reports on a dedicated server.
+    /// </summary>
+    ServerLoopProfile? _loopProfile;
+
+    /// <summary>
     /// Background paced Linux huge-page promoter (null when disabled or on non-Linux hosts).
     /// </summary>
     Platform.LinuxHugePages? _hugePages;
@@ -141,6 +146,8 @@ sealed class HeadlessGameLoop(GameHost host)
         _fpsLimit = host.GameOptions.FpsLimit ?? DefaultFpsLimit;
         if (host.Nav is not null) host.Nav.Covered = false;
         WorldFrame.FinishLoadingGc(sustainedLowLatency: !host.GameOptions.Server);
+        using var profile = _workload is null ? null : new ServerLoopProfile();
+        _loopProfile = profile;
         if (dedicated) _gcMonitor = new ServerGcMonitor();
         if (dedicated && serverOptions is { HugePages: true }) _hugePages = Platform.LinuxHugePages.Start();
         Console.WriteLine($"no-gpu    world ready; frame limit {(_fpsLimit > 0 ? _fpsLimit + " fps" : "none")}, "
@@ -182,12 +189,15 @@ sealed class HeadlessGameLoop(GameHost host)
     {
         var hostActions = new Multiplayer.ServerHostActions(host);
         var commands = host.Modding.WorldExtensions?.Commands;
-        _hub = ServerHubHost.Start(host.GameOptions, () => host.Modding.Mods?.Mods ?? [], commands, ServerParity, hostActions);
+        _hub = ServerHubHost.Start(host.Install, host.GameOptions, () => host.Modding.Mods?.Mods ?? [], commands, ServerParity, hostActions);
         host.ServerHub = _hub;
         if (_hub is null) return;
 
-        _clockPolicy = new ServerClockPolicy(host.GameOptions.PauseWhenEmpty, host.GameOptions.ReleaseNormalSpeed ?? false);
-        if (!host.GameOptions.StopWithHost) _workload = new ServerWorkload(host.GameOptions.Slowshift ?? true);
+        _clockPolicy = new ServerClockPolicy(host.GameOptions.PauseWhenEmpty, host.GameOptions.ReleaseNormalSpeed ?? false,
+            host.GameOptions.ReleaseNormalSeconds ?? ServerClockPolicy.NormalSpeedTimeoutSeconds);
+        if (!host.GameOptions.StopWithHost)
+            _workload = new ServerWorkload(host.GameOptions.Slowshift != SlowshiftMode.Off);
+
         _rcon = Multiplayer.RconServer.Start(host.GameOptions);
         _site = Administration.AdminSite.Start(host, _hub.Hub, _workload);
         if (_rcon is not null || _site is not null) _rconCommands = new Multiplayer.RconCommands(host, hostActions, _clockPolicy);
@@ -351,8 +361,7 @@ sealed class HeadlessGameLoop(GameHost host)
         RefusePictures();
 
         var elapsed = Stopwatch.GetElapsedTime(work);
-        if (!host.Transitions.Covered && host.LocalWorld is { } world)
-            _workload?.Observe(world, host.Session.Simulation, dt, elapsed.TotalSeconds);
+        ObserveServer(dt, elapsed.TotalSeconds);
 
         _gcMonitor?.Observe();
         host.PlayBench.PlayBenchRendered(elapsed.TotalMilliseconds, 0);
@@ -361,6 +370,25 @@ sealed class HeadlessGameLoop(GameHost host)
         if (host.GameOptions.QuitAfter is { } quitAfter && now >= quitAfter) return false;
         if (_fpsLimit > 0) GameLoop.Limit(_clock, now, FramePeriod());
         return true;
+    }
+
+    /// <summary>
+    /// Charge the complete frame before the limiter sleeps, including frames that only pumped clients between two steps.
+    /// </summary>
+    void ObserveServer(double dt, double work)
+    {
+        if (_workload is null || _hub is null || _loopProfile is null) return;
+        if (host.Transitions.Covered || host.LocalWorld is not { } world)
+        {
+            _loopProfile.BreakInterval();
+            return;
+        }
+
+        var clock = host.Session.Simulation;
+        _workload.Observe(world, clock, dt, work, _loopProfile);
+        _hub.Hub.ObserveLoopWork(work);
+        host.Nav?.BackgroundBudget.Observe(_workload.Read(world, clock)?.WorkMs, clock.TickSeconds * 1000 / Math.Max(1, clock.Speed));
+        _loopProfile.Report(_hub.LastReport);
     }
 
     /// <summary>
@@ -498,12 +526,20 @@ sealed class HeadlessGameLoop(GameHost host)
     /// </summary>
     void UpdateWorldFeeds()
     {
-        if (host.TitleScreen.TitleVisible) return;
+        if (host.TitleScreen.TitleVisible)
+        {
+            host.Player.Highlight.Reset();
+            return;
+        }
         if (host.Player.CharacterEditor.EditorOpen)
         {
             host.Modding.UpdateModsEditorFrame();
             return;
         }
+
+        host.Player.AltHeld = host.Input.HighlightHeld();
+        bool highlightAllowed = !host.Transitions.Covered && host.Player.UiVisible && !host.Session.Camera.IsFree;
+        host.Player.Highlight.Update(host.Player.AltHeld, host.Config.HighlightToggles, highlightAllowed);
 
         bool unwatched = IsUnwatchedServer;
         if (!unwatched)
@@ -671,8 +707,9 @@ sealed class HeadlessGameLoop(GameHost host)
         host.Session.Input.SetPointer(button, true);
         host.Player.UiVisible = !host.AgentChannel.InterfaceHidden && !host.GameOptions.NoPopulation;
         bool alt = host.Input.HighlightHeld();
-        if (host.Input.SharedPointerDown(button, at, false, false, alt)) return;
-        if (host.Player.MouseDown(host.Input.PlayerButton(button), at, false, false, alt)) return;
+        var seen = host.Input.PressedButton(button, at);
+        if (host.Input.SharedPointerDown(button, seen, at, false, false, alt)) return;
+        if (host.Player.MouseDown(seen, at, false, false, alt)) return;
 
         host.Session.Input.SetMouseButton(button, true);
     }
@@ -683,7 +720,7 @@ sealed class HeadlessGameLoop(GameHost host)
     void PointerUp(MouseButton button, Vector2 at)
     {
         host.Session.Input.SetPointer(button, false);
-        if (!host.Input.SharedPointerUp(button)) host.Player.MouseUp(host.Input.PlayerButton(button), at, false);
+        if (!host.Input.SharedPointerUp(button)) host.Player.MouseUp(host.Input.ReleasedButton(button), at, false);
         host.Session.Input.SetMouseButton(button, false);
     }
 

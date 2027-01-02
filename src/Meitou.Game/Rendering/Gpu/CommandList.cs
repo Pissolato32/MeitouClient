@@ -11,8 +11,8 @@ using Buffer = Silk.NET.Vulkan.Buffer;
 namespace Meitou.Game.Rendering.Gpu;
 
 /// <summary>
-/// An attachment of a <see cref="RenderingDesc"/>: a view in GENERAL layout, its load op and clear value (stores always). The depth clear defaults to
-/// 1 (conventional targets rely on it); scene-convention targets pass <see cref="DepthConvention.Clear"/>.
+/// An attachment of a <see cref="RenderingDesc"/>: a view in GENERAL layout, its load op, clear value, and optional inline MSAA resolve target.
+/// The depth clear defaults to 1 (conventional targets rely on it); scene-convention targets pass <see cref="DepthConvention.Clear"/>.
 /// </summary>
 public readonly record struct RenderTarget(GpuView View, LoadOp Load = LoadOp.Load, ClearColour Clear = default, float DepthClear = 1f)
 {
@@ -20,6 +20,12 @@ public readonly record struct RenderTarget(GpuView View, LoadOp Load = LoadOp.Lo
     /// No view: the attachment is not there.
     /// </summary>
     public bool IsNull => View.IsNull;
+
+    /// <summary>
+    /// Optional single-sample resolve target for a multisampled colour attachment: resolved inline at the end of the render pass without storing
+    /// the multisampled source.
+    /// </summary>
+    public GpuView Resolve { get; init; }
 }
 
 /// <summary>
@@ -148,8 +154,10 @@ public sealed unsafe class CommandList : IGpuCommandList
         _device = ctx.Device;
         _vk = _device.Vk;
         Stats = stats;
-        if (_device.HasPushDescriptor) _vk.TryGetDeviceExtension(_device.Instance, _device.Device, out _push);
+
+        if (_device.HasPushDescriptor) _push = new KhrPushDescriptor(_device.DeviceContext);
         _debug = _device.DebugUtils;
+
         _cmdBindPipeline = (delegate* unmanaged<CommandBuffer, PipelineBindPoint, Pipeline, void>)Proc("vkCmdBindPipeline");
         _cmdSetViewport = (delegate* unmanaged<CommandBuffer, uint, uint, Viewport*, void>)Proc("vkCmdSetViewport");
         _cmdSetScissor = (delegate* unmanaged<CommandBuffer, uint, uint, Rect2D*, void>)Proc("vkCmdSetScissor");
@@ -175,8 +183,9 @@ public sealed unsafe class CommandList : IGpuCommandList
     /// </summary>
     void* Proc(string name)
     {
-        var p = (void*)_vk.GetDeviceProcAddr(_device.Device, name).Handle;
-        return p != null ? p : throw new InvalidOperationException($"{name} not found on the device");
+        if (_device.DeviceContext.TryGetProcAddress(name, out var address)) return (void*)address;
+
+        throw new InvalidOperationException($"{name} not found on the device");
     }
 
     #region Recording and render passes
@@ -262,15 +271,19 @@ public sealed unsafe class CommandList : IGpuCommandList
     }
 
     /// <summary>
-    /// A colour attachment of <see cref="BeginRendering"/>: the target's view in GENERAL layout, its load and clear, stored.
+    /// A colour attachment of <see cref="BeginRendering"/>: the target's view in GENERAL layout, its load and clear, stored unless resolved inline
+    /// into <see cref="RenderTarget.Resolve"/>.
     /// </summary>
     RenderingAttachmentInfo ColourAttachment(in RenderTarget t) => new()
     {
         SType = StructureType.RenderingAttachmentInfo,
         ImageView = _device.ViewAt(t.View.Index),
         ImageLayout = ImageLayout.General,
+        ResolveMode = t.Resolve.IsNull ? ResolveModeFlags.None : ResolveModeFlags.AverageBit,
+        ResolveImageView = t.Resolve.IsNull ? default : _device.ViewAt(t.Resolve.Index),
+        ResolveImageLayout = t.Resolve.IsNull ? ImageLayout.Undefined : ImageLayout.General,
         LoadOp = GlConventions.VkLoadOp(t.Load),
-        StoreOp = AttachmentStoreOp.Store,
+        StoreOp = t.Resolve.IsNull ? AttachmentStoreOp.Store : AttachmentStoreOp.DontCare,
         ClearValue = new ClearValue(new ClearColorValue(t.Clear.R, t.Clear.G, t.Clear.B, t.Clear.A)),
     };
 

@@ -258,8 +258,9 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
 
     /// <summary>
     /// Re-dyes worn items of every non-animal member of <paramref name="faction"/> whose colour is empty or matches <paramref name="oldColour"/>,
-    /// then refreshes each changed character's look. When <paramref name="reset"/> is true, items whose own record defines a <c>color</c> (such as
-    /// the Thieves' Backpack) revert to that record colour rather than clearing to undyed.
+    /// or that a player set to the faction's colour (<see cref="ItemInstance.DyeEnabled"/>), whichever colour they were put on with, then
+    /// refreshes each changed character's look. When <paramref name="reset"/> is true, items whose own record defines a <c>color</c> (such as the
+    /// Thieves' Backpack) revert to that record colour rather than clearing to undyed.
     /// </summary>
     void RedyeFactionMembers(World world, PlayerFaction faction, string oldColour, string newColour, bool reset)
     {
@@ -274,8 +275,11 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
             foreach (var item in inv.Items)
             {
                 if (item.Section == "main") continue;
-                if (item.ColourId.Length != 0 && (oldColour.Length == 0 || !string.Equals(item.ColourId, oldColour, StringComparison.Ordinal)))
+                if (item.DyeEnabled != true && item.ColourId.Length != 0
+                    && (oldColour.Length == 0 || !string.Equals(item.ColourId, oldColour, StringComparison.Ordinal)))
+                {
                     continue;
+                }
 
                 string target = newColour;
                 if (reset && data is not null
@@ -397,15 +401,15 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
 
     /// <summary>
     /// Closes the container, machine and loot windows of <paramref name="seat"/> (<see cref="Items.CloseContainer"/>): the openers' jobs wait a
-    /// moment.
+    /// moment. A character still walking to open one walks on: its window is not open yet.
     /// </summary>
     static void CloseWindows(World world, PlayerSeat seat)
     {
         if (seat.OpenContainer is not null) InventoryPause.Closed(world, seat.ContainerOpener);
         if (!seat.OpenLoot.IsNone) InventoryPause.Closed(world, seat.LootOpener);
 
-        seat.OpenContainer = seat.OpeningContainer = null;
-        seat.OpenLoot = seat.OpeningLoot = CharacterId.None;
+        seat.OpenContainer = null;
+        seat.OpenLoot = CharacterId.None;
     }
 
     /// <summary>
@@ -643,8 +647,8 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
 
     /// <summary>
     /// Whether <paramref name="seat"/> may select <paramref name="id"/>: a player character of a squad the player leads (not
-    /// <see cref="Squad.Independent"/>), and for a seat other than 0 one of its faction's (<see cref="PlayerSeat.MayOrder"/>); or any non-player
-    /// character when <see cref="PlayerSeat.ControlNpcs"/> is on.
+    /// <see cref="Squad.Independent"/>) and may control, and for a seat other than 0 one of its faction's (<see cref="PlayerSeat.MayOrder"/>); or any
+    /// non-player character when <see cref="PlayerSeat.ControlNpcs"/> is on.
     /// </summary>
     static bool Selectable(World world, PlayerSeat seat, CharacterId id)
     {
@@ -653,7 +657,7 @@ public sealed class PlayerSystem(PopulationData? data = null) : ITickSystem, ITa
         if (!c.IsPlayer) return seat.ControlNpcs;
         if (world.Squads.IsIndependent(c.SquadId)) return false;
 
-        return seat.Id == 0 || seat.MayOrder(table, id);
+        return seat.Id == 0 ? seat.MayControl(c.SquadId) : seat.MayOrder(table, id);
     }
 
     /// <summary>

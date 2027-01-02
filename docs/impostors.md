@@ -16,7 +16,7 @@ coverage vote, preserving thin foliage; do not simply blend transparent mismatch
 
 BC1 albedo/1-bit coverage and BC5 full-sphere frame-normal; sample premultiplied colour then
 unpremultiply. Normal uploads one mip coarser; scalar mean gloss, no depth/parallax map.
-Rows bottom-first. Grid12, F=power-of-two ceil(screenDiameter/1.4),64..256, chain ends4px/frame.
+Rows bottom-first on both backends (Metal's bake readback is top-first; the assembler turns it over). Grid12, F=power-of-two ceil(screenDiameter/1.4),64..256, chain ends4px/frame.
 Small class radius>=2,triangles>=100 uses32px/grid12, transition4000*radius/48. Ordinary transition
 4000, large structures12000; ordinary large plants retain4000 transition but large visibility range.
 
@@ -29,6 +29,9 @@ samples/frame, at least one row; keep meshes until atlas Ready. A loading screen
 from the cache, not for queued reads or bakes (**Observed** cold cache, 1,174 mods, the Hub: warm-up 34.7 -> 12.4 s). Reuse buffers/arrays, release
 pools10s idle. Prepare lazy frame globals outside rendering; warm programs/quad/pipelines safely.
 **Verified** pooled output MD5 for267 meshes and split tests; cold-cache validation named views.
+
+**Observed** (`FoliageRenderer.CanUploadAtlas`): new and refined atlases share a per-frame upload budget of 6 MiB and 2 ms in play,
+64 MiB and 16 ms under the loading cover, 64 MiB without a time cap during explicit settling. A started batch always uploads one slab.
 
 Atlas budget min(clamp(share*deviceBudget,48MB,cap),12%budget):discrete8%/1024MB,
 integrated5%/256MB, unknown192MB; pressure or ranges clamped*0.75; explicit --impostor-budget overrides (the "Impostor memory budget" row, 0 to 2048 MB, lowest position automatic; read at each scan).
@@ -81,7 +84,7 @@ Unavailable layouts/atlases and distance fade are separate pop-in causes. Previe
    | --- | --- |
    | magic | `"MIMP"` (u32) |
    | format version | i32, 2 |
-   | baker version | i32, 5 |
+   | baker version | i32, 6 |
    | grid | i32 |
    | frame pixels | i32 |
    | levels | i32 |

@@ -397,6 +397,16 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
     readonly List<CaptiveJob> _jobs = [];
 
     /// <summary>
+    /// Counts of running jobs by worker or captive. Several jobs can name the same character, including as both worker and captive.
+    /// </summary>
+    readonly Dictionary<CharacterId, int> _busy = [];
+
+    /// <summary>
+    /// Counts of running jobs by cage or other place, including farms. Only the last job ending frees the place.
+    /// </summary>
+    readonly Dictionary<string, int> _taken = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// The captive goals of the chooser: the finders' picks, the desires and states, the starts and ends of their jobs.
     /// </summary>
     CaptiveGoals? _goalsOfChooser;
@@ -501,7 +511,7 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
             int w = table.TryResolveNext(j.Worker, out int at) ? at : -1;
             if (j.Ordered && (w < 0 || !OrderOwner.Holds(world, w, j)))
             {
-                _jobs.RemoveAt(k);
+                RemoveJob(k);
                 End(world, j, CaptiveEventKind.GaveUp);
                 continue;
             }
@@ -512,7 +522,7 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
                 continue;
             }
 
-            _jobs.RemoveAt(k);
+            RemoveJob(k);
             Finish(world, w, j);
         }
     }
@@ -589,11 +599,20 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
     /// <summary>
     /// The job a goal's act-out runs for <paramref name="worker"/> (null: none).
     /// </summary>
-    internal CaptiveJob? JobOf(CharacterId worker, TaskType goal)
+    internal CaptiveJob? JobOf(CharacterId worker, TaskType goal) =>
+        JobIndex(worker, goal) is >= 0 and var k ? _jobs[k] : null;
+
+    /// <summary>
+    /// Index of the first matching job in start order, or -1.
+    /// </summary>
+    int JobIndex(CharacterId worker, TaskType goal)
     {
-        foreach (var j in _jobs)
-            if (j.Worker == worker && j.Goal == goal) return j;
-        return null;
+        if (!Busy(worker)) return -1;
+
+        for (int k = 0; k < _jobs.Count; k++)
+            if (_jobs[k].Worker == worker && _jobs[k].Goal == goal) return k;
+
+        return -1;
     }
 
     /// <summary>
@@ -602,7 +621,37 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
     internal void Begin(World world, CaptiveJob job)
     {
         _jobs.Add(job);
+        ChangeClaims(job, 1);
         Note(world, CaptiveEventKind.Started, job);
+    }
+
+    /// <summary>
+    /// Releases the job's claims before the next finder runs, including a fresh look on the same tick.
+    /// </summary>
+    void RemoveJob(int index)
+    {
+        ChangeClaims(_jobs[index], -1);
+        _jobs.RemoveAt(index);
+    }
+
+    /// <summary>
+    /// The worker, captive and place are fixed for the lifetime of a job. Keep their counts as jobs start and end.
+    /// </summary>
+    void ChangeClaims(CaptiveJob job, int change)
+    {
+        CountClaim(_busy, job.Worker, change);
+        CountClaim(_busy, job.Captive, change);
+        CountClaim(_taken, job.Cage, change);
+    }
+
+    /// <summary>
+    /// Adds or releases one claim and keeps only keys still in use.
+    /// </summary>
+    static void CountClaim<TKey>(Dictionary<TKey, int> claims, TKey key, int change) where TKey : notnull
+    {
+        int count = claims.GetValueOrDefault(key) + change;
+        if (count == 0) claims.Remove(key);
+        else claims[key] = count;
     }
 
     /// <summary>
@@ -612,9 +661,11 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
     /// </summary>
     internal void Drop(World world, CharacterId worker, TaskType goal)
     {
-        if (JobOf(worker, goal) is not { } j) return;
+        int index = JobIndex(worker, goal);
+        if (index < 0) return;
 
-        _jobs.Remove(j);
+        var j = _jobs[index];
+        RemoveJob(index);
         var table = world.Characters;
         if (table.TryResolveNext(worker, out int w) && table.Cold(w) is { } wc)
         {
@@ -667,28 +718,72 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
     /// <summary>
     /// Whether a job holds the character as its worker or its captive.
     /// </summary>
-    internal bool Busy(CharacterId id)
-    {
-        foreach (var j in _jobs)
-            if (j.Worker == id || j.Captive == id) return true;
-        return false;
-    }
+    internal bool Busy(CharacterId id) => _busy.ContainsKey(id);
 
     /// <summary>
     /// Whether a job is on the cage.
     /// </summary>
-    internal bool Taken(string cage)
-    {
-        foreach (var j in _jobs)
-            if (j.Cage == cage) return true;
-        return false;
-    }
+    internal bool Taken(string cage) => _taken.ContainsKey(cage);
 
     /// <summary>
     /// The distance from its target within which the job starts its work (at a cage, past the cage's <c>use range</c>): its order's own
     /// (<see cref="CaptiveJob.Reach"/>), else <see cref="CaptiveSettings.Reach"/>.
     /// </summary>
     float ReachOf(CaptiveJob j) => j.Reach ?? Settings.Reach;
+
+    /// <summary>
+    /// Whether the worker of a job on a body lying free is at it: within the job's reach (<see cref="ReachOf"/>), or within
+    /// <see cref="CaptiveSettings.Slack"/> once a walk of the job ended (<paramref name="walking"/> false). Either way only on the body's floor
+    /// (<see cref="CarrySystem.InReach"/>): the rows these jobs plan reach the body through <c>isAtLocation</c>, for a character
+    /// <c>AI::isWithinChoppingRange</c> (<c>FUN_14059c6d0</c>, <b>Verified</b>: the flat distance and the same floor, or heights close enough), so
+    /// one standing a level below it is not at it (#4564).
+    /// </summary>
+    bool AtBody(World world, CaptiveJob j, int w, int c, bool walking)
+    {
+        var next = world.Characters.Next;
+        return CarrySystem.InReach(world, next[w], next[c], !walking && j.Walks > 0 ? MathF.Max(ReachOf(j), Settings.Slack) : ReachOf(j));
+    }
+
+    /// <summary>
+    /// Sends the worker of a job on a body lying free to it, onto the floor it lies on (<see cref="MovementSystem.FloorApproach"/>).
+    /// </summary>
+    static void WalkToBody(World world, CaptiveJob j, int w, int c, byte mode) =>
+        TaskStart.Walk(world, w, MovementSystem.FloorApproach(world, world.Characters.Next[c].Position), mode, RowOf(j.Kind), j.Source);
+
+    /// <summary>
+    /// The one way a worker of a job on a slave lying free gets to it, at its own pace: null once it stands there, else what the job's step returns,
+    /// true while it walks and the job's end when the slave cannot be reached.
+    /// </summary>
+    bool? Approach(World world, CaptiveJob j, int w, int c, CharacterCold wc)
+    {
+        var table = world.Characters;
+        bool walking = table.Next[w].Task == (byte)CharacterTask.GoTo;
+        if (AtBody(world, j, w, c, walking))
+        {
+            TaskStart.Stand(table, w);
+            return null;
+        }
+
+        if (walking && HeadsForBody(world, w, c)) return true;
+        if (!walking && (Lost(j, IgnoreKey.Of(j.Captive)) || ++j.Walks > Settings.Walks)) return End(world, j, CaptiveEventKind.GaveUp);
+
+        WalkToBody(world, j, w, c, MoveStart.OwnOr(wc, SpeedMode.Walk));
+        return true;
+    }
+
+    /// <summary>
+    /// Whether the walk the worker is on still ends at the body: at its own point, or at the floor point beside it that <see cref="WalkToBody"/>
+    /// sent it to.
+    /// </summary>
+    static bool HeadsForBody(World world, int w, int c)
+    {
+        var goal = world.Characters.Next[w].Goal;
+        var at = world.Characters.Next[c].Position;
+        if (Vector2.Distance(goal, new Vector2(at.X, at.Z)) <= 5) return true;
+
+        var floor = MovementSystem.FloorApproach(world, at);
+        return Vector2.Distance(goal, new Vector2(floor.X, floor.Z)) <= 5;
+    }
 
     /// <summary>
     /// Whether the worker walks the job's own walk: a GoTo whose running row is the job's (<see cref="RowOf"/>). A walk it was on when the job
@@ -904,7 +999,7 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
         bool any = false;
         foreach (var f in cages)
         {
-            if (!world.Fixtures.CanUseGathered(world, who, f)) continue;
+            if (!world.Fixtures.CanUse(world, who, f)) continue;
             if (OccupantSlot(world, f) < 0) return false;
             any = true;
         }
@@ -949,10 +1044,10 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
         var at = table.Next[slot].Position;
         foreach (var f in CagesOf(world, site))
         {
-            if (f.Owner < 0 || world.Players.Of(f.Owner) is not null || !world.Fixtures.CanUse(world, cold, f) || Taken(f.Id))
-                continue;
+            if (f.Owner < 0 || OccupantSlot(world, f) is not (>= 0 and var s)) continue;
+            if (world.Players.Of(f.Owner) is not null || !world.Fixtures.CanUse(world, cold, f)) continue;
+            if (Taken(f.Id) || Busy(table.IdOf(s))) continue;
 
-            if (OccupantSlot(world, f) is not (>= 0 and var s) || Busy(table.IdOf(s))) continue;
             var c = table.Cold(s)!;
             if (Spared(cold, c)) continue;
 
@@ -1153,8 +1248,8 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
 
     /// <summary>
     /// The town a cage's building belongs to (<c>FUN_1400f6c20</c>, <see cref="Construction.TownLookup.KeyOf"/>): a placed town's cage its town, a
-    /// nest camp's its nest, a player-built one its outpost or the placed town its key names (by handle, else the nearest town); none when Meitou
-    /// cannot name it (a level building's <see cref="Construction.TownLookup.LevelOwned"/>).
+    /// nest camp's its nest, a player-built one its outpost, the town of the house it stands in, or the nearest one
+    /// (<see cref="Construction.TownLookup.TownOf"/>); none when Meitou cannot name it.
     /// </summary>
     static CampaignTown CageTown(World world, Fixture f)
     {
@@ -1348,18 +1443,8 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
 
         if (j.Phase == CaptivePhase.Walk)
         {
-            bool walking = n.Task == (byte)CharacterTask.GoTo;
-            if (d > Settings.Reach && !(!walking && j.Walks > 0 && d <= Settings.Slack))
-            {
-                if (walking && Vector2.Distance(n.Goal, to) <= 5) return true;
-                if (!walking && Lost(j, IgnoreKey.Of(j.Captive))) return End(world, j, CaptiveEventKind.GaveUp);
-                if (!walking && ++j.Walks > Settings.Walks) return End(world, j, CaptiveEventKind.GaveUp);
+            if (Approach(world, j, w, c, wc) is { } step) return step;
 
-                TaskStart.Walk(world, w, to, SpeedMode.Walk, RowOf(j.Kind), TaskSource.Goal);
-                return true;
-            }
-
-            TaskStart.Stand(table, w);
             j.Phase = CaptivePhase.Work;
             j.Time = 0;
             wc.ActionClip = ProcessClip;
@@ -1402,7 +1487,7 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
             world.Fixtures.SetDoorsLocked(cage.Building, false);
 
         var at = FixtureRegistry.CageApproach(world, w, cage);
-        TaskStart.Walk(world, w, at, SpeedMode.Walk, RowOf(j.Kind), j.Source);
+        TaskStart.Walk(world, w, at, MoveStart.OwnOr(table.Cold(w)!, SpeedMode.Walk), RowOf(j.Kind), j.Source);
         return true;
     }
 
@@ -1547,16 +1632,15 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
 
         ref var n = ref table.Next[w];
         var body = table.Next[c].Position;
-        float d = Vector2.Distance(new Vector2(n.Position.X, n.Position.Z), new Vector2(body.X, body.Z));
         if (j.Phase == CaptivePhase.Walk)
         {
             bool walking = WalksOwn(table, w, j);
-            if (d > ReachOf(j) && !(!walking && j.Walks > 0 && d <= Settings.Slack))
+            if (!AtBody(world, j, w, c, walking))
             {
                 if (walking) return true;
                 if (Lost(j, IgnoreKey.Of(j.Captive)) || ++j.Walks > Settings.Walks)
                     return End(world, j, CaptiveEventKind.GaveUp);
-                TaskStart.Walk(world, w, new Vector2(body.X, body.Z), SpeedMode.Run, RowOf(j.Kind), j.Source);
+                WalkToBody(world, j, w, c, SpeedMode.Run);
                 return true;
             }
 
@@ -1644,19 +1728,6 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
 
         ulong key = (ulong)Rng.Key(world.Characters.IdOf(slot)) ^ (ulong)world.Tick;
         return farms[Rng.Int(Rng.Hash(world.Seed, key, RngPurpose.Slow, CropSalt), farms.Count)];
-    }
-
-    /// <summary>
-    /// Whether a crop-eating job is at the farm <paramref name="site"/> already.
-    /// </summary>
-    internal bool IsFarmEaten(string site)
-    {
-        foreach (var job in _jobs)
-        {
-            if (job.Kind == CaptiveJobKind.EatCrops && job.Cage == site) return true;
-        }
-
-        return false;
     }
 
     /// <summary>
@@ -1913,7 +1984,7 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
     static void HandOver(World world, Vector3 at, ItemInstance item, CharacterCold wc)
     {
         var into = wc.Inventory;
-        if (InventoryCommands.FitsInBag(item) && into?.Backpack?.Contents is { } bag && bag.AddTo("backpack_content", item))
+        if (InventoryCommands.FitsInBag(item, into?.Backpack) && into?.Backpack?.Contents is { } bag && bag.AddTo("backpack_content", item))
             return;
         if (into is not null && AddToInventory(into, item, wc)) return;
 

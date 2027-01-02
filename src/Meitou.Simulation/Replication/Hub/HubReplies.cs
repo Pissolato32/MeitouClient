@@ -33,12 +33,13 @@ sealed class HubReplies : IDisposable
     }
 
     /// <summary>
-    /// Sends the configured greeting to the new seat alone.
+    /// Sends the configured greeting and optional community links to the new seat alone.
     /// </summary>
-    public void Greet(HubClient client, string message)
+    public void Greet(HubClient client, string? message, string? discordUrl = null, string? kofiUrl = null)
     {
         _writer.Reset();
-        HubProtocol.WriteMotd(_writer, message.ReplaceLineEndings("\n").Trim());
+        string text = string.IsNullOrWhiteSpace(message) ? "" : message.ReplaceLineEndings("\n").Trim();
+        HubProtocol.WriteMotd(_writer, text, discordUrl, kofiUrl);
         client.Connection.TrySend(_writer.Written);
     }
 
@@ -49,6 +50,16 @@ sealed class HubReplies : IDisposable
     {
         _writer.Reset();
         HubProtocol.WriteWarning(_writer, warning);
+        client.Connection.TrySend(_writer.Written);
+    }
+
+    /// <summary>
+    /// Sends a private ticket to its authorized viewer.
+    /// </summary>
+    public void Ticket(HubClient client, TicketPage page)
+    {
+        _writer.Reset();
+        page.Write(_writer);
         client.Connection.TrySend(_writer.Written);
     }
 
@@ -149,6 +160,18 @@ sealed class HubReplies : IDisposable
     {
         _writer.Reset();
         HubProtocol.WriteAdminGrant(_writer, answer);
+        client.Connection.TrySend(_writer.Written);
+        if (answer == AdminAnswer.Granted && !client.BlueAdminName) AdminColour(client);
+    }
+
+    /// <summary>
+    /// Echo the sender's own chat preference to their F10 menu.
+    /// </summary>
+    public void AdminColour(HubClient client)
+    {
+        _writer.Reset();
+        _writer.WriteByte((byte)ServerMessage.AdminColour);
+        _writer.WriteByte(client.BlueAdminName ? (byte)1 : (byte)0);
         client.Connection.TrySend(_writer.Written);
     }
 

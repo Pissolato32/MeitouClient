@@ -7,7 +7,7 @@ namespace Meitou.Simulation.Navigation;
 /// The gate-code pass's walks over the navmesh under its gate filter, which never enters a door face (docs/game/pathfinding.md "Gate codes"): the
 /// connection test between two points (<c>FUN_1402ec580</c>) and the flood that writes a code into a region (<c>FUN_1402ed460</c>).
 /// </summary>
-internal sealed class GateCodeFlood
+internal sealed class GateCodeFlood : IDisposable
 {
     #region Connection
 
@@ -63,17 +63,27 @@ internal sealed class GateCodeFlood
     readonly NavAgent _agent;
 
     /// <summary>
+    /// Portal geometry and node lookup shared by this pass's connection searches.
+    /// </summary>
+    readonly GateSearchCache _search;
+
+    /// <summary>
     /// The connection tests remembered from earlier passes; null: every test is searched for.
     /// </summary>
     readonly GateConnectionMemo? _memo;
 
     /// <summary>
-    /// The zone slots the last connection search reached (a scratch set).
+    /// A dedicated server's refresh budget. Initial labelling and ordinary path requests never wait for it.
+    /// </summary>
+    readonly GateSearchPacer? _pacer;
+
+    /// <summary>
+    /// The zone slots reached by the current pocket probe.
     /// </summary>
     readonly HashSet<int> _searched = [];
 
     /// <summary>
-    /// Loaded-zone connected component id per zone slot: two points in different loaded islands cannot connect on the navmesh.
+    /// The component of each zone under the border links. Gates on different islands cannot connect.
     /// </summary>
     readonly int[] _zoneComponent;
 
@@ -101,14 +111,21 @@ internal sealed class GateCodeFlood
     /// The walks over <paramref name="world"/>; the connection search keeps <paramref name="footprint"/> clear, and a test
     /// <paramref name="memo"/> still holds the answer of is not searched for again.
     /// </summary>
-    public GateCodeFlood(NavWorld world, float footprint, GateConnectionMemo? memo = null)
+    public GateCodeFlood(NavWorld world, float footprint, GateConnectionMemo? memo = null, GateSearchPacer? pacer = null)
     {
         _world = world;
         _query = new NavQuery(world);
         _agent = new NavAgent { Radius = footprint, DoorsClosed = true };
+        _search = new GateSearchCache(_query, footprint);
         _memo = memo;
-        _zoneComponent = ComputeZoneComponents(world);
+        _pacer = pacer;
+        _zoneComponent = world.LinkedComponents();
     }
+
+    /// <summary>
+    /// Gives back the connection search's pooled storage when the pass finishes.
+    /// </summary>
+    public void Dispose() => _search.Dispose();
 
     /// <summary>
     /// <c>FUN_1402ec580</c>: whether a path search under the gate filter, for the footprint, joins the faces at <paramref name="a"/> and
@@ -120,19 +137,21 @@ internal sealed class GateCodeFlood
         if (!TryFace(a, out var from) || !TryFace(b, out var to)) return false;
         if (from == to) return true;
         if (_zoneComponent[from.Zone] != _zoneComponent[to.Zone]) return false;
-        if (_memo is not null && _memo.TryGet(_world, a, b, out bool known)) return known;
 
-        if (TryPocketAnswer(from, to, out bool pocketConnected, out var primary, out var witness))
+        var key = new GateConnectionMemo.Connection(a, b, _world.StampAt(from.Zone), _world.StampAt(to.Zone), from.Polygon, to.Polygon);
+        if (_memo is not null && _memo.TryGet(_world, in key, out bool known)) return known;
+
+        var read = _memo?.Reading;
+        read?.Clear();
+        bool pocket = TryPocketAnswer(from, to, out bool connected, out var primary, out var witness);
+        if (!pocket) connected = Search(from, a, to, b, read);
+        else if (read is not null)
         {
-            RecordPocketMemo(a, b, pocketConnected, primary, witness);
-            return pocketConnected;
+            if (primary is not null) AddZones(read, primary.Zones);
+            if (witness is not null) AddZones(read, witness.Zones);
         }
 
-        if (_memo is null) return Search(from, a, to, b, null);
-
-        _memo.Reading.Clear();
-        bool connected = Search(from, a, to, b, _memo.Reading);
-        _memo.Put(_world, a, b, connected);
+        _memo?.Put(_world, in key, connected, searched: !pocket);
         return connected;
     }
 
@@ -167,22 +186,6 @@ internal sealed class GateCodeFlood
         primary = null;
         witness = null;
         return false;
-    }
-
-    /// <summary>
-    /// Stores a pocket-derived connection answer in <see cref="_memo"/> against only the endpoint blocks and pocket zones it depended on.
-    /// </summary>
-    void RecordPocketMemo(Vector3 a, Vector3 b, bool connected, Pocket? primary, Pocket? witness)
-    {
-        if (_memo is null) return;
-
-        var read = _memo.Reading;
-        read.Clear();
-        AddBlock(read, a);
-        AddBlock(read, b);
-        if (primary is not null) AddZones(read, primary.Zones);
-        if (witness is not null) AddZones(read, witness.Zones);
-        _memo.Put(_world, a, b, connected);
     }
 
     /// <summary>
@@ -249,7 +252,7 @@ internal sealed class GateCodeFlood
         for (int i = 0; i < count; i++) _probeKeys[i] = _reached[i].Key;
 
         var ranges = NavKeyRange.Coalesce(_probeKeys.AsSpan(0, count), _probeRanges);
-        return new Pocket(exhaustive: true, squeezable: false, ranges, CollectSearchedZones());
+        return new Pocket(exhaustive: true, squeezable: false, ranges, CollectSearchedZones(_searched));
     }
 
     /// <summary>
@@ -260,17 +263,17 @@ internal sealed class GateCodeFlood
         _searched.Clear();
         int limit = Math.Min(_reached.Count, NavQuery.SqueezeCluster + 1);
         for (int i = 0; i < limit; i++) _searched.Add(_reached[i].Zone);
-        return CollectSearchedZones();
+        return CollectSearchedZones(_searched);
     }
 
     /// <summary>
-    /// Converts the current <see cref="_searched"/> zone slots into zone coordinates.
+    /// Records the zones of a probe or exhaustive search by coordinate, independent of slot numbering.
     /// </summary>
-    ZoneCoordinate[] CollectSearchedZones()
+    ZoneCoordinate[] CollectSearchedZones(IReadOnlyCollection<int> slots)
     {
-        var zones = new ZoneCoordinate[_searched.Count];
+        var zones = new ZoneCoordinate[slots.Count];
         int i = 0;
-        foreach (int slot in _searched)
+        foreach (int slot in slots)
         {
             var mesh = _world.Mesh(slot);
             zones[i++] = new ZoneCoordinate(mesh.ZoneX, mesh.ZoneZ);
@@ -304,94 +307,20 @@ internal sealed class GateCodeFlood
     }
 
     /// <summary>
-    /// Assigns each loaded zone slot of <paramref name="world"/> a connected component id over 8-neighbour loaded zone adjacency.
-    /// </summary>
-    static int[] ComputeZoneComponents(NavWorld world)
-    {
-        int count = world.ZoneCount;
-        var comp = new int[count];
-        if (count == 0) return comp;
-
-        var queue = new Queue<int>();
-        int next = 0;
-        for (int s = 0; s < count; s++)
-        {
-            if (comp[s] != 0) continue;
-
-            comp[s] = ++next;
-            queue.Enqueue(s);
-            while (queue.Count > 0)
-            {
-                var mesh = world.Mesh(queue.Dequeue());
-                for (int dz = -1; dz <= 1; dz++)
-                {
-                    for (int dx = -1; dx <= 1; dx++)
-                    {
-                        if (dx == 0 && dz == 0) continue;
-
-                        if (world.TryGetSlot(new ZoneCoordinate(mesh.ZoneX + dx, mesh.ZoneZ + dz), out int neighbour) && comp[neighbour] == 0)
-                        {
-                            comp[neighbour] = next;
-                            queue.Enqueue(neighbour);
-                        }
-                    }
-                }
-            }
-        }
-
-        return comp;
-    }
-
-    /// <summary>
-    /// The connection test itself. The zones its answer comes from are added to <paramref name="read"/> (null: not wanted): the 3 x 3 blocks
-    /// the two points' faces are looked for in (<see cref="GateFaces.TryFaceAbove"/>) and the zones the search reached.
+    /// Records the zones A* reached. The connection key already identifies both faces, including a distant goal the search never reached.
     /// </summary>
     bool Search(NavRef from, Vector3 a, NavRef to, Vector3 b, HashSet<ZoneCoordinate>? read)
     {
-        if (read is not null)
-        {
-            AddBlock(read, a);
-            AddBlock(read, b);
-        }
-
-        bool found = _query.FindCorridor(from, a, to, b, _agent) is not null;
+        _pacer?.BeforeSearch();
+        bool found = _query.GateConnected(from, a, to, b, _agent, _search);
         if (!found && NavQuery.LastSearchExhaustive)
         {
-            _searched.Clear();
-            NavQuery.AddZonesOfLastSearch(_searched);
-            _pockets[from.Key] = new Pocket(exhaustive: true, squeezable: false, NavQuery.LastSearchReachedRanges(), CollectSearchedZones());
+            var zones = CollectSearchedZones(_search.Reached);
+            _pockets[from.Key] = new Pocket(exhaustive: true, squeezable: false, NavQuery.LastSearchReachedRanges(), zones);
         }
 
-        if (read is not null) AddSearched(read);
+        if (read is not null) _search.AddDependencies(read);
         return found;
-    }
-
-    /// <summary>
-    /// Adds the zone of <paramref name="at"/> and the eight round it, loaded or not.
-    /// </summary>
-    static void AddBlock(HashSet<ZoneCoordinate> read, Vector3 at)
-    {
-        var zone = WorldLayout.ZoneOf(at.X, at.Z);
-        for (int dz = -1; dz <= 1; dz++)
-        {
-            for (int dx = -1; dx <= 1; dx++)
-                read.Add(new ZoneCoordinate(zone.X + dx, zone.Y + dz));
-        }
-    }
-
-    /// <summary>
-    /// Adds the zones the search just run reached (<see cref="NavQuery.AddZonesOfLastSearch"/>). A zone's stamp covers its mesh, its links
-    /// and the meshes next to it (<see cref="NavWorld.StampOf"/>), which is all the search read while it expanded that zone's polygons.
-    /// </summary>
-    void AddSearched(HashSet<ZoneCoordinate> read)
-    {
-        _searched.Clear();
-        NavQuery.AddZonesOfLastSearch(_searched);
-        foreach (int slot in _searched)
-        {
-            var mesh = _world.Mesh(slot);
-            read.Add(new ZoneCoordinate(mesh.ZoneX, mesh.ZoneZ));
-        }
     }
 
     /// <summary>
@@ -511,7 +440,8 @@ internal sealed class GateCodeFlood
     }
 
     /// <summary>
-    /// Enqueues an unseen neighbour across a usable portal. Only an open boundary aborts the flood.
+    /// Enqueues an unseen neighbour across a usable portal. Reaching an open navmesh boundary or expanding past <see cref="FloodRadius"/> (an
+    /// unbounded open-world region on a large loaded cluster) aborts the flood so open ground is not painted with a non-zero interior code.
     /// </summary>
     bool Visit(Vector2 seed, NavRef from, ZoneNavMesh mesh, int edge, NavRef to)
     {
@@ -520,8 +450,8 @@ internal sealed class GateCodeFlood
         var poly = mesh.Polygons[from.Polygon];
         var a = mesh.Vertices[poly[edge]];
         var b = mesh.Vertices[poly[(edge + 1) % poly.Length]];
-        if (DistanceToEdge(seed, a, b) > FloodRadius || !_query.Fits(from, edge, to, _agent.Radius)) return true;
-        if (AtOpenEdge(to)) return false;
+        if (!_query.Fits(from, edge, to, _agent.Radius)) return true;
+        if (DistanceToEdge(seed, a, b) > FloodRadius || AtOpenEdge(to)) return false;
 
         _seen.Add(to.Key);
         _reached.Add(to);
@@ -592,11 +522,7 @@ internal sealed class GateCodeFlood
     /// <summary>
     /// Whether the gate filter lets a walk enter the polygon: kept and not a door's (<c>GateFilter</c>: face data 4 and 5 are refused).
     /// </summary>
-    bool Passable(NavRef r)
-    {
-        var m = _world.Mesh(r.Zone);
-        return m.Kept[r.Polygon] && !GateFaces.IsDoor(m, r.Polygon);
-    }
+    bool Passable(NavRef r) => GateFaces.Passable(_world.Mesh(r.Zone), r.Polygon);
 
     #endregion
 }

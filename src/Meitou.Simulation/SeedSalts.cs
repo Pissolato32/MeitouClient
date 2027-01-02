@@ -101,6 +101,11 @@ internal static class SeedSalts
     /// </summary>
     public const ulong PlayerScatter = 6000;
     /// <summary>
+    /// Counter base (under <see cref="RngPurpose.Spawn"/>, keyed by the character's id) of a start character's stats under the server's
+    /// <see cref="Population.StartStats"/> (the stat's number is added).
+    /// </summary>
+    public const ulong PlayerStartStats = 0x57A2900UL;
+    /// <summary>
     /// Counters (under <see cref="RngPurpose.Spawn"/>, keyed by the character's id) of a new NPC's bounty roll and its fuzz
     /// (<see cref="Crime.SpawnBounties"/>).
     /// </summary>
@@ -182,6 +187,11 @@ internal static class SeedSalts
     /// A shop's new vendor (<c>PopulationSystem.SpawnResident</c>, the server's vendor respawn): the salt XORed into its look's and spot's key.
     /// </summary>
     public const ulong VendorRespawn = 0x5E4D0UL;
+
+    /// <summary>
+    /// The count of each animal a trader stocks for the day.
+    /// </summary>
+    public const ulong AnimalRestock = 0xA41A1UL;
 
     /// <summary>
     /// A stripped NPC's new gear (<c>Population.NpcRedress</c>, the server's NPC redress): the salt XORed into its rolls' key.

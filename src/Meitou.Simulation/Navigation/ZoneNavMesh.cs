@@ -114,6 +114,16 @@ public sealed class ZoneNavMesh
     public Meitou.Data.World.HeightWindow? Terrain { get; internal set; }
 
     /// <summary>
+    /// Polygon indices at unlinked border edges, by side (−X, −Z, +X, +Z). Each side is filled on first use by a path worker.
+    /// </summary>
+    readonly int[]?[] _unlinkedBorders = new int[4][];
+
+    /// <summary>
+    /// Border geometry in polygon and edge order, independent of which polygons the current seed flood keeps.
+    /// </summary>
+    readonly (int Polygon, int Edge)[]?[] _borders = new (int, int)[4][];
+
+    /// <summary>
     /// The number of polygons, kept and pruned.
     /// </summary>
     public int PolygonCount => Polygons.Length;
@@ -420,6 +430,11 @@ public sealed class ZoneNavMesh
         public readonly Vector2[] Min, Max;
 
         /// <summary>
+        /// Bounds of all polygon boxes, including any geometry that projects past the zone border.
+        /// </summary>
+        readonly Vector2 _min = new(float.MaxValue), _max = new(float.MinValue);
+
+        /// <summary>
         /// Indexes the polygons of <paramref name="m"/>: their boxes, then each cell's polygons in two passes (count, then fill) into a flat CSR buffer.
         /// </summary>
         public PointIndex(ZoneNavMesh m)
@@ -440,7 +455,10 @@ public sealed class ZoneNavMesh
                 }
                 Min[p] = lo;
                 Max[p] = hi;
+                _min = Vector2.Min(_min, lo);
+                _max = Vector2.Max(_max, hi);
             }
+
             // Two passes over the boxes: count the polygons per cell, then fill one flat CSR buffer (ascending polygon order in every cell).
             int cellCount = Columns * Rows;
             CellOffsets = new int[cellCount + 1];
@@ -472,6 +490,12 @@ public sealed class ZoneNavMesh
                     }
             }
         }
+
+        /// <summary>
+        /// Rejects a distant neighbour before clamping a search into its edge cells. Uses the same inclusive limits as the polygon test.
+        /// </summary>
+        public bool Outside(float x, float z, float reach) =>
+            x < _min.X - reach || x > _max.X + reach || z < _min.Y - reach || z > _max.Y + reach;
 
         /// <summary>
         /// The polygons of cell <paramref name="cell"/>.
@@ -565,12 +589,17 @@ public sealed class ZoneNavMesh
     /// Applies a local or world polygon filter directly so a world search needs no delegate per neighbouring zone.
     /// </summary>
     internal int Nearest(float x, float y, float z, float maxDistance, out float distance, Func<int, bool>? skip,
-        float heightSlack, int zone, Func<NavRef, bool>? skipWorld)
+        float heightSlack, int zone, Func<NavRef, bool>? skipWorld, bool skipDoors = false)
     {
         var ix = _index.Value;
+        distance = float.MaxValue;
+
+        // A supplied filter can observe each visit. The built-in door test is pure, so first-cell scoring and early exits still apply.
+        bool unfiltered = skip is null && skipWorld is null;
+        if (unfiltered && ix.Outside(x, z, maxDistance)) return -1;
+
         int best = -1;
         float bestScore = float.MaxValue;
-        distance = float.MaxValue;
         int x0 = ix.Col(x - maxDistance - BoundsMin.X), x1 = ix.Col(x + maxDistance - BoundsMin.X);
         int z0 = ix.Row(z - maxDistance - BoundsMin.Y), z1 = ix.Row(z + maxDistance - BoundsMin.Y);
         for (int cz = z0; cz <= z1; cz++)
@@ -578,6 +607,13 @@ public sealed class ZoneNavMesh
                 foreach (int p in ix.CellAt(cz * ix.Columns + cx))
                 {
                     if (!Kept[p] || skip?.Invoke(p) == true || skipWorld?.Invoke(new NavRef(zone, p)) == true) continue;
+
+                    if (skipDoors && GateFaces.IsDoor(this, p)) continue;
+
+                    // A polygon's box fills a rectangle of cells. Score it only at the first cell shared with the search rectangle.
+                    if (unfiltered && (cx > x0 && ix.Col(ix.Min[p].X - BoundsMin.X) < cx || cz > z0 && ix.Row(ix.Min[p].Y - BoundsMin.Y) < cz))
+                        continue;
+
                     if (x < ix.Min[p].X - maxDistance || x > ix.Max[p].X + maxDistance || z < ix.Min[p].Y - maxDistance
                             || z > ix.Max[p].Y + maxDistance)
                         continue;
@@ -599,6 +635,7 @@ public sealed class ZoneNavMesh
                         bestScore = score;
                         best = p;
                         distance = d;
+                        if (unfiltered && score == 0) return best;
                     }
                 }
         return best;
@@ -746,6 +783,11 @@ public sealed class ZoneNavMesh
         int _link;
 
         /// <summary>
+        /// Upper bound on exits including extra links, each stored as an edge and polygon pair.
+        /// </summary>
+        internal readonly int MaxCount => neighbours.Length + links.Length / 2;
+
+        /// <summary>
         /// Gives the next edge with a polygon on its far side.
         /// </summary>
         internal bool Next(out int edge, out int to)
@@ -770,29 +812,47 @@ public sealed class ZoneNavMesh
     }
 
     /// <summary>
-    /// The edges of kept polygons (of every polygon when <paramref name="all"/>) that lie on the border line of this zone facing the direction
-    /// (<paramref name="dx"/>, <paramref name="dz"/>) and lead nowhere inside the mesh (edges that have a link are left out when
-    /// <paramref name="skipLinked"/>).
+    /// Polygon indices on the side facing the adjacent zone at (<paramref name="dx"/>, <paramref name="dz"/>), one per unlinked border edge.
+    /// Only the geometry belongs to this mesh. The frontier checks the kept set and the loaded neighbours on each query.
     /// </summary>
-    /// <param name="keep">The kept set to read instead of <see cref="Kept"/>; null with <paramref name="all"/> false reads
-    /// <see cref="Kept"/>.</param>
-    /// <param name="all">Every polygon, kept or not.</param>
-    internal List<(int Polygon, int Edge)> BorderEdges(int dx, int dz, bool skipLinked, bool[]? keep = null, bool all = false)
+    internal ReadOnlySpan<int> UnlinkedBorderPolygons(int dx, int dz)
     {
-        var result = new List<(int, int)>();
-        var kept = keep ?? Kept;
+        ref var entry = ref _unlinkedBorders[SideIndex(dx, dz)];
+        if (Volatile.Read(ref entry) is { } cached) return cached;
+
+        var polygons = new List<int>();
+        foreach (var (polygon, edge) in BorderEdges(dx, dz))
+        {
+            if (!HasLink(polygon, edge)) polygons.Add(polygon);
+        }
+
+        return Interlocked.CompareExchange(ref entry, polygons.ToArray(), null) ?? entry;
+    }
+
+    /// <summary>
+    /// All edges on the given border with no ordinary neighbour. The kept set and extra links are checked separately by the caller.
+    /// </summary>
+    internal ReadOnlySpan<(int Polygon, int Edge)> BorderEdges(int dx, int dz)
+    {
+        ref var entry = ref _borders[SideIndex(dx, dz)];
+        if (Volatile.Read(ref entry) is { } cached) return cached;
+
+        var edges = new List<(int, int)>();
         for (int p = 0; p < PolygonCount; p++)
         {
-            if (!all && !kept[p]) continue;
-            var poly = Polygons[p];
-            for (int k = 0; k < poly.Length; k++)
+            for (int k = 0; k < Polygons[p].Length; k++)
             {
-                if (Neighbours[p][k] >= 0 || (skipLinked && HasLink(p, k))) continue;
-                if (OnBorderLine(p, k, dx, dz)) result.Add((p, k));
+                if (Neighbours[p][k] < 0 && OnBorderLine(p, k, dx, dz)) edges.Add((p, k));
             }
         }
-        return result;
+
+        return Interlocked.CompareExchange(ref entry, edges.ToArray(), null) ?? entry;
     }
+
+    /// <summary>
+    /// Index of the side facing a cardinal neighbour, in the order -X, -Z, +X, +Z.
+    /// </summary>
+    static int SideIndex(int dx, int dz) => dx != 0 ? dx + 1 : dz + 2;
 }
 
 /// <summary>
@@ -836,7 +896,7 @@ public sealed class HeightGrid
     readonly ushort[]? _codes;
 
     /// <summary>
-    /// Where a packed grid's codes start in <see cref="_codes"/>.
+    /// First sample in a tile's float and ownership arrays or a zone's packed codes.
     /// </summary>
     readonly int _offset;
 
@@ -858,6 +918,30 @@ public sealed class HeightGrid
         (X0, Z0, Step, Columns, Rows) = (x0, z0, step, columns, rows);
         _values = values;
     }
+
+    /// <summary>
+    /// A polygon's slice of the tile's height and ownership buffers, valid through stitching and packing.
+    /// </summary>
+    internal HeightGrid(float x0, float z0, float step, int columns, int rows, float[] values, bool[] own, int offset)
+        : this(x0, z0, step, columns, rows, values)
+    {
+        Own = own;
+        _offset = offset;
+    }
+
+    /// <summary>
+    /// Returns both temporary arrays shared by this tile's grids. Called once per tile after packing, unless kept for incremental rebuilds.
+    /// </summary>
+    internal void ReturnTileBuffers()
+    {
+        NavTilePool.Floats.Return(_values!);
+        NavTilePool.Bools.Return(Own!);
+    }
+
+    /// <summary>
+    /// Whether sample <paramref name="k"/> came from the polygon's own region.
+    /// </summary>
+    internal bool Owns(int k) => Own![_offset + k];
 
     /// <summary>
     /// A packed grid whose codes start at <paramref name="offset"/> in <paramref name="codes"/>.
@@ -891,7 +975,7 @@ public sealed class HeightGrid
     /// <summary>
     /// The heights, row-major; NaN where the polygon's own surface had none. A packed grid decodes a new array on every call.
     /// </summary>
-    public float[] Values => _values ?? Decoded();
+    public float[] Values => _values is { } values && values.Length == Columns * Rows ? values : Decoded();
     /// <summary>
     /// While the zone is built: per sample, whether it is a span of the polygon's own region (not the span nearest its plane); null once built or
     /// loaded.
@@ -934,7 +1018,7 @@ public sealed class HeightGrid
     /// <summary>
     /// The height of sample <paramref name="k"/> (row-major), NaN where it has none.
     /// </summary>
-    float Sample(int k) => _values is { } values ? values[k] : Decode(_codes![_offset + k]);
+    internal float Sample(int k) => _values is { } values ? values[_offset + k] : Decode(_codes![_offset + k]);
 
     /// <summary>
     /// A packed grid's height of a code.
@@ -965,10 +1049,11 @@ public sealed class HeightGrid
         {
             if (grids[p] is not { _values: { } values } grid || grid.IsMarker) continue;
 
-            var span = codes.AsSpan(offset, values.Length);
-            Encode(values, span, out float low, out float scale);
+            int length = grid.Columns * grid.Rows;
+            var span = codes.AsSpan(offset, length);
+            Encode(values.AsSpan(grid._offset, length), span, out float low, out float scale);
             grids[p] = new HeightGrid(grid.X0, grid.Z0, grid.Step, grid.Columns, grid.Rows, codes, offset, low, scale);
-            offset += values.Length;
+            offset += length;
         }
     }
 
@@ -1005,7 +1090,7 @@ public sealed class HeightGrid
         }
 
         var encoded = new ushort[Columns * Rows];
-        Encode(_values!, encoded, out low, out scale);
+        Encode(_values.AsSpan(_offset, encoded.Length), encoded, out low, out scale);
         return encoded;
     }
 

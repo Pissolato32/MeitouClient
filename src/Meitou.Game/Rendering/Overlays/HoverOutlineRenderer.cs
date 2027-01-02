@@ -23,7 +23,7 @@ public readonly record struct HoverMask(GpuTexture Colour, GpuTexture Depth, flo
 {
     /// <summary>
     /// Draws only the silhouette outline with no interior colour tint (Meitou build mode ghosts: normal material colour + white highlight with a
-    /// clean green/red/brass outline).
+    /// clean green/red/brass outline). What the scene or the water's surface covers is only faintly filled and gets no outline, so its depth reads.
     /// </summary>
     public bool OutlineOnly { get; init; }
     /// <summary>
@@ -53,8 +53,8 @@ public readonly record struct HoverMask(GpuTexture Colour, GpuTexture Depth, flo
 /// <summary>
 /// The hover outline (Meitou only, docs/game/ui-input.md "Hover outline"): the character under the mouse (and, with Alt held, those near) and the
 /// selected building, drawn alone into masks (<see cref="CharacterRenderer.DrawHoverMasks"/>, <see cref="WorldObjectRenderer.DrawSelectionMask"/>),
-/// are outlined in their colours and their visible parts tinted in them, over the finished picture. The outline shows through walls; the tint only
-/// where the scene's depth does not cover them.
+/// are outlined in their colours and their visible parts tinted in them, over the finished picture. The outline shows through walls (a building
+/// ghost's does not, <see cref="HoverMask.OutlineOnly"/>); the tint only where the scene's depth does not cover them.
 /// </summary>
 public sealed class HoverOutlineRenderer : IDisposable
 {
@@ -84,7 +84,9 @@ public sealed class HoverOutlineRenderer : IDisposable
         uniform vec2 uScenePlanes;
         uniform vec4 uColour;
         uniform int uRadius;
-        uniform int uThrough;            // 1: the characters as drawn where the scene hides them, no outline (HoverMask.Through)
+        uniform int uThrough;            // 1: the characters as drawn where the scene hides them, no outline (HoverMask.Through); 3: no tint
+        uniform vec4 uWater;             // the water's surface (WaterSurface)
+        uniform vec2 uToClip;            // the picture's pixels to clip space, from -1 at its first row and column
         """ + DepthConvention.Glsl + """
         float coverage(ivec2 p)
         {
@@ -100,14 +102,22 @@ public sealed class HoverOutlineRenderer : IDisposable
                     any += textureLod(uMaskLinear, vec2(p + ivec2(x, y) + 1) * texel, 0.0).a;
             return any == 0.0;
         }
+        // Whether the scene covers the mask's texel p; a ghost's also where the water's surface does (it writes no depth).
+        bool covered(ivec2 p)
+        {
+            vec2 centre = vec2(p) + 0.5;
+            float own = depthViewZ(texelFetch(uMaskDepth, p, 0).r, uMaskPlanes);
+            float scene = depthViewZ(texelFetch(uSceneDepth, ivec2(centre * uDepthScale), 0).r, uScenePlanes);
+            if (own > scene * 1.01 + 1.0) return true;
+            return uThrough == 2 && own * dot(uWater.xyz, vec3(centre * uToClip - 1.0, 1.0)) < uWater.w;
+        }
         void main()
         {
             ivec2 p = ivec2(gl_FragCoord.xy);
             if (coverage(p) > 0.5)
             {
-                float character = depthViewZ(texelFetch(uMaskDepth, p, 0).r, uMaskPlanes);
-                float scene = depthViewZ(texelFetch(uSceneDepth, ivec2(gl_FragCoord.xy * uDepthScale), 0).r, uScenePlanes);
-                bool hidden = character > scene * 1.01 + 1.0;
+                if (uThrough == 3) discard;
+                bool hidden = covered(p);
                 if (uThrough == 1)
                 {
                     if (!hidden) discard;
@@ -115,21 +125,42 @@ public sealed class HoverOutlineRenderer : IDisposable
                     fragColour = vec4(seen * uColour.a, uColour.a);
                     return;
                 }
-                if (uThrough == 2 || hidden) discard;
+                if (uThrough == 2)
+                {
+                    vec3 maskCol = texelFetch(uMask, p, 0).rgb;
+                    if (hidden)
+                    {
+                        vec3 seen = mix(maskCol, uColour.rgb, 0.45);
+                        float a = uColour.a * 0.22;
+                        fragColour = vec4(seen * a, a);
+                        return;
+                    }
+                    vec3 seen = mix(maskCol, uColour.rgb, 0.14);
+                    float a = uColour.a * 0.58;
+                    fragColour = vec4(seen * a, a);
+                    return;
+                }
+                if (hidden) discard;
                 float a = uColour.a * 0.11;
                 fragColour = vec4(uColour.rgb * a, a);
                 return;
             }
             if (uThrough == 1 || emptyAround(p)) discard;
             float nearest = 1e9;
+            ivec2 edge = p;
             for (int y = -uRadius; y <= uRadius; y++)
                 for (int x = -uRadius; x <= uRadius; x++)
                 {
                     float d2 = float(x * x + y * y);
-                    if (d2 < nearest && coverage(p + ivec2(x, y)) > 0.5) nearest = d2;
+                    if (d2 < nearest && coverage(p + ivec2(x, y)) > 0.5)
+                    {
+                        nearest = d2;
+                        edge = p + ivec2(x, y);
+                    }
                 }
             float d = sqrt(nearest);
             if (d > float(uRadius) + 0.5) discard;
+            if (uThrough == 2 && covered(clamp(edge, ivec2(0), textureSize(uMask, 0) - 1))) discard;
             float strength = uThrough == 2 ? 0.85 : 0.6;
             float a = uColour.a * strength * clamp(1.0 - (d - 1.0) / (float(uRadius) + 0.5), 0.0, 1.0);
             fragColour = vec4(uColour.rgb * a, a);
@@ -152,14 +183,21 @@ public sealed class HoverOutlineRenderer : IDisposable
     readonly NativeSegment _segment;
 
     /// <summary>
-    /// The program's uniforms: the scene depth's scale, the mask's and the scene's depth planes, the mask's colour and the outline's radius.
+    /// The program's uniforms: the scene depth's scale, the mask's and the scene's depth planes, the mask's colour, the outline's radius, the mask's
+    /// kind, the water's surface and the scale to clip space.
     /// </summary>
-    readonly UniformHandle _depthScale, _maskPlanes, _scenePlanes, _colour, _radius, _through;
+    readonly UniformHandle _depthScale, _maskPlanes, _scenePlanes, _colour, _radius, _through, _water, _toClip;
 
     /// <summary>
     /// The program's slots: the mask's colour and depth, and the scene's depth.
     /// </summary>
     readonly SamplerSlot _mask, _maskLinear, _maskDepth, _sceneDepth;
+
+    /// <summary>
+    /// Whether a mask's visible parts are tinted in its colour (Advanced → Outline tint, <c>UserConfig.OutlineTint</c>); off leaves only the outline.
+    /// Build mode ghosts and through-wall masks keep their own look.
+    /// </summary>
+    internal bool Tints { get; set; } = true;
 
     /// <summary>
     /// Makes the program, its pipelines and its uniform and sampler handles.
@@ -175,6 +213,8 @@ public sealed class HoverOutlineRenderer : IDisposable
         _colour = _program.Uniform("uColour");
         _radius = _program.Uniform("uRadius");
         _through = _program.Uniform("uThrough");
+        _water = _program.Uniform("uWater");
+        _toClip = _program.Uniform("uToClip");
         _mask = _program.Sampler("uMask");
         _maskLinear = _program.Sampler("uMaskLinear");
         _maskDepth = _program.Sampler("uMaskDepth");
@@ -186,10 +226,12 @@ public sealed class HoverOutlineRenderer : IDisposable
     /// in its tint, only inside its characters' projected bounding spheres (<paramref name="viewProjection"/>, unjittered) widened by the outline,
     /// the overlapping ones joined so no pixel is blended twice. <paramref name="sceneDepthTexture"/> is the scene's depth (planes
     /// <paramref name="sceneNear"/>..<paramref name="sceneFar"/>),
-    /// <paramref name="renderWidth"/> × <paramref name="renderHeight"/> of it used.
+    /// <paramref name="renderWidth"/> × <paramref name="renderHeight"/> of it used. <paramref name="water"/> is the water's surface
+    /// (<see cref="WaterSurface"/>), which covers the ghosts under it.
     /// </summary>
     internal void Record(GpuTexture picture, int width, int height, IReadOnlyList<HoverMask> masks,
-        GpuTexture sceneDepthTexture, int renderWidth, int renderHeight, float sceneNear, float sceneFar, Matrix4x4 viewProjection)
+        GpuTexture sceneDepthTexture, int renderWidth, int renderHeight, float sceneNear, float sceneFar, Matrix4x4 viewProjection,
+        Vector4 water)
     {
         int outline = Math.Clamp((int)MathF.Round(2.5f * height / 1080f), 1, 6);
         var nearest = _gpu.Samplers.Get(SamplerDesc.Clamped(TextureMinFilter.Nearest, TextureMagFilter.Nearest));
@@ -215,7 +257,9 @@ public sealed class HoverOutlineRenderer : IDisposable
                 _program.Set(_scenePlanes, sceneNear, sceneFar);
                 _program.Set(_colour, hover.Tint.X, hover.Tint.Y, hover.Tint.Z, hover.Tint.W);
                 _program.Set(_radius, outline);
-                _program.Set(_through, hover.Through ? 1 : hover.OutlineOnly ? 2 : 0);
+                _program.Set(_through, Mode(hover, Tints));
+                _program.Set(_water, water.X, _gpu.RenderTargetsBottomUp ? water.Y : -water.Y, water.Z, water.W);
+                _program.Set(_toClip, 2f / width, 2f / height);
                 var state = DrawState.For(over.Formats, _gpu.DepthClamp,
                     blend: new BlendState(true, BlendingFactor.One, BlendingFactor.OneMinusSrcAlpha));
                 state.Record(cmd, over);
@@ -226,6 +270,44 @@ public sealed class HoverOutlineRenderer : IDisposable
                 _gpu.EndNative(cmd);
             }
         }
+    }
+
+    /// <summary>
+    /// The shader's mode for <paramref name="mask"/>: 1 through walls, 2 a build ghost's outline, 0 outline and tint, 3 the outline alone (no
+    /// tint, <paramref name="tints"/> off).
+    /// </summary>
+    internal static int Mode(HoverMask mask, bool tints) => mask.Through ? 1
+        : mask.OutlineOnly ? 2
+        : tints ? 0
+        : 3;
+
+    /// <summary>
+    /// The water's surface at <paramref name="height"/> for <see cref="Record"/>, seen from <paramref name="eye"/>: XYZ times (clip x, clip y, 1) is
+    /// how far a view ray climbs per unit of view depth, W the surface's height over the eye; a point whose climb is less is under water. Nothing is
+    /// when there is no water (null) or the eye itself is under it.
+    /// </summary>
+    internal static Vector4 WaterSurface(float? height, Vector3 eye, in Matrix4x4 view, in Matrix4x4 projection) =>
+        height is { } surface && eye.Y > surface
+            ? new Vector4(view.M21 / projection.M11, view.M22 / projection.M22, -view.M23, surface - eye.Y)
+            : new Vector4(0, 0, 0, -1);
+
+    /// <summary>
+    /// The planes of a mask's projection, close round its <paramref name="spheres"/> seen from <paramref name="eye"/> along
+    /// <paramref name="view"/>: by view depth, as the projection clips. The straight distance is longer the further a sphere is from the middle of
+    /// the picture, so planes set by it cut away what stands at the sides (#4447).
+    /// </summary>
+    internal static (float Near, float Far) Planes(IReadOnlyList<(Vector3 Centre, float Radius)> spheres, Vector3 eye, in Matrix4x4 view)
+    {
+        var forward = -new Vector3(view.M13, view.M23, view.M33);
+        float near = float.MaxValue, far = 0;
+        foreach (var (centre, radius) in spheres)
+        {
+            float depth = Vector3.Dot(centre - eye, forward);
+            (near, far) = (Math.Min(near, depth - radius * 2), Math.Max(far, depth + radius * 2));
+        }
+
+        near = Math.Max(0.25f, near);
+        return (near, Math.Max(far, near + 1));
     }
 
     /// <summary>

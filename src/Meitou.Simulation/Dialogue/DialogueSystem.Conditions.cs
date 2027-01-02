@@ -433,10 +433,11 @@ public sealed partial class DialogueSystem
 
     /// <summary>
     /// DC 11 BUILDING_IS_CLOSED_AND_SECURED (<c>FUN_140676950</c> case 0xb): the speaker's squad's "house locked" flag (<c>homelok</c>,
-    /// <c>FUN_140791ba0</c> +0xe8), which Meitou keeps per home building (<see cref="Locks.LockSystem.IsHouseLocked"/>).
+    /// <c>FUN_140791ba0</c> +0xe8), which Meitou keeps per home building (<see cref="Locks.LockSystem.IsHouseLocked"/>); false for a squad with
+    /// no home of its own (<see cref="Crime.CrimeSystem.HomeOf"/>).
     /// </summary>
     static bool HouseLocked(World world, CharacterCold mc) =>
-        mc.SquadId >= 0 && world.Squads.Find(mc.SquadId) is { } squad && (squad.Ai?.OwnHome ?? squad.HomeBuilding)?.Key is { } home
+        mc.SquadId >= 0 && world.Squads.Find(mc.SquadId) is { } squad && Crime.CrimeSystem.HomeKey(squad) is { } home
         && world.SystemOf<Locks.LockSystem>()?.IsHouseLocked(world, home) == true;
 
     /// <summary>
@@ -452,7 +453,7 @@ public sealed partial class DialogueSystem
         if (Position(world, me) is not { } at) return null;
 
         var table = world.Characters;
-        var side = world.Players.OfCharacter(Cold(world, c.Player)) ?? c.Side;
+        var side = ConversationFaction(world, c);
         CharacterId? best = null;
         float bestD = float.MaxValue;
         bool any = false;
@@ -653,8 +654,12 @@ public sealed partial class DialogueSystem
     /// The human faction "the player" means for the conversation <paramref name="c"/>'s conditions and effects: the one of its player-side
     /// character, else the one it is meant for (<see cref="Conversation.Side"/>), else the first (an NPC's bubble, no one at all).
     /// </summary>
-    static PlayerFaction PlayerSide(World world, Conversation c) =>
-        world.Players.OfCharacter(Cold(world, c.Player)) ?? c.Side ?? world.Players.Factions[0];
+    static PlayerFaction PlayerSide(World world, Conversation c) => ConversationFaction(world, c) ?? world.Players.Factions[0];
+
+    /// <summary>
+    /// The intended human audience, absent for untargeted ambient speech.
+    /// </summary>
+    static PlayerFaction? ConversationFaction(World world, Conversation c) => world.Players.OfCharacter(Cold(world, c.Player)) ?? c.Side;
 
     /// <summary>
     /// DC_PLAYERS_BEST_TOWN_LEVEL (<c>FUN_140676950</c>): the highest level over the player faction's towns, placed towns and outposts (Town +0x388,
@@ -683,18 +688,21 @@ public sealed partial class DialogueSystem
     /// <summary>
     /// DC 17 <c>IN_MY_BUILDING</c> (<c>FUN_140676950</c> case <c>0x11</c>, <b>Verified</b> disassembly): the building is the speaker's squad's home
     /// building (<c>Ownerships::_homeBuilding</c>, falling back to the building the speaker currently stands inside, <c>Character::isIndoors</c>,
-    /// when the squad has no home building — e.g. bar squads); true when that building is set and the subject currently stands inside it.
+    /// when the squad has no home building — e.g. bar squads); true when that building is set and the subject is in it by <c>Character::isIndoors</c>.
+    /// <c>isIndoors</c> is location slot 59, which keeps the building on top of a roof or in a roofless part (the on-top flag is slot 60, not checked
+    /// here); <see cref="SightMap.LocationBuildingOf"/> is that location, while <see cref="SightMap.BuildingOf"/> excludes on-top/roofless characters.
+    /// The building the AI picks for a squad without a home does not count as one (<see cref="Crime.CrimeSystem.HomeOf"/>, #4456).
     /// </summary>
     static bool InMyBuilding(World world, CharacterId me, CharacterCold mc, CharacterId subjectId)
     {
         string? building = mc.SquadId >= 0 && world.Squads.Find(mc.SquadId) is { } squad
-            ? (squad.Ai?.OwnHome ?? squad.HomeBuilding)?.Key
+            ? Crime.CrimeSystem.HomeKey(squad)
             : null;
         if (building is null && world.Characters.TryResolveNext(me, out int meSlot))
-            building = world.Sight.BuildingOf(meSlot);
+            building = world.Sight.LocationBuildingOf(meSlot);
 
         return building is not null && world.Characters.TryResolveNext(subjectId, out int subjectSlot)
-            && world.Sight.BuildingOf(subjectSlot) == building;
+            && world.Sight.LocationBuildingOf(subjectSlot) == building;
     }
 
     /// <summary>

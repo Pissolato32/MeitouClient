@@ -50,8 +50,7 @@ public static class SiteReach
 
     /// <summary>
     /// Whether the worker is at the site's height: a height difference below <see cref="HeightLimit"/> stands for "the same floor, or close enough"
-    /// where Meitou knows no floor (the original passes the same floor whatever the difference; builders pass outdoors first,
-    /// <c>ConstructionSystem.OnSiteFloor</c>).
+    /// where Meitou knows no floor (the original passes the same floor whatever the difference: <see cref="SameFloorOutdoors"/>).
     /// </summary>
     public static bool AtHeight(in CharacterHot n, BuildSite site, bool door) => AtHeight(n, site, site.Position.Y, door);
 
@@ -71,6 +70,55 @@ public static class SiteReach
     /// A floor-0 site outside any building (no parent, or snapped to a building's outside): an outdoor worker is on its floor whatever the height.
     /// </summary>
     internal static bool OutdoorGround(BuildSite site) => (site.Parent is null || site.Outside) && site.Floor == 0;
+
+    /// <summary>
+    /// <see cref="OutdoorGround"/> for a site that may be a town's, which has no parent even in a house: the room at its place is looked up too (just
+    /// over its origin, which can lie a hair under the floor).
+    /// </summary>
+    internal static bool OutdoorSite(World world, BuildSite site) =>
+        OutdoorGround(site) && world.Sight.PlaceAt(site.Position with { Y = site.Position.Y + RoomFloorTolerance }) < 0;
+
+    /// <summary>
+    /// The same-floor half of <c>AI::isWithinChoppingRange</c>, which passes whatever the height, as far as Meitou knows floors: a worker outdoors
+    /// (floor 0) at an outdoor ground site (<see cref="OutdoorGround"/>). A building's origin can lie far under or over the ground it is worked from
+    /// (#1255, #1246, #4289). A town's machine, seat or workplace has no parent even in a house: its caller tests the room too
+    /// (<see cref="OutdoorSite"/>).
+    /// <paramref name="slot"/> is negative where the caller knows none; the worker's place is then looked up.
+    /// </summary>
+    internal static bool SameFloorOutdoors(World world, int slot, in CharacterHot n, BuildSite site) =>
+        OutdoorGround(site) && (slot < 0 ? world.Sight.PlaceAt(n.Position) < 0 : world.Sight.Outdoors(slot));
+
+    /// <summary>
+    /// How far from a point its walkable face is looked for (<see cref="IWalkability.InteriorNear"/>; engine choice: a worker or a use node stands
+    /// on one).
+    /// </summary>
+    internal const float RoomFaceReach = 10;
+
+    /// <summary>
+    /// Whether a worker at <paramref name="at"/>, not in the room of the building holding <paramref name="site"/>
+    /// (<see cref="Perception.SightMap.InRoomOfSite(BuildSite, int)"/>), has its wall between them: it stands on no building's floor (a roof is
+    /// one) and outside the room also at the site's height, so the ground under a raised floor the navmesh lacks is not outside
+    /// (<see cref="Perception.SightMap.NearRoomOfSite"/>). Never for a site outside any building. Engine choice: the original's worker, within
+    /// reach of a bench through a house's wall, walked round to it by the door (docs/game/buildings-production.md "Work distance", #1180).
+    /// </summary>
+    internal static bool ThroughWall(World world, BuildSite site, Vector3 at) => InBuilding(site)
+        && !world.Sight.NearRoomOfSite(site, at with { Y = site.Position.Y }, Locks.FixtureRegistry.StoreRoomMargin)
+        && world.Walkability.InteriorNear(at, RoomFaceReach) is null;
+
+    /// <summary>
+    /// <see cref="ThroughWall(World, BuildSite, Vector3)"/> for a piece of a town house or camp, or a workplace, standing at
+    /// <paramref name="piece"/>: the building is the one whose room holds it (<see cref="Perception.SightMap.PlaceAt"/>, looked for just over its
+    /// origin, which can lie a hair under the floor); never for one outside any room, nor for a workplace whose own room that is
+    /// (<paramref name="self"/>, its building key): its walls are not round it, and its use node can stand outside.
+    /// </summary>
+    internal static bool ThroughWall(World world, Vector3 piece, Vector3 at, string? self = null)
+    {
+        var over = piece with { Y = piece.Y + RoomFloorTolerance };
+        return world.Sight.PlaceAt(over) is >= 0 and var room
+            && (self is null || world.Sight.PlaceKey(room) != self)
+            && !world.Sight.NearRoom(room, at with { Y = over.Y }, Locks.FixtureRegistry.StoreRoomMargin)
+            && world.Walkability.InteriorNear(at, RoomFaceReach) is null;
+    }
 
     #endregion
 
@@ -163,10 +211,41 @@ public static class SiteReach
     }
 
     /// <summary>
-    /// <see cref="WorkSpot"/>'s ring search: the point on its rings nearest <paramref name="from"/> that lies on the floor, within the reach and in
-    /// the room (<paramref name="inRoom"/>, any when null); null when none does.
+    /// <see cref="SpotOnFloor"/> on the site's floor (<paramref name="floorY"/>). With none, an <paramref name="outdoors"/> ground site's
+    /// (<see cref="OutdoorGround"/>, <see cref="OutdoorSite"/>) on the surface under it, whose outdoor worker is on its floor at any height; else the site's position. A
+    /// Searchlight on a gate's top, 90 over the ground, was walked to at its own height, which no path reaches, so the walk was impossible at once
+    /// and the Engineer put its fetched materials back, again and again (#2200, docs/game/buildings-production.md "Work distance").
     /// </summary>
-    static Vector3? NearestOnFloor(IWalkability walk, Func<BuildSite, Vector2, float?>? edge, BuildSite site, float floorY, float heightLimit,
+    internal static Vector3 SpotOrGround(IWalkability walk, Func<BuildSite, Vector2, float?>? edge, BuildSite site, float floorY,
+        float heightLimit, float reach, Vector3 from, Func<Vector3, bool>? inRoom, bool outdoors)
+    {
+        var at = site.Position;
+        if (SpotOnFloor(walk, edge, site, floorY, heightLimit, reach, from, inRoom) is { } onFloor) return onFloor;
+        if (!outdoors) return at;
+
+        return SpotOnFloor(walk, edge, site, walk.GroundHeight(at.X, at.Z, at.Y), heightLimit, reach, from, inRoom) ?? at;
+    }
+
+    /// <summary>
+    /// The ring search of <see cref="WorkSpot"/> on the ground round the site, whatever its height against the site's: each spot on the surface
+    /// nearest the terrain there (<see cref="GroundAt"/>), within <paramref name="heightLimit"/> of that terrain and passing <paramref name="inRoom"/> (any when null), so that
+    /// none lies in a house at a wall's foot. Null when none is within the reach.
+    /// </summary>
+    internal static Vector3? SpotOnGround(IWalkability walk, Func<BuildSite, Vector2, float?>? edge, BuildSite site, float heightLimit, float reach,
+        Vector3 from, Func<Vector3, bool>? inRoom) =>
+        NearestOnFloor(walk, edge, site, null, heightLimit, reach, from, inRoom);
+
+    /// <summary>
+    /// The height of the surface at X/Z nearest the terrain: the ground under a wall's walkable top, or that top where the wall stands
+    /// on the ground.
+    /// </summary>
+    static float GroundAt(IWalkability walk, float x, float z) => walk.GroundHeight(x, z, walk.TerrainHeight(x, z));
+
+    /// <summary>
+    /// <see cref="WorkSpot"/>'s ring search: the point on its rings nearest <paramref name="from"/> that lies on the floor (the ground at each point
+    /// when <paramref name="floorY"/> is null), within the reach and in the room (<paramref name="inRoom"/>, any when null); null when none does.
+    /// </summary>
+    static Vector3? NearestOnFloor(IWalkability walk, Func<BuildSite, Vector2, float?>? edge, BuildSite site, float? floorY, float heightLimit,
         float reach, Vector3 from, Func<Vector3, bool>? inRoom)
     {
         var at = site.Position;
@@ -178,7 +257,9 @@ public static class SiteReach
             {
                 float angle = k * 2 * MathF.PI / SpotDirections;
                 float x = at.X + r * StrictMathF.Cos(angle), z = at.Z + r * StrictMathF.Sin(angle);
-                if (!OnFloor(walk, x, z, floorY, heightLimit, out float y)) continue;
+                float y;
+                if (floorY is { } floor ? !OnFloor(walk, x, z, floor, heightLimit, out y) : !OnGround(walk, x, z, heightLimit, out y)) continue;
+
                 var spot = new Vector3(x, y, z);
                 if (Gap(edge, site, spot) >= reach) continue;
                 if (inRoom?.Invoke(spot) == false) continue;
@@ -201,6 +282,16 @@ public static class SiteReach
     {
         y = walk.GroundHeight(x, z, floorY);
         return walk.IsOnSurface(x, z, floorY) && MathF.Abs(y - floorY) < heightLimit;
+    }
+
+    /// <summary>
+    /// Whether a worker can stand at X/Z on the ground there (<see cref="GroundAt"/>, <paramref name="y"/>), itself within
+    /// <paramref name="heightLimit"/> of the terrain: a wall's foot can carry a surface some way over it (17 at a Defensive Wall V's, #4352).
+    /// </summary>
+    internal static bool OnGround(IWalkability walk, float x, float z, float heightLimit, out float y)
+    {
+        y = GroundAt(walk, x, z);
+        return walk.IsOnSurface(x, z, y) && MathF.Abs(y - walk.TerrainHeight(x, z)) < heightLimit;
     }
 
     #endregion

@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using Meitou.Data;
 using Meitou.Data.Gameplay.Ai;
 using Meitou.Simulation.Ai;
@@ -21,6 +22,44 @@ public sealed partial class LockSystem
     public IGateRegions? Regions { get; private set; }
 
     /// <summary>
+    /// Unique across worlds: workers can outlive a world and must not keep its navigation meshes alive.
+    /// </summary>
+    static long s_lastGatePass;
+
+    /// <summary>
+    /// The immutable labelling installed by the last <see cref="GateInputs"/>.
+    /// </summary>
+    long _gatePass;
+
+    /// <summary>
+    /// One exact position, including height, and its <see cref="AssaultGoals.CodeOrNear"/> result (including unknown).
+    /// </summary>
+    readonly record struct AttackerCode(long Pass, Vector3 Position, int Code);
+
+    /// <summary>
+    /// Entries per worker. Keep a power of two so the low hash bits select a slot.
+    /// </summary>
+    const int AttackerCodeCount = 1024;
+
+    /// <summary>
+    /// Bounded direct-mapped storage. A collision costs a lookup, never a change of region.
+    /// </summary>
+    [InlineArray(AttackerCodeCount)]
+    struct AttackerCodes
+    {
+        /// <summary>
+        /// The first position in the inline array.
+        /// </summary>
+        AttackerCode _first;
+    }
+
+    /// <summary>
+    /// Repeated fight checks can sample the same attacker's position up to seventeen times per call near a cutout.
+    /// </summary>
+    [ThreadStatic]
+    static AttackerCodes s_attackerCodes;
+
+    /// <summary>
     /// The gate states of the codes' pairs, rebuilt once a check (<see cref="BashCheckTicks"/>) from the gates' doors; null when not yet asked this
     /// check.
     /// </summary>
@@ -39,6 +78,9 @@ public sealed partial class LockSystem
     void GateInputs(World world, GateRegionsCommand command)
     {
         Regions = command.Regions;
+        _gatePass = Interlocked.Increment(ref s_lastGatePass);
+        if (_gatePass <= 0) Environment.FailFast("Gate pass exhausted");
+
         _gateGraph = null;
         foreach (var gate in command.Regions.Gates)
         {
@@ -128,6 +170,41 @@ public sealed partial class LockSystem
                 list.Add((to, state, gate));
             }
         }
+    }
+
+    /// <summary>
+    /// Whether the walker encounters a barred gate and has no other way to the open world. Unlike the NPC route score, permission to pass
+    /// depends on the walker at each gate, including gates beyond the first courtyard.
+    /// </summary>
+    internal bool ExitBlocked(World world, int from, Func<Fixture, bool> barred)
+    {
+        var graph = GateGraph(world);
+        var seen = new HashSet<int> { from };
+        var pending = new Queue<int>();
+        pending.Enqueue(from);
+        bool blocked = false;
+
+        while (pending.TryDequeue(out int code))
+        {
+            if (!graph.TryGetValue(code, out var edges)) continue;
+
+            foreach (var (next, _, gate) in edges)
+            {
+                if (next < 0 || seen.Contains(next)) continue;
+                if (FirstDoor(world, gate.Building) is { } door && barred(door))
+                {
+                    blocked = true;
+                    continue;
+                }
+
+                if (next == 0) return false;
+
+                seen.Add(next);
+                pending.Enqueue(next);
+            }
+        }
+
+        return blocked;
     }
 
     /// <summary>
@@ -251,7 +328,7 @@ public sealed partial class LockSystem
     /// The door of the shut gate an NPC's walk has to go through: every walk row's list B has 90, whose provider 122 Open gate finds the first gate
     /// on the route that is not open and needs it unlocked (!54), which 78 Unlocking door gives at a gate of its own (70 <c>isObjectMine</c>;
     /// <b>Verified</b>, row table). Null when its walk did find a path, for a patroller (<see cref="Patrols"/>), at a locked gate of another
-    /// faction (bashing one is the fights' and the raids'), while someone already works the gate, or while its owner is frozen offline. A goal up on
+    /// faction that does not let it through (<see cref="Admits"/>; bashing one is the fights' and the raids'), while someone already works the gate, or while its owner is frozen offline. A goal up on
     /// the walls counts as inside its town (<see cref="AssaultGoals.TownCodeAt"/>), as the fights take a gunner there.
     /// </summary>
     Fixture? GateOnTheWay(World world, int s)
@@ -268,7 +345,7 @@ public sealed partial class LockSystem
         if (world.Offline.Frozen(main.Door.Owner)) return null;
 
         bool locked = main.Door.Lock is { EffectivelyLocked: true };
-        return locked && WayThrough(world, s, shut.Building, main.Door) != DoorWayKind.Unlock ? null : main.Door;
+        return locked && !Admits(WayThrough(world, s, shut.Building, main.Door)) ? null : main.Door;
     }
 
     /// <summary>
@@ -280,6 +357,7 @@ public sealed partial class LockSystem
     /// its path ends at the door, <see cref="AtLockedDoor"/>), shut in another house without a way out (<see cref="CanLeave"/>), while a round works
     /// the house, while its owner is frozen offline, or behind a shut gate, which comes first (90, <see cref="NotBlocked"/>, in the same list B;
     /// <see cref="GateOnTheWay"/>). <paramref name="asks"/>: it asks for its path now, whatever task walks it (a job's own walk).
+    /// A house that lets it through counts as its own (<see cref="Admits"/>).
     /// </summary>
     Fixture? HouseOnTheWay(World world, int s, bool asks = false)
     {
@@ -292,7 +370,7 @@ public sealed partial class LockSystem
         if (building == world.Sight.LocationBuildingOf(s) || !world.Fixtures.IsShut(building) || Targeted(building)) return null;
         if (!CanLeave(world, s, n.Goal)) return null;
         if (MainDoor(world, building) is not { IsGate: false } door || world.Offline.Frozen(door.Owner)) return null;
-        if (WayThrough(world, s, building, door) != DoorWayKind.Unlock || world.Fixtures.DoorSpotOf(door) is not { } spot) return null;
+        if (!Admits(WayThrough(world, s, building, door)) || world.Fixtures.DoorSpotOf(door) is not { } spot) return null;
 
         var at = StandSpot(door, spot);
         return NotBlocked(world, n.Position, new Vector3(at.X, spot.Foot, at.Y)) ? door : null;
@@ -347,7 +425,12 @@ public sealed partial class LockSystem
         (a, b) = (-1, -1);
         if (Regions is null) return false;
 
-        a = AssaultGoals.CodeOrNear(Regions, from);
+        // Only the attacker's region belongs to the immutable pass. Recheck the route, doors and turret fallback on every call.
+        ref var entry = ref s_attackerCodes[from.GetHashCode() & (AttackerCodeCount - 1)];
+        if (entry.Pass != _gatePass || entry.Position != from)
+            entry = new AttackerCode(_gatePass, from, AssaultGoals.CodeOrNear(Regions, from));
+
+        a = entry.Code;
         b = Regions.CodeAt(to);
         if ((a == b || b < 0) && c.WalkEnd == Movement.WalkEnd.Failed && world.Characters.Cold(t) is { Gunning: not null })
             b = AssaultGoals.TownCodeAt(world, Regions, to);

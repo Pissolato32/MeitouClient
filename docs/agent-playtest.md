@@ -138,7 +138,7 @@ print one line every 5 s (seated, refused, closed, frames, KB/s a bot, failed fr
 | `clipboard` | `clipboard` |
 | `container-put` | `container-put <container fixture id> "<item>" [qty]` |
 | `craft` | `craft <bench id> [recipe key\|name] [count]` |
-| `dismantle-site` | `dismantle-site <site id>` |
+| `dismantle-site` | `dismantle-site <site id>` (or a camp piece's id in a town of the player's: that whole camp) |
 | `navnear` | `navnear <x> <z> [radius]` |
 | `door` | `door <fixture id> \| door nearest <x> <z> [--lock] [--unlock] [--close] [--open] [--break] [--repair] [--all]` |
 | `doors` | `doors [building key]` |
@@ -203,13 +203,14 @@ print one line every 5 s (seated, refused, closed, frames, KB/s a bot, failed fr
 | `property-decline` | `property-decline [<seat>] <offer>` |
 | `property-offer` | `property-offer [<seat>] town:<number>\|house:<building key>\|plot:<number>:<site id> <faction index>` |
 | `property-offers` | `property-offers [<seat>]` |
-| `prospect` | `prospect` |
+| `prospect` | `prospect` (see `observe.resources`, with `mapSize` in cells per side, zero until the client finishes sampling) |
 | `putdown` | `putdown` |
 | `quickload` | `quickload [name [reset]]` |
 | `quicksave` | `quicksave [name]` |
 | `quit` | `quit` |
 | `ragdoll-dump` | `ragdoll-dump [--id <c:slot.gen>]` (the first selected character's ragdoll: each body's world place and each joint's twist and swing against its limits, degrees) |
 | `relation` | `relation <faction> <other\|all> [value]` (print two factions' relation both ways, or set it both ways, -100 to 100; `player` for the player's faction) |
+| `replay` | `replay record [name] \| stop \| clip [name] \| play <path> \| leave \| seek <0..1> \| step <n> \| speed <v> \| pause \| resume \| rewind [backSec] \| live \| list \| status` ([replay](replay.md)) |
 | `research` | `research [list \| queue <tech>]` |
 | `resume` | `resume` |
 | `say` | `say <text> [--id <c:slot.gen>]` |
@@ -222,6 +223,7 @@ print one line every 5 s (seated, refused, closed, frames, KB/s a bot, failed fr
 | `server-ban` | `server-ban <identity> <minutes\|0> [reason...]` |
 | `server-bans` | `server-bans [search]` |
 | `server-kick` | `server-kick <identity>` |
+| `server-granttitle`, `server-revoketitle` | `<veteran or distinguished-veteran> <name or identity>` ([chat badges](replication.md#chat-badges)) |
 | `server-mute` | `server-mute <identity>` |
 | `server-players` | `server-players` |
 | `server-say` | `server-say <text...>` (announces the text to every player as the server: a chat line and a message on screen) |
@@ -250,7 +252,8 @@ print one line every 5 s (seated, refused, closed, frames, KB/s a bot, failed fr
 | `treaty` | `treaty <faction id> <faction id> allied\|neutral\|war` |
 | `trade` | `trade \| trade open <trader id> \| trade buy\|sell <item name> [n] \| trade close` |
 | `ui-click` | `ui-click <label\|index> \| ui-click [--id <widgetId>] [--label <text>] [--screen <name>] [--index <n>]` |
-| `ui-open` | `ui-open settings[:<page>]` |
+| `ui-open` | `ui-open settings[:<page>]` or `ui-open hub` / `ui-open arena` / `ui-open titles` (Clans panels and private status) |
+| `arena` | Inspect the [arena](dedicated-server.md#hub-arena) or submit a player or admin action as in `/arena` |
 | `ui-set` | `ui-set <label\|index> <0..1> \| ui-set [--id ..] [--label ..] [--screen ..] [--index ..] <0..1>` |
 | `ui-tree` | `ui-tree` |
 | `unequip` | `unequip <slot \| item name \| backpack> (backpack: destroyed with its contents, never dropped)` |

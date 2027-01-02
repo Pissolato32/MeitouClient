@@ -23,30 +23,49 @@ public static class HeldSave
     /// The zones' building state records by <see cref="Meitou.Data.World.BuildingKey"/> (the building lists' instances and their
     /// GAMESTATE_BUILDING state).
     /// </summary>
-    public static Dictionary<string, FcsRecord> BuildingStates(SaveGame save)
+    public static Dictionary<string, FcsRecord> BuildingStates(SaveGame save) => BuildingStates(save, new(StringComparer.Ordinal));
+
+    /// <summary>
+    /// Rebuilds the index after writing player sites, reusing the table that held the buildings before the write.
+    /// </summary>
+    internal static Dictionary<string, FcsRecord> BuildingStates(SaveGame save, Dictionary<string, FcsRecord> map)
     {
-        var map = new Dictionary<string, FcsRecord>(StringComparer.Ordinal);
+        map.Clear();
+        foreach (var (zone, instance, state, _) in BuildingEntries(save))
+            if (state is not null) map[Data.World.BuildingKey.Of(zone.Coordinate, instance.Id)] = state;
+
+        return map;
+    }
+
+    /// <summary>
+    /// Building-list entries in file order with their first GAMESTATE_BUILDING and the zone's fresh-load flag. The state ids are local to
+    /// the zone, so all zones can share a single scratch index.
+    /// </summary>
+    internal static IEnumerable<(SaveZone Zone, FcsInstance Instance, FcsRecord? State, bool Fresh)> BuildingEntries(SaveGame save)
+    {
+        var states = new Dictionary<string, FcsRecord>(StringComparer.Ordinal);
         foreach (var zone in save.Zones.Values)
         {
             if (zone.BuildingList is not { } list) continue;
 
-            var states = new Dictionary<string, FcsRecord>(StringComparer.Ordinal);
+            states.Clear();
             foreach (var r in zone.BuildingStates) states[r.StringId] = r;
-            foreach (var i in list.Instances)
-            {
-                // The building state; an inventory state can come first (docs/formats/save.md "Zone files").
-                foreach (var id in i.States)
-                {
-                    if (states.TryGetValue(id, out var state))
-                    {
-                        map[Data.World.BuildingKey.Of(zone.Coordinate, i.Id)] = state;
-                        break;
-                    }
-                }
-            }
-        }
 
-        return map;
+            bool fresh = list.Bools.ContainsKey("imported");
+            foreach (var instance in list.Instances)
+                yield return (zone, instance, FirstListed(instance, states), fresh);
+        }
+    }
+
+    /// <summary>
+    /// The first state of the kinds indexed in <paramref name="states"/>. An inventory state can come first (docs/formats/save.md "Zone files").
+    /// </summary>
+    internal static FcsRecord? FirstListed(FcsInstance instance, Dictionary<string, FcsRecord> states)
+    {
+        foreach (string id in instance.States)
+            if (states.TryGetValue(id, out var state)) return state;
+
+        return null;
     }
 
     /// <summary>
@@ -115,8 +134,8 @@ public static class HeldSave
     /// Writes them back. The original's keys are left as read while the held state and fixture did not change since loading
     /// (<paramref name="loaded"/>) and those keys name it; otherwise <c>in what</c> is the handle of the fixture's own state in
     /// <paramref name="buildings"/>: its building's when the fixture is the building's own (a placed cage or standalone bed), a layout cage's
-    /// entry under the cage's id (<see cref="InteriorSave"/>). With no such state it is the null handle with <c>in something</c> 0 (the original
-    /// would hold a prisoner with no prison; Meitou's keys keep the truth).
+    /// or a nest cage's entry under the cage's id (<see cref="InteriorSave"/>), also while the nest is out of the world. With no such state it is the
+    /// null handle with <c>in something</c> 0 (the original would hold a prisoner with no prison; Meitou's keys keep the truth).
     /// </summary>
     public static void Write(
         FcsRecord state, CharacterCold cold, SavedCharacterLink? loaded, FixtureRegistry fixtures, IReadOnlyDictionary<string, FcsRecord> buildings)
@@ -127,8 +146,11 @@ public static class HeldSave
             state.Floats["psts"] = cold.SentenceLength;
         }
 
-        // A held state read from Meitou's keys alone (the original's said free) is written again: its cage may have an entry to name now.
-        bool named = cold.InSomething == HeldState.None || state.Ints.GetValueOrDefault("in something") != 0;
+        // A held state read from Meitou's keys alone (the original's said free), or a free state over a pre-cloned record that still holds an old
+        // fixture, is written again.
+        bool named = cold.InSomething == HeldState.None
+            ? StateOf(state) == HeldState.None && state.Ints.GetValueOrDefault("in something") == 0 && Hand.Read(state, "in what").IsNull
+            : state.Ints.GetValueOrDefault("in something") != 0;
         if (loaded is not null && named && loaded.InSomething == cold.InSomething && loaded.InWhat == cold.InWhat) return;
 
         if (cold.InSomething != HeldState.None && cold.InWhat is { } what)
@@ -143,12 +165,28 @@ public static class HeldSave
         }
 
         var hand = Hand.Null;
-        if (cold.InSomething != HeldState.None && cold.InWhat is { } id && fixtures.Find(id) is { } f
-            && buildings.TryGetValue(StateKey(f), out var b) && Hand.IsComplete(b, "handle"))
+        if (cold.InSomething != HeldState.None && cold.InWhat is { } id
+            && buildings.TryGetValue(fixtures.Find(id) is { } f ? StateKey(f) : id, out var b) && Hand.IsComplete(b, "handle"))
             hand = Hand.Read(b, "handle");
 
         state.Ints["in something"] = hand.IsNull ? 0 : (int)cold.InSomething;
         hand.Write(state, "in what");
+    }
+
+    /// <summary>
+    /// Clears bed/cage occupancy and sentence keys on a saved character's GAMESTATE_CHARACTER (used when rehoming an unloaded platoon out of its
+    /// old town so it does not rebind to fixtures left behind).
+    /// </summary>
+    public static void Clear(FcsRecord? state)
+    {
+        if (state is null) return;
+
+        state.Ints.Remove(MeitouState);
+        state.Strings.Remove(MeitouWhat);
+        if (state.Ints.GetValueOrDefault("in something") != 0) state.Ints["in something"] = 0;
+        if (!Hand.Read(state, "in what").IsNull) Hand.Null.Write(state, "in what");
+        if (state.Ints.ContainsKey("sentence")) state.Ints["sentence"] = 0;
+        if (state.Floats.ContainsKey("psts")) state.Floats["psts"] = 0;
     }
 
     /// <summary>
