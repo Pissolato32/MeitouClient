@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>VznBaseDefense</AssemblyName>
+    <RootNamespace>VznBaseDefense</RootNamespace>
+    <!-- Reproducible lab build: point MeitouRefs at the assemblies extracted
+         from the exact server image under test, e.g.
+         dotnet build -c Release -p:MeitouRefs=/path/to/refs
+         where refs/ holds Meitou.Core.dll, Meitou.Data.dll,
+         Meitou.Simulation.dll and MeitouClient.dll from that image.
+         Default expects ../../refs relative to this project. -->
+    <MeitouRefs Condition="'$(MeitouRefs)' == ''">$(MSBuildProjectDirectory)/../../refs</MeitouRefs>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Meitou.Core"><HintPath>$(MeitouRefs)/Meitou.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Meitou.Data"><HintPath>$(MeitouRefs)/Meitou.Data.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Meitou.Simulation"><HintPath>$(MeitouRefs)/Meitou.Simulation.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="MeitouClient"><HintPath>$(MeitouRefs)/MeitouClient.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>
