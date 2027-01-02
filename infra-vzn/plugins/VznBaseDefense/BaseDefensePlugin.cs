@@ -18,9 +18,9 @@ namespace VznBaseDefense;
 /// base owner's clan treasury (zero-sum sink) and books through the public
 /// CrimeSystem.AssignBounty API so ledger/expiry/cage/desk flow applies
 /// unchanged. A player clan has no booking faction of its own, so the
-/// bounty is booked under the attacker faction's booking faction when it
-/// has one (Shek/Holy Nation/United Cities style), else under the first
-/// faction that books bounties; the native payout to a claimant is then
+/// bounty is booked under a neutral NPC faction that books bounties,
+/// never under the attacker faction's own booking faction (its guards
+/// would not hunt their own); the native payout to a claimant is then
 /// offset by the owner's debit, so no cats are minted net.
 /// </summary>
 public sealed class BaseDefensePlugin : IMod
@@ -47,8 +47,13 @@ sealed class BaseDefenseSystem : ICombatHitObserver, ICrimeObserver, IBountyPaym
 
     public void SlowWorld(World world)
     {
+        // A throwing hook is disabled for the rest of the world; never let
+        // one bad hit kill the observer.
         while (_pending.Count > 0)
-            Process(world, _pending.Dequeue());
+        {
+            try { Process(world, _pending.Dequeue()); }
+            catch (Exception e) { Console.WriteLine($"vzn-base-defense: process failed: {e.GetType().Name}: {e.Message}"); }
+        }
     }
 
     void Process(World world, in CombatHit hit)
@@ -126,23 +131,22 @@ sealed class BaseDefenseSystem : ICombatHitObserver, ICrimeObserver, IBountyPaym
 
     int BookingFaction(CrimeSystem crime, int attackerFaction)
     {
-        // Prefer the attacker faction's own booking faction (its legal
-        // system, or itself when it offers bounties): Shek/Holy Nation/
-        // United Cities aggressors book under their own law.
-        if (crime.Factions.BookingOf(attackerFaction) >= 0)
-            return attackerFaction;
-        if (_fallbackBookingFaction != -2)
+        // Neutral NPC booking faction: first faction that books bounties
+        // whose booking key differs from the attacker faction's own (never
+        // book Shek under Shek; its guards would not hunt their own).
+        int attackerKey = crime.Factions.BookingOf(attackerFaction);
+        if (_fallbackBookingFaction >= 0 &&
+            crime.Factions.BookingOf(_fallbackBookingFaction) != attackerKey)
             return _fallbackBookingFaction;
-        _fallbackBookingFaction = -1;
         for (int f = 0; f < crime.Relations.Count; f++)
         {
-            if (crime.Factions.Books(f))
+            if (crime.Factions.Books(f) && crime.Factions.BookingOf(f) != attackerKey)
             {
                 _fallbackBookingFaction = f;
-                break;
+                return f;
             }
         }
-        return _fallbackBookingFaction;
+        return -1;
     }
 
     static int CombatStatSum(CharacterCold c)

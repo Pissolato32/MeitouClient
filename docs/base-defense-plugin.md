@@ -26,12 +26,14 @@ existing ledger, expiry, cage handover, desk claim and bounty-hunter
 reactions all apply unchanged.
 
 Booking faction: a player clan has no booking faction of its own
-(`CrimeFactions.BookingOf` returns the null key, and `AssignBounty`
-refuses it), so the bounty is booked under the attacker faction's
-booking faction when it has one (Shek Kingdom / Holy Nation / United
-Cities aggressors book under their own law), else under the first
-faction that books bounties. The native payout to a claimant is offset
-by the owner's treasury debit, so no cats are minted net (zero-sum).
+(clans are dynamic indices past the base faction table, so
+`CrimeFactions.BookingOf` refuses them and `AssignBounty` returns -1),
+so the bounty is booked under a neutral NPC faction that books
+bounties, never under the attacker faction's own booking faction (its
+guards would not hunt their own). The native payout to a claimant is
+offset by the owner's treasury debit, so no cats are minted net
+(zero-sum). Note entries at or above 10,000 cats never expire, and
+bookings accumulate onto the same ledger entry, renewing its expiry.
 
 Anti-exploit rules (see `BaseDefenseRules`, mirror-tested in
 `infra-vzn/tests/test_base_defense_rules.py`):
