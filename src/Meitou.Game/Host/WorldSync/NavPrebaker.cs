@@ -50,6 +50,11 @@ sealed class NavPrebaker
     readonly Stopwatch _watch = new();
 
     /// <summary>
+    /// When the last batch was submitted, so a busy server can space out speculative work.
+    /// </summary>
+    long _submitted;
+
+    /// <summary>
     /// Whether the pre-bake has nothing left to do (or was never asked for).
     /// </summary>
     public bool Finished { get; private set; } = true;
@@ -67,22 +72,28 @@ sealed class NavPrebaker
     }
 
     /// <summary>
-    /// Between ticks: takes up the plan once it is made, counts the zones that went live and asks for more up to <see cref="InFlight"/>, while
-    /// fewer than <paramref name="mostLoaded"/> zones are loaded or asked for here (the low-water mark of the server's zone budget,
-    /// <see cref="ServerNavBudget.LowWater"/>: a zone pre-baked past it would only push out one a player left). Once that many are, the
-    /// pre-bake ends with the rest of its plan left out.
+    /// Counts finished zones between ticks. When no player waits for a mesh, requests up to <see cref="InFlight"/> at once. Ends the pre-bake at
+    /// <paramref name="mostLoaded"/> loaded zones (<see cref="ServerNavBudget.LowWater"/>) to avoid evicting zones players have just left.
     /// </summary>
     public void Step(NavSystem nav, int mostLoaded)
     {
         if (Finished || !TakePlan()) return;
 
         CountDone();
-        while (_running.Count < InFlight && HasRoom(nav, mostLoaded) && _todo!.TryDequeue(out var zone))
+        if (_running.Count == 0 && (_todo!.Count == 0 || !HasRoom(nav, mostLoaded)))
+        {
+            Finish();
+            return;
+        }
+
+        int limit = nav.BackgroundBudget.PrebakeLimit(InFlight, Stopwatch.GetElapsedTime(_submitted).TotalSeconds);
+        if (_running.Count >= limit || nav.PlayersWaiting) return;
+
+        while (_running.Count < limit && HasRoom(nav, mostLoaded) && _todo!.TryDequeue(out var zone))
+        {
             _running.Add(nav.LoadZone(zone));
-
-        if (_running.Count > 0) return;
-
-        if (_todo!.Count == 0 || !HasRoom(nav, mostLoaded)) Finish();
+            _submitted = Stopwatch.GetTimestamp();
+        }
     }
 
     /// <summary>

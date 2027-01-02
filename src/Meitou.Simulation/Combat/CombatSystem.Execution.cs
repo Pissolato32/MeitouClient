@@ -56,6 +56,7 @@ public sealed partial class CombatSystem
         dSlot.Taken++;
         dSlot.HitTick = (int)world.Tick;
         dSlot.HitPart = part;
+        dSlot.HitFrom = a;
         bool death = ApplyExecutionEvents(world, d, dc, events, table.IdOf(a));
         if (medical.Incapacitated)
         {
@@ -64,6 +65,7 @@ public sealed partial class CombatSystem
             dSlot.CancelTick = (int)world.Tick;
             dSlot.NextBlow = 0;
             dSlot.ReactTech = -1;
+            dSlot.ClearHeldBlock();
         }
 
         ReportExecution(world, a, d, ac, dc, blow, part, damage, absorbed, death, wasIncapacitated);
@@ -112,7 +114,8 @@ public sealed partial class CombatSystem
         Splash(world, d, dc, -toAttacker, total, ac.Fighter!.Unarmed ? -1 : a);
         if (death) Knockdown(world, d, dc, -toAttacker, total, part);
         if (dc.Medical!.Incapacitated) Sound(world, SoundKind.Down, d, a, prev[d].Position, fatal: death);
-        if (death && world.Uniques.RecordOf(table.IdOf(d)) is { } unique) world.Uniques.Died(unique, ac.IsPlayer, dc.Faction);
+        if (death && world.Uniques.RecordOf(table.IdOf(d)) is { } unique)
+            world.Uniques.Died(unique, ac.IsPlayer, dc.Faction, ac.Faction);
         if (part >= 0) ObserveExecution(world, a, d, blow, part, damage, absorbed, -toAttacker, wasIncapacitated);
         if (death) DeathObservers.Report(world, d, table.IdOf(a), DeathSite.Execution);
     }

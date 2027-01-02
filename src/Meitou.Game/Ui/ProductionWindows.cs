@@ -415,9 +415,21 @@ sealed class ProductionWindows(PlayerInterface player)
     /// <summary>
     /// Whether selecting site <paramref name="site"/> opens its window: a rock's natural site, a building site of the viewer's faction, or one marked
     /// for public use (Meitou's, docs/simulation.md "Public use"). Another clan's private one opens only through its Inventory order, which mutual war
-    /// may refuse (the original's owner test, <c>FUN_1405504a0</c>; #2438).
+    /// may refuse (the original's owner test, <c>FUN_1405504a0</c>; #2438). None rented out to another faction as an inn unit, its landlord's own
+    /// included.
     /// </summary>
-    bool OpensOnSelection(string site) => ProductionSystem.IsNatural(site) || IsPlayerSite(site) || IsPublicUse(site);
+    bool OpensOnSelection(string site) =>
+        !RentedToOther(site) && (ProductionSystem.IsNatural(site) || IsPlayerSite(site) || IsPublicUse(site));
+
+    /// <summary>
+    /// Whether the inspected site <paramref name="site"/> is leased to another faction than the viewer's
+    /// (<see cref="Simulation.WorldSnapshot.InspectedInnRental"/>).
+    /// </summary>
+    bool RentedToOther(string site)
+    {
+        var snapshot = player.Session.CurrentSnapshot;
+        return snapshot.InspectedInnRental is { Tenant: >= 0 } rental && rental.Site == site && rental.Tenant != snapshot.Viewer.Faction;
+    }
 
     /// <summary>
     /// Whether site <paramref name="site"/> is accessible to the viewer's faction under <see cref="Simulation.Construction.BuildSite.UseAccess"/>.
@@ -425,16 +437,7 @@ sealed class ProductionWindows(PlayerInterface player)
     bool IsPublicUse(string site)
     {
         var snap = player.Session.CurrentSnapshot;
-        if (snap.Buildings.FirstOrDefault(s => s.Id == site) is not { } b) return false;
-
-        int viewer = snap.Viewer.Faction;
-        return b.UseAccess switch
-        {
-            Data.Gameplay.AccessTier.Public => true,
-            Data.Gameplay.AccessTier.Coalition => DiplomacySection.IsTacticalAlly(snap, viewer, b.Owner),
-            Data.Gameplay.AccessTier.Ally => viewer == b.Owner || DiplomacySection.TreatyOf(snap, viewer, b.Owner) == Data.Gameplay.FactionTreaty.Allied,
-            _ => viewer == b.Owner,
-        };
+        return snap.Buildings.FirstOrDefault(s => s.Id == site) is { } b && DiplomacySection.AllowsAccess(snap, b.UseAccess, b.Owner);
     }
 
     /// <summary>
@@ -1090,11 +1093,6 @@ sealed class ProductionWindows(PlayerInterface player)
     }
 
     /// <summary>
-    /// Miles per hour per world unit per second (the original's 0.22369362: a unit is a metre).
-    /// </summary>
-    internal const float MphPerUnit = 0.22369362f;
-
-    /// <summary>
     /// More of the exe's static colour tags (with MainTag and TitleTag): tooltip texts carry them as text, so they are the tags, not the palette's
     /// colours.
     /// </summary>
@@ -1338,7 +1336,7 @@ sealed class ProductionWindows(PlayerInterface player)
         {
             if (status == "Normal") (status, bad) = TurretStatus(m, gun);
         }
-        else if (m.Power is { } pw) AddPowerLines(m, pw, stats, ref status, ref bad);
+        else if (m.Power is { } pw) AddPowerLines(m, pw, stats, ref status, ref bad, player.SpeedUnit);
 
         // getGUIPower section 6 on the player's machine with a power figure: a consumer's Battery toggle, then Power (FUN_140307bf0).
         if (own && m.Power is { } toggled) AddPowerToggles(m, toggled, stats);
@@ -1417,7 +1415,7 @@ sealed class ProductionWindows(PlayerInterface player)
     /// <summary>
     /// A powered machine's status word (a generator's or battery's) and its power line: the wind speed or a consumer's granted power.
     /// </summary>
-    static void AddPowerLines(MachineSnapshot m, PowerView pw, List<PlayerInterface.HudLine> stats, ref string status, ref bool bad)
+    static void AddPowerLines(MachineSnapshot m, PowerView pw, List<PlayerInterface.HudLine> stats, ref string status, ref bool bad, SpeedUnit unit)
     {
         if (m.Wind is not null || pw.Kind is PowerKind.Generator or PowerKind.Battery)
         {
@@ -1433,7 +1431,7 @@ sealed class ProductionWindows(PlayerInterface player)
         // (BuildingSelection.AddPowerRows).
         if (m.Wind is { } wind)
         {
-            stats.Add(new("Wind Speed", Loc.Tr("{1,num=fix,p=1} mph", wind.Speed * MphPerUnit), PlayerInterface.MainColour,
+            stats.Add(new("Wind Speed", WindUnits.Building(wind.Speed, unit), PlayerInterface.MainColour,
                 Tooltip: "The current wind speed"));
         }
         else if (pw.Kind == PowerKind.Consumer && pw.Demand > 0)
@@ -1856,7 +1854,7 @@ sealed class ProductionWindows(PlayerInterface player)
         if (focus is null || research.Available.FirstOrDefault(r => r.Id == focus) is not { Id: not null } option)
             return;
 
-        DatapanelLines(controls, "ResearchDescriptionPanel1", ResearchDescription(option, research.Rate));
+        DatapanelLines(controls, "ResearchDescriptionPanel1", ResearchDescription(option, research.Rate), DescriptionPerScreen);
 
         if (option.Description.Length > 0 && controls.FirstOrDefault(c => c.Name == "ResearchDescriptionPanel2") is { } text)
         {
@@ -1925,13 +1923,14 @@ sealed class ProductionWindows(PlayerInterface player)
     }
 
     /// <summary>
-    /// A description DatapanelGUI's lines, in its rows (<see cref="DatapanelRows"/>, the default count).
+    /// A DatapanelGUI's lines, in its rows (<see cref="DatapanelRows"/>), <paramref name="perScreen"/> a screen height.
     /// </summary>
-    void DatapanelLines(List<UiControl> controls, string panel, IReadOnlyList<PlayerInterface.HudLine> lines)
+    void DatapanelLines(List<UiControl> controls, string panel, IReadOnlyList<PlayerInterface.HudLine> lines,
+        float perScreen = DatapanelRows.DefaultPerScreen)
     {
         if (controls.FirstOrDefault(c => c.Name == panel) is not { } host) return;
 
-        var rows = DatapanelRows.For(host.Bounds.Height, DatapanelRows.DefaultPerScreen, player.Height);
+        var rows = DatapanelRows.For(host.Bounds.Height, perScreen, player.Height);
         player.AddLines(controls, panel, lines, rows.Pitch, rows: rows);
     }
 
@@ -2012,6 +2011,22 @@ sealed class ProductionWindows(PlayerInterface player)
     string? _craftStation, _craftFocus;
 
     /// <summary>
+    /// The Craft tab's description panels' scroll views (<see cref="ScrollBars.DatapanelView"/> ids, and their bars' prefixes).
+    /// </summary>
+    const string CraftInfoView = "craft-description-1", CraftStatsView = "craft-description-2";
+
+    /// <summary>
+    /// The Craft and Research tabs' description panels' lines per screen height (<c>FUN_1402bf0f0</c> and <c>FUN_14049f5b0</c> hand 54 to their
+    /// DatapanelGUIs' slot 28, <b>Verified</b>, disassembly).
+    /// </summary>
+    const float DescriptionPerScreen = 54;
+
+    /// <summary>
+    /// What the description panels were last filled for: filled for another craft, they show their tops.
+    /// </summary>
+    (string? Site, string? Row, int Queued) _described;
+
+    /// <summary>
     /// The scroll view of the item rows (the DatapanelGUI's own ScrollView in the original, <see cref="ScrollBars.DatapanelView"/>).
     /// </summary>
     const string CraftItemsView = "overview-craft-items";
@@ -2032,23 +2047,25 @@ sealed class ProductionWindows(PlayerInterface player)
     const float CraftItemsPerScreen = 34;
 
     /// <summary>
-    /// The wheel over the item rows scrolls them a row per notch.
+    /// The wheel over the item rows scrolls them a row per notch; over a description panel whose bar shows, 50 pixels a notch, as MyGUI's
+    /// ScrollView (docs/formats/mygui.md "ScrollView").
     /// </summary>
     internal bool CraftWheel(Vector2 p, float steps)
     {
-        if (!player.FaithfulScreens.IsOpen("overview") || player.FaithfulScreens.GetTab("overview", "TabsMain") != CraftTab
-            || !_craftArea.Contains(p.X, p.Y))
-        {
-            return false;
-        }
+        if (!player.FaithfulScreens.IsOpen("overview") || player.FaithfulScreens.GetTab("overview", "TabsMain") != CraftTab) return false;
+
+        var bars = player.ScrollBars;
+        float wheelStep = 50 * player.UiScale;
+        if (bars.ViewWheel(CraftInfoView, p, steps, wheelStep) || bars.ViewWheel(CraftStatsView, p, steps, wheelStep)) return true;
+        if (!_craftArea.Contains(p.X, p.Y)) return false;
 
         player.ScrollBars.ScrollInventory(CraftItemsView, MathF.Sign(steps));
         return true;
     }
 
     /// <summary>
-    /// The crafting benches the tab lists (<see cref="Simulation.WorldSnapshot.CraftStations"/>: the player's faction's, its allies' and those marked
-    /// for public use).
+    /// The crafting benches the tab lists (<see cref="Simulation.WorldSnapshot.CraftStations"/>: those the player's faction may order
+    /// crafts at).
     /// </summary>
     internal List<MachineSnapshot> CraftStations()
     {
@@ -2160,23 +2177,43 @@ sealed class ProductionWindows(PlayerInterface player)
         }
         else ClearQueueScroll();
 
-        // A queued craft under the pointer has its own description (the CraftQueue box's tooltip, FUN_1402be650 -> FUN_1402bcf60).
-        if (controls.LastOrDefault(IsHoveredCraftQueue) is { } over
+        // A queued craft under the pointer has its own description (the CraftQueue box's tooltip, FUN_1402be650 -> FUN_1402bcf60). While a bar's
+        // thumb is dragged it has the mouse, as in MyGUI: no row is hovered.
+        bool dragging = player.ScrollBars.ScrollDrag is not null;
+        if (!dragging && controls.LastOrDefault(IsHoveredCraftQueue) is { } over
             && int.TryParse(over.Name.AsSpan(12), NumberStyles.None, CultureInfo.InvariantCulture, out int hoveredIndex)
             && hoveredIndex < craft.Queue.Count)
         {
             HoverCraftQueue();
+            Describe((_craftStation, null, hoveredIndex));
             QueueDescription(controls, _craftStation, craft, hoveredIndex, options);
             return;
         }
 
-        if (controls.LastOrDefault(IsHoveredCraftRow)?.Action is { } hovered)
+        if (!dragging && controls.LastOrDefault(IsHoveredCraftRow)?.Action is { } hovered)
             HoverCraftRow(hovered[(hovered.IndexOf(':') + 1)..]);
 
         // A row focused earlier may since have been hidden (another save, another bench's options): only a listed row has a description.
-        if (_craftFocus is not { } focus || options.FirstOrDefault(o => o.Key == focus && o.Listed) is not { } option) return;
+        if (_craftFocus is { } focus && options.FirstOrDefault(o => o.Key == focus && o.Listed) is { } option)
+        {
+            Describe((_craftStation, focus, -1));
+            OptionDescription(controls, _craftStation, option);
+            return;
+        }
 
-        OptionDescription(controls, _craftStation, option);
+        Describe(default);
+    }
+
+    /// <summary>
+    /// Shows the description panels' tops when they are filled for another craft than before.
+    /// </summary>
+    void Describe((string? Site, string? Row, int Queued) what)
+    {
+        if (what == _described) return;
+
+        _described = what;
+        player.ScrollBars.ForgetView(CraftInfoView);
+        player.ScrollBars.ForgetView(CraftStatsView);
     }
 
     /// <summary>
@@ -2343,11 +2380,27 @@ sealed class ProductionWindows(PlayerInterface player)
         return (ingredients, rows);
     }
 
+    /// <summary>
+    /// A craft description panel's lines. Both panels are DatapanelGUIs with the scroll flag (<c>FUN_1402bf0f0</c>, <b>Verified</b>, disassembly),
+    /// so the lines scroll once they pass the bottom (<see cref="ScrollBars.DatapanelCanvas"/>).
+    /// </summary>
+    void CraftDescriptionLines(List<UiControl> controls, string panel, string view, IReadOnlyList<PlayerInterface.HudLine> lines)
+    {
+        if (controls.FirstOrDefault(c => c.Name == panel) is not { } host) return;
+
+        var rows = DatapanelRows.For(host.Bounds.Height, DescriptionPerScreen, player.Height);
+        var canvas = player.ScrollBars.DatapanelCanvas(controls, view, host, PlayerInterface.LineTops(rows, lines)[^1]);
+        player.AddLines(controls, panel, lines, rows.Pitch, top: canvas.Y - host.Bounds.Y, view: canvas with { Y = host.Bounds.Y }, rows: rows);
+    }
+
+    /// <summary>
+    /// Both description panels for an ITEMS row (<see cref="BuildCraftOptionLines"/>).
+    /// </summary>
     void OptionDescription(List<UiControl> controls, string site, CraftOptionView option)
     {
         var (first, second) = BuildCraftOptionLines(site, option);
-        DatapanelLines(controls, "QueueDescriptionPanel1", first);
-        DatapanelLines(controls, "QueueDescriptionPanel2", second);
+        CraftDescriptionLines(controls, "QueueDescriptionPanel1", CraftInfoView, first);
+        CraftDescriptionLines(controls, "QueueDescriptionPanel2", CraftStatsView, second);
     }
 
     /// <summary>
@@ -2522,7 +2575,7 @@ sealed class ProductionWindows(PlayerInterface player)
     void QueueDescription(List<UiControl> controls, string site, CraftView craft, int index, IReadOnlyList<CraftOptionView> options)
     {
         var (ingredients, rows) = BuildCraftQueueLines(site, craft, index, options);
-        DatapanelLines(controls, "QueueDescriptionPanel1", ingredients);
-        DatapanelLines(controls, "QueueDescriptionPanel2", rows);
+        CraftDescriptionLines(controls, "QueueDescriptionPanel1", CraftInfoView, ingredients);
+        CraftDescriptionLines(controls, "QueueDescriptionPanel2", CraftStatsView, rows);
     }
 }

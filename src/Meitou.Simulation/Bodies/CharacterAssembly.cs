@@ -91,9 +91,11 @@ sealed class CharacterAssembly(PopulationData data)
             .ToList();
 
         // Its stats follow the level (the grade's quality), not `quality`, which is 100 on saved armour; level 0 is full strength without the
-        // slot rules (docs/game/combat.md "Armour and medical hit").
+        // slot rules (docs/game/combat.md "Armour and medical hit"). MedicalSystem::addArmour (0x140645d30, Verified) insertion-sorts worn armour by
+        // ascending slot (Body 5 before Shirt 8, Legs 6 before Boots 9) so outer pieces absorb before under-layers.
         var armour = worn
             .Select(i => (Data: combat.Armour(i.Record)!, i.Level))
+            .OrderBy(x => x.Data.Slot)
             .Select(x => ArmourPiece.Create(x.Data, ArmourPiece.QualityOf(x.Data, x.Level), ArmourPiece.Graded(x.Data, x.Level)));
 
         // The crossbow: the first CROSSBOW in the weapon sections (back, then hip), its quality the level x 0.01 like a weapon's.
@@ -208,7 +210,8 @@ sealed class CharacterAssembly(PopulationData data)
     /// <summary>
     /// Gives what the character has on (any item outside the main grid and the bag) without a colour the wearer's scheme, which it keeps
     /// (<c>AppearanceBase::createAttachedObject</c>, docs/characters.md "Clothing colours"): the player faction's custom colour when set, else the
-    /// CHARACTER's <c>color</c>, else its current faction's.
+    /// CHARACTER's <c>color</c>, else its current faction's. An item a player set to the faction's colour
+    /// (<see cref="Items.ItemInstance.DyeEnabled"/>) takes the custom one whatever it had: it may have been in a bag when the colour changed.
     /// </summary>
     void Dye(CharacterCold cold, Inventory inventory)
     {
@@ -219,7 +222,7 @@ sealed class CharacterAssembly(PopulationData data)
         if (scheme is null) return;
 
         foreach (var item in inventory.Items)
-            if (item.ColourId.Length == 0 && item.Section != "main") item.ColourId = scheme.StringId;
+            if (item.Section != "main" && (item.ColourId.Length == 0 || custom is not null && item.DyeEnabled == true)) item.ColourId = scheme.StringId;
     }
 
     /// <summary>
@@ -294,6 +297,7 @@ sealed class CharacterAssembly(PopulationData data)
     public void RefreshEquipment(CharacterCold cold)
     {
         if (cold.Inventory is not { } inventory) return;
+        if (cold.BackLoad is not null && !inventory.Items.Exists(i => i.Section == "back" && cold.BackLoad == (i.Record, i.Y))) cold.BackLoad = null;
         var fighter = cold.Fighter is { IsAnimal: true } animal
             ? MakeAnimalFighter((animal.HipWeapon, animal.WeaponDrawn), inventory)
             : FighterOf(data.Db.Find(cold.RecordId), inventory, cold.Medical, cold.Race?.StringId, 0);
@@ -428,6 +432,10 @@ sealed class CharacterAssembly(PopulationData data)
         {
             (cold.Animal, cold.ShownAge, stats.Scale) = (animal, age, age);
             medical.SetAnimalBody(animal.Scale(age), animal.HpMult);
+
+            // Engine: an animal's parts never wear, and nothing takes wear off them again (a bed repairs people), so the wear an older Meitou save
+            // holds for a robot animal is dropped (#4935).
+            foreach (var part in medical.Parts) part.Wear = 0;
         }
         cold.Inventory = inventory ?? data.Items.Build(record, cold.Appearance?.Loadout);
         if (inventory is not null) RepairSavedShackles(cold, inventory);

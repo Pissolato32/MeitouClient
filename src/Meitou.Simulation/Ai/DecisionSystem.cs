@@ -1,4 +1,6 @@
+using System.Numerics;
 using Meitou.Data.Gameplay.Ai;
+using Meitou.Simulation.FirstAid;
 using Meitou.Simulation.Movement;
 using Meitou.Simulation.Player;
 
@@ -488,13 +490,17 @@ public sealed class DecisionSystem
     readonly List<int> _roundSlots = [];
 
     /// <summary>
-    /// One flag per awake slot, written in disjoint blocks before any job contributors run.
+    /// One bit per awake slot. Each worker returns one ordered block of candidates for the job contributors.
     /// </summary>
-    bool[] _roundEligible = [];
+    ulong[] _roundEligible = [];
     /// <summary>
     /// The job contributors whose look round is open (<see cref="BeginRounds"/> to <see cref="EndRounds"/>).
     /// </summary>
     readonly List<ILookRoundSource> _roundSources = [];
+    /// <summary>
+    /// The single-player pass sharing patient health reads, until its end or the first callback that can change health.
+    /// </summary>
+    FirstAidSystem? _checkingMedics;
 
     /// <summary>
     /// Takes the AI's think period (<paramref name="thinkEvery"/>), once when the world is made.
@@ -542,15 +548,19 @@ public sealed class DecisionSystem
         _anyRow = false;
         int every = world.Every(_thinkEvery);
         bool round = world.Settings.Server is not null;
+        BeginMedicChecks(world);
         try
         {
             if (round) BeginRounds(world, every, awake);
+
+            // The input already contains only stepping, awake slots. Orders and jobs can have changed since the workers looked.
             foreach (int i in awake.Span)
             {
-                if (Stepping(world, i) is not { } cold) continue;
+                if (table.Cold(i) is not { } cold) continue;
                 if (Decides(cold) && Saving.OrderSave.Pending(cold)) Saving.OrderSave.Restore(world, i, cold);
                 if (!Concerns(cold)) continue;
-                bool asked = Asked(world, i, cold);
+
+                bool asked = Asked(world, i, cold, every);
                 if (!asked && !Turn(world, i, cold, every)) continue;
 
                 MakeRow(world, i, cold, asked);
@@ -558,8 +568,39 @@ public sealed class DecisionSystem
         }
         finally
         {
+            EndMedicChecks();
             if (round) EndRounds();
         }
+    }
+
+    /// <summary>
+    /// Within each single-player pass the engine checks and assigns tasks without applying treatment or damage. A server has its own look rounds.
+    /// </summary>
+    void BeginMedicChecks(World world)
+    {
+        if (world.Settings.Server is not null) return;
+
+        _checkingMedics = world.SystemOf<FirstAidSystem>();
+        _checkingMedics?.BeginDecisionChecks(world.Characters.HighWater);
+    }
+
+    /// <summary>
+    /// Returns to live health reads. An order can have a custom owner, and starting its front can run several entries in succession.
+    /// </summary>
+    void EndMedicChecks()
+    {
+        _checkingMedics?.EndDecisionChecks();
+        _checkingMedics = null;
+    }
+
+    /// <summary>
+    /// A serial mod task, job or goal callback can change health and ask the finder itself. Drop shared reads before handing it the world.
+    /// The parallel desire filters are pure reads and run as usual.
+    /// </summary>
+    internal Bodies.CharacterLoadedObservers.Setup BeginModAction(World world)
+    {
+        EndMedicChecks();
+        return world.BeginCharacterSetup();
     }
 
     /// <summary>
@@ -606,25 +647,38 @@ public sealed class DecisionSystem
 
         if (_roundSources.Count == 0) return;
 
-        _roundSlots.Clear();
-        if (_roundEligible.Length < awake.Length) Array.Resize(ref _roundEligible, Math.Max(awake.Length, _roundEligible.Length * 2));
+        GatherTurns(world, every, awake);
+        foreach (var round in _roundSources) round.BeginLook(world, _roundSlots);
+    }
 
-        const int block = 64;
-        world.ParallelFor((awake.Length + block - 1) / block, parallelFrom: 2, job =>
+    /// <summary>
+    /// Compacts only the characters the look rounds may ask. The serial look still checks every awake character for off-turn requests.
+    /// </summary>
+    void GatherTurns(World world, int every, ReadOnlyMemory<int> awake)
+    {
+        int blocks = (awake.Length + ColumnBits.Word - 1) / ColumnBits.Word;
+        if (_roundEligible.Length < blocks) Array.Resize(ref _roundEligible, Math.Max(blocks, _roundEligible.Length * 2));
+
+        world.ParallelFor(blocks, parallelFrom: 2, job =>
         {
-            var slots = awake.Span;
-            int end = Math.Min((job + 1) * block, slots.Length);
-            for (int k = job * block; k < end; k++)
+            int start = job * ColumnBits.Word;
+            var slots = awake.Span.Slice(start, Math.Min(ColumnBits.Word, awake.Length - start));
+            ulong bits = 0;
+            for (int k = 0; k < slots.Length; k++)
             {
                 int i = slots[k];
-                _roundEligible[k] = world.ThinkTurn(i, every) && world.Characters.Cold(i) is { } cold && Concerns(cold);
+                if (world.ThinkTurn(i, every) && world.Characters.Cold(i) is { } cold && Concerns(cold)) bits |= 1UL << k;
             }
+
+            _roundEligible[job] = bits;
         });
 
-        for (int k = 0; k < awake.Length; k++)
-            if (_roundEligible[k]) _roundSlots.Add(awake.Span[k]);
-
-        foreach (var round in _roundSources) round.BeginLook(world, _roundSlots);
+        _roundSlots.Clear();
+        for (int job = 0; job < blocks; job++)
+        {
+            for (ulong bits = _roundEligible[job]; bits != 0; bits &= bits - 1)
+                _roundSlots.Add(awake.Span[job * ColumnBits.Word + BitOperations.TrailingZeroCount(bits)]);
+        }
     }
 
     /// <summary>
@@ -643,9 +697,9 @@ public sealed class DecisionSystem
     /// </summary>
     static bool Concerns(CharacterCold cold)
     {
-        if (!TakesOrders(cold)) return false;
+        if (!Decides(cold) && !Ai.OrderStep.Concerns(cold) && cold.Jobs.Count == 0) return false;
 
-        return Decides(cold) || Ai.OrderStep.Concerns(cold) || cold.Jobs.Count > 0;
+        return TakesOrders(cold);
     }
 
     /// <summary>
@@ -658,14 +712,14 @@ public sealed class DecisionSystem
     /// Whether the chooser is asked for the character outside its think's turn, as the original's update replans: its replan bit or its mind's, an
     /// order that held it, the plan step on a running follow (<see cref="FollowDefence.Due"/>), the end of the jobs' wait after an inventory window
     /// closed (<see cref="InventoryPause.WaitOver"/>), the order step's own asks
-    /// (<see cref="Ai.OrderStep.Asks"/>).
+    /// (<see cref="Ai.OrderStep.Asks"/>), a front that leaves at this update (<see cref="PlayerOrders.PopsNow"/>).
     /// </summary>
-    static bool Asked(World world, int slot, CharacterCold cold)
+    static bool Asked(World world, int slot, CharacterCold cold, int every)
     {
         if (cold.OrderWins || NeedsReplan(cold)) return true;
         if (FollowDefence.Due(world, slot, cold) || InventoryPause.WaitOver(world, cold)) return true;
 
-        return Ai.OrderStep.Asks(world, slot, cold, paused: false);
+        return Ai.OrderStep.Asks(world, slot, cold) || PlayerOrders.PopsNow(world, slot, world.ThinkTurn(slot, every));
     }
 
     /// <summary>
@@ -892,6 +946,22 @@ public sealed class DecisionSystem
             return;
         }
 
+        BeginMedicChecks(world);
+        try
+        {
+            StartPicks(world);
+        }
+        finally
+        {
+            EndMedicChecks();
+        }
+    }
+
+    /// <summary>
+    /// Rechecks and starts this tick's picks in slot order.
+    /// </summary>
+    void StartPicks(World world)
+    {
         var table = world.Characters;
         for (int i = 0; i < table.HighWater; i++)
         {
@@ -962,7 +1032,12 @@ public sealed class DecisionSystem
                 continue;
             }
 
-            if (!check.Running) source.Start(world, slot);
+            if (!check.Running)
+            {
+                EndMedicChecks();
+                source.Start(world, slot);
+            }
+
             return k;
         }
 
@@ -983,7 +1058,7 @@ public sealed class DecisionSystem
     /// Starts second-list entry <paramref name="k"/> after asking it again next to its start; nothing when it runs already. False when it is gone
     /// or can no longer run.
     /// </summary>
-    static bool StartSecond(World world, int slot, int k)
+    bool StartSecond(World world, int slot, int k)
     {
         var list = world.Characters.Cold(slot)!.SecondList;
         if ((uint)k >= (uint)list.Count) return false;
@@ -991,7 +1066,12 @@ public sealed class DecisionSystem
         var check = PlayerOrders.SecondCheck(world, slot, list[k]);
         if (!check.Can) return false;
 
-        if (!check.Running) PlayerOrders.StartSecond(world, slot, list[k]);
+        if (!check.Running)
+        {
+            EndMedicChecks();
+            PlayerOrders.StartSecond(world, slot, list[k]);
+        }
+
         return true;
     }
 
@@ -1122,7 +1202,7 @@ public sealed class DecisionSystem
     /// <summary>
     /// Whether the order step is asked between ticks: the replan bit, or a front not tried yet or whose task ended.
     /// </summary>
-    static bool PausedDue(World world, int slot, CharacterCold cold) => cold.Replan || Ai.OrderStep.Asks(world, slot, cold, paused: true);
+    static bool PausedDue(World world, int slot, CharacterCold cold) => cold.Replan || Ai.OrderStep.Asks(world, slot, cold);
 
     /// <summary>
     /// The order step run serially: its pops (<see cref="PlayerOrders.Prepare"/>), then the order sources in order, the first that can run started
@@ -1222,7 +1302,7 @@ public sealed class DecisionSystem
                     if (!primaryUrgent && !AnyUrgent(extras, world, slot, k)) continue;
                 }
 
-                var check = Check(world, slot, cold, k, primaryUrgent, out var winner);
+                var check = Check(world, slot, cold, k, primary, extras, primaryUrgent, out var winner);
                 if (owner.Tracing)
                 {
                     string verdict = check.Can ? check.Running ? "runs" : "starts" : check.Why ?? "cannot run";
@@ -1257,6 +1337,18 @@ public sealed class DecisionSystem
             var primary = owner._jobs.GetValueOrDefault(type);
             var extras = owner._extraJobs.GetValueOrDefault(type);
             if (primary is null && extras is null) return DecisionCheck.No("no contributor");
+
+            return Check(world, slot, cold, k, primary, extras, primaryUrgent, out winner);
+        }
+
+        /// <summary>
+        /// Runs the checks with the contributors already resolved by the job list walk.
+        /// </summary>
+        DecisionCheck Check(World world, int slot, CharacterCold cold, int k, IJobSource? primary, List<IJobSource>? extras,
+            bool primaryUrgent, out IJobSource? winner)
+        {
+            winner = null;
+            var type = cold.Jobs[k].Type;
             if (!Production.PermaJobs.SwitchLets(world, cold, type)) return DecisionCheck.No("jobs switch off");
             if (!TaskStart.Eligible(world, cold, type)) return DecisionCheck.No("not in its repertoire");
             if (ListTests.JobSkipped(world, slot, cold.Jobs[k], out var why)) return DecisionCheck.No(why);

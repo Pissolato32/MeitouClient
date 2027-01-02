@@ -84,7 +84,7 @@ static class ClanDissolution
         string name = ClanMembership.FactionLabel(data, clan);
         int ruined = DissolveCore(world, data, clan);
 
-        world.PostAll(Loc.Tr("The clan {1} is no more. What it owned lies abandoned for anyone to claim.", name));
+        world.PostAll(Loc.Tr("The faction {1} is no more. What it owned lies abandoned for anyone to claim.", name));
         world.Events.Line(world, "relations", $"{name} ({clan.Index}) dissolved: nobody is left in it; {ruined} building(s) ruined");
     }
 
@@ -119,6 +119,7 @@ static class ClanDissolution
         world.Players.InnRentals.Dissolving(world, clan.Index);
         world.Players.Reclaims.Dissolving(data, clan.Index);
         world.SystemOf<Dialogue.DialogueSystem>()?.Memory.DropFaction(clan.Ordinal);
+        world.Projects.ClanDissolved(data, clan);
         return RuinBuildings(world, clan.Index);
     }
 

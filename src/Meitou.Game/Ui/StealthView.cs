@@ -124,6 +124,11 @@ sealed class StealthView(PlayerInterface player)
     const string SelectorsColour = OtherSelectors.Colour;
 
     /// <summary>
+    /// The most of a faction's players another clan's tag names before it only counts the rest (one more is still named).
+    /// </summary>
+    const int TagPlayers = 3;
+
+    /// <summary>
     /// The colour of the "[disconnected]" line under another player's character whose faction nobody plays now.
     /// </summary>
     const string DisconnectedColour = "0.6 0.6 0.6";
@@ -288,7 +293,7 @@ sealed class StealthView(PlayerInterface player)
             bool defaultVisible = own
                 ? c.IsPlayer && c.Name.Length > 0 && (speaking || player.ShowNames)
                 : rangeAlpha > 0f;
-            bool visible = ResolveTag(c, own, defaultVisible, out var over);
+            bool visible = ResolveTag(c, anchor, feet, own, defaultVisible, out var over);
             if (!visible)
             {
                 if (own && c.Stealth is { } stealth && over?.Visible != false)
@@ -348,14 +353,17 @@ sealed class StealthView(PlayerInterface player)
         bool speaking = player.Voice.IsCharacterSpeaking(c.Id);
         bool defaultVisible = c.IsPlayer && c.Name.Length > 0 && (own || !NameHidden(c.Faction))
             && (speaking || (player.ShowNames && (own || player.Viewer.Mode == PlayerMode.FreeClans && player.PlayerTagRange > 0 && OthersTagShown(feet))));
-        return ResolveTag(c, own, defaultVisible, out over);
+        return ResolveTag(c, c, feet, own, defaultVisible, out over);
     }
 
     /// <summary>
-    /// Resolves any mod override on top of <paramref name="defaultVisible"/>.
+    /// Apply camera visibility to other clans' tags, including speakers and fading names, before extensions get their say.
     /// </summary>
-    bool ResolveTag(CharacterSnapshot c, bool own, bool defaultVisible, out UiNameTagOverride? over)
+    bool ResolveTag(CharacterSnapshot c, CharacterSnapshot anchor, Vector3 feet, bool own, bool defaultVisible, out UiNameTagOverride? over)
     {
+        if (defaultVisible && !own && player.PlaysOnServer && player.HideObscuredPlayerTags)
+            defaultVisible = !TagObscured(anchor, feet);
+
         if (!player.HasModNameTags)
         {
             over = null;
@@ -367,6 +375,19 @@ sealed class StealthView(PlayerInterface player)
         var ctx = new UiNameTagContext(c, defaultVisible, own, player.ShowNames, defaultVisible, shown, null, null, null);
         over = player.ModNameTag(in ctx);
         return over?.Visible ?? defaultVisible;
+    }
+
+    /// <summary>
+    /// Check the carrier's head for the whole stack. The text anchor sits above the head and can clear a wall that hides the character.
+    /// </summary>
+    bool TagObscured(CharacterSnapshot anchor, Vector3 feet)
+    {
+        if (HiddenInWorld?.Invoke(anchor.Id) == true) return true;
+
+        var target = DrawnHead?.Invoke(anchor.Id) ?? TagAnchor(anchor, feet);
+        var offset = target - player.Eye;
+        float distance = offset.Length();
+        return distance > 0 && player.Obscured((player.Eye, offset / distance), distance, drawn: true, limitToTarget: true);
     }
 
     /// <summary>
@@ -646,8 +667,9 @@ sealed class StealthView(PlayerInterface player)
     }
 
     /// <summary>
-    /// The full subtitle lines before placement. Own characters list other selectors, other clans list players and the faction tag.
-    /// Hovering adds the disconnected status when no player of that clan is connected (docs/simulation.md "Logging off").
+    /// The full subtitle lines before placement. Own characters list other selectors, other clans list players and the faction tag: the first
+    /// <see cref="TagPlayers"/> of them and how many more there are, all of them on hover. Hovering adds the disconnected status when no player
+    /// of that clan is connected (docs/simulation.md "Logging off").
     /// </summary>
     List<(string Text, string Colour, float? SpeakingLevel)> Subtitles(CharacterSnapshot c, UiNameTagOverride? over = null)
     {
@@ -668,7 +690,8 @@ sealed class StealthView(PlayerInterface player)
         }
 
         // Multi-player factions lead with their 3-letter faction tag; a lone player shows only their name.
-        var (names, count, connected) = FactionPlayers(c.Faction);
+        bool pointed = c.Id == player.Session.Pointed;
+        var (names, count, connected) = FactionPlayers(c.Faction, pointed ? int.MaxValue : TagPlayers);
         if (count >= 1)
         {
             string colour = _multiplayer is null ? SelectorsColour : FormatRgb(MultiplayerNameTags.Colour(c.Faction));
@@ -676,16 +699,16 @@ sealed class StealthView(PlayerInterface player)
             if (tag.Length > 0) lines.Add((Loc.Tr("[{1}] {2}", tag, names), colour, null));
             else lines.Add((names, colour, null));
         }
-        if (!connected && c.Id == player.Session.Pointed) lines.Add(("[" + Loc.Tr("disconnected") + "]", DisconnectedColour, null));
+        if (!connected && pointed) lines.Add(("[" + Loc.Tr("disconnected") + "]", DisconnectedColour, null));
 
         return lines;
     }
 
     /// <summary>
     /// The names of the players who play <paramref name="faction"/> (<see cref="WorldSnapshot.Players"/>, the server's seat left out), joined by
-    /// commas, how many there are, and whether any of them is connected.
+    /// commas, how many there are, and whether any of them is connected. More than <paramref name="most"/> end in how many are left out ("+7").
     /// </summary>
-    internal (string Names, int Count, bool Connected) FactionPlayers(int faction)
+    internal (string Names, int Count, bool Connected) FactionPlayers(int faction, int most = int.MaxValue)
     {
         List<string>? names = null;
         bool connected = false;
@@ -700,7 +723,11 @@ sealed class StealthView(PlayerInterface player)
             names.Add(seat.Name);
         }
 
-        return (names is null ? "" : string.Join(", ", names), names?.Count ?? 0, connected);
+        if (names is null) return ("", 0, connected);
+
+        // A "+1" would take the place of the one name it leaves out.
+        string joined = names.Count - most <= 1 ? string.Join(", ", names) : $"{string.Join(", ", names.Take(most))} +{names.Count - most}";
+        return (joined, names.Count, connected);
     }
 
     /// <summary>

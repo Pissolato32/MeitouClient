@@ -19,6 +19,12 @@ internal sealed class MeitouContextMenu
     const float OpenDuration = 0.14f;
 
     /// <summary>
+    /// The last row index that adds to the slide-in stagger: later rows move with it. A row's progress is the open progress x 1.45 less 0.08 per
+    /// index, so past index 5 it would still be short of 1 when the opening ends and the row would stay faded and shifted left.
+    /// </summary>
+    const int LastStaggeredRow = 5;
+
+    /// <summary>
     /// Open animation progress (<c>0..1</c>).
     /// </summary>
     float _openProgress;
@@ -134,12 +140,17 @@ internal sealed class MeitouContextMenu
 
         string verbPrefix = prefix + "verb-";
         string chancePrefix = prefix + "chance-";
+        string sepName = prefix + "sep";
         int verbIndex = 0;
 
         for (int i = 0; i < controls.Count; i++)
         {
             var c = controls[i];
-            if (c.Name.StartsWith(verbPrefix, StringComparison.Ordinal))
+            if (c.Name == sepName)
+            {
+                canvas.Rule(c.Bounds.X, c.Bounds.Y, c.Bounds.Width);
+            }
+            else if (c.Name.StartsWith(verbPrefix, StringComparison.Ordinal))
             {
                 if (DrawVerbButton(canvas, c, ptr, verbIndex++, s)) hoveredNow = c.Name;
             }
@@ -164,7 +175,7 @@ internal sealed class MeitouContextMenu
     bool DrawVerbButton(KitCanvas canvas, UiControl c, Vector2 ptr, int verbIndex, float s)
     {
         var atlas = canvas.Renderer.Atlas;
-        float rowT = Math.Clamp((_openProgress * 1.45f) - verbIndex * 0.08f, 0f, 1f);
+        float rowT = Math.Clamp((_openProgress * 1.45f) - Math.Min(verbIndex, LastStaggeredRow) * 0.08f, 0f, 1f);
         float rowEase = 1f - MathF.Pow(1f - rowT, 3f);
         bool hov = c.Bounds.Contains(ptr.X, ptr.Y);
         float slideX = (1f - rowEase) * -12f * s;

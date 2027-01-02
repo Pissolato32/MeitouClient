@@ -15,6 +15,19 @@ static class GiShaders
     internal static string F(float v) => v.ToString("0.0########", System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>
+    /// Octahedral mapping about y: the upper hemisphere in the inner diamond.
+    /// </summary>
+    internal const string OctEncode = """
+        vec2 giOct(vec3 d)
+        {
+            d /= abs(d.x) + abs(d.y) + abs(d.z);
+            vec2 p = d.xz;
+            if (d.y < 0.0) p = (1.0 - abs(p.yx)) * vec2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+            return p;
+        }
+        """;
+
+    /// <summary>
     /// The direction of an octahedral position (<c>giOct</c>); the surface target stores the normal so.
     /// </summary>
     internal const string OctDirection = """
@@ -93,14 +106,7 @@ static class GiShaders
         const int GI_N = {{GiProbes.Columns}}, GI_NY = {{GiProbes.Layers}}, GI_IRR = {{GiProbes.IrradianceTexels}}, GI_DIST = {{GiProbes.DistanceTexels}}, GI_GRIDS = {{GiProbes.Grids}};
         {{GridLookup}}
         const float GI_MIN_WEIGHT = 0.02;   // the smallest trilinear weight a probe is read at
-        // Octahedral mapping about y: the upper hemisphere in the inner diamond.
-        vec2 giOct(vec3 d)
-        {
-            d /= abs(d.x) + abs(d.y) + abs(d.z);
-            vec2 p = d.xz;
-            if (d.y < 0.0) p = (1.0 - abs(p.yx)) * vec2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
-            return p;
-        }
+        {{OctEncode}}
         {{OctDirection}}
         // A probe's tile: x its toroidal column, y (cascade · N + toroidal row) · layers + layer; inner texels plus a border of one.
         // oct: the direction's octahedral position in 0..1 (giOct · 0.5 + 0.5); invSize: 1 / the atlas's size.
@@ -421,9 +427,66 @@ static class GiShaders
     /// <summary>
     /// What a ray finds at its hit, its textures read at mip <paramref name="lod"/>: the probes want a coarse one, a reflection a fine one.
     /// A <paramref name="bounce"/> (the GI's rays, not a reflection) scales the hit's sun and lamps by the bounce intensity row
-    /// (<c>sunLight.w</c>) and its colour's saturation by the bounce saturation row (<c>extra.z</c>).
+    /// (<c>sunLight.w</c>) and its colour's saturation by the bounce saturation row (<c>extra.z</c>). When <paramref name="sunMap"/> is true,
+    /// direct sun visibility at outdoor hits within volume coverage is sampled from <c>uShadowSunMap</c> (<see cref="TracedSunVolume"/>),
+    /// falling back to a secondary sun ray indoors or outside coverage.
     /// </summary>
-    internal static string HitShadeAt(string lod, bool bounce = false) => $$"""
+    internal static string HitShadeAt(string lod, bool bounce = false, bool sunMap = false)
+    {
+        string sunTerm = sunMap ? $$"""
+            if (nl > 0.0)
+            {
+                float sunLit = -1.0;
+                if (!HIT_INTERIOR)
+                {
+                    vec3 sp = hit + shadowN * (0.5 + t * 0.001) + l * 2.0 - sunMapOrigin.xyz;
+                    ivec2 sz = textureSize(uShadowSunMap, 0).xy;
+                    for (int layer = 0; layer < 3; layer++)
+                    {
+                        vec3 c = (sunMapTile[layer] * vec4(sp, 1.0)).xyz;
+                        vec2 f = c.xy * vec2(sz) - 0.5;
+                        ivec2 i = ivec2(floor(f));
+                        if (i.x < 0 || i.y < 0 || i.x >= sz.x - 1 || i.y >= sz.y - 1) continue;
+                        vec2 a = f - vec2(i);
+                        float reach = c.z - sunMapTexels[layer] * 1.5;
+                        vec4 lit = vec4(
+                            texelFetch(uShadowSunMap, ivec3(i, layer), 0).r >= reach ? 1.0 : 0.0,
+                            texelFetch(uShadowSunMap, ivec3(i + ivec2(1, 0), layer), 0).r >= reach ? 1.0 : 0.0,
+                            texelFetch(uShadowSunMap, ivec3(i + ivec2(0, 1), layer), 0).r >= reach ? 1.0 : 0.0,
+                            texelFetch(uShadowSunMap, ivec3(i + ivec2(1, 1), layer), 0).r >= reach ? 1.0 : 0.0);
+                        sunLit = mix(mix(lit.x, lit.y, a.x), mix(lit.z, lit.w, a.x), a.y);
+                        break;
+                    }
+                }
+                if (sunLit < 0.0)
+                {
+                    rayQueryEXT shadow;
+                    rayQueryInitializeEXT(shadow, uScene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullBackFacingTrianglesEXT, {{TracedSunShaders.GiMask}},
+                        hit - origin.xyz + shadowN * (0.5 + t * 0.001), 0.0, l, 1e5);
+                    TRACE(shadow)
+                    sunLit = rayQueryGetIntersectionTypeEXT(shadow, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
+                    if (sunLit > 0.0) sunLit *= SUN_MOVER_SHADOW(hit, shadowN, l);
+                }
+                if (sunLit > 0.0)
+                    sun = sunLit * {{F(MathF.PI * (1 - Meitou.Data.World.KenshiLighting.DielectricSpecular))}} * nl * sunLight.rgb * amHit.a * 2.0;
+            }
+            """ : $$"""
+            if (nl > 0.0)
+            {
+                bool sunClear;
+                {
+                    rayQueryEXT shadow;
+                    rayQueryInitializeEXT(shadow, uScene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullBackFacingTrianglesEXT, {{TracedSunShaders.GiMask}},
+                        hit - origin.xyz + shadowN * (0.5 + t * 0.001), 0.0, l, 1e5);
+                    TRACE(shadow)
+                    sunClear = rayQueryGetIntersectionTypeEXT(shadow, true) == gl_RayQueryCommittedIntersectionNoneEXT;
+                }
+                if (sunClear)
+                    sun = {{F(MathF.PI * (1 - Meitou.Data.World.KenshiLighting.DielectricSpecular))}} * nl * sunLight.rgb * amHit.a * 2.0;
+                if (sun.r + sun.g + sun.b > 0.0) sun *= SUN_MOVER_SHADOW(hit, shadowN, l);
+            }
+            """;
+        return $$"""
             uvec3 tri = Triangle(offsetBy(g.indices, uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true)) * 12u)).v;
             vec3 a = Position(offsetBy(g.vertices, tri.x * g.stride)).v;
             vec3 b = Position(offsetBy(g.vertices, tri.y * g.stride)).v;
@@ -451,21 +514,16 @@ static class GiShaders
             vec4 amHit = ambientMap(hit);
             vec3 l = lightDir.xyz;
             float nl = max(dot(n, l), 0.0);
-            vec3 sun = vec3(0.0);
-            if (nl > 0.0)
+            vec3 shadowN = n;
+            // Cut-out foliage leaves transmit direct sunlight through their sunlit upper face when hit from underneath, so sunlit canopies bounce
+            // leaf-tinted light onto trunks and ground below instead of acting as opaque black slabs.
+            if (nl <= 0.0 && g.kind == {{GeometryRecord.Foliage}}u && g.alphaThreshold > 0.0)
             {
-                bool sunClear;
-                {
-                    rayQueryEXT shadow;
-                    rayQueryInitializeEXT(shadow, uScene, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullBackFacingTrianglesEXT, {{TracedSunShaders.GiMask}},
-                        hit - origin.xyz + n * (0.5 + t * 0.001), 0.0, l, 1e5);
-                    TRACE(shadow)
-                    sunClear = rayQueryGetIntersectionTypeEXT(shadow, true) == gl_RayQueryCommittedIntersectionNoneEXT;
-                }
-                if (sunClear)
-                    sun = {{F(MathF.PI * (1 - Meitou.Data.World.KenshiLighting.DielectricSpecular))}} * nl * sunLight.rgb * amHit.a * 2.0;
-                if (sun.r + sun.g + sun.b > 0.0) sun *= SUN_MOVER_SHADOW(hit, n, l);
+                nl = max(dot(-n, l), 0.0) * 0.45;
+                shadowN = -n;
             }
+            vec3 sun = vec3(0.0);
+            {{sunTerm}}
             vec4 bounce = giIrradiance(hit, n, -dir, HIT_INTERIOR);
             vec3 ambient = giHitAmbient(skyIrradiance(n) * {{F(1 - Meitou.Data.World.KenshiLighting.DielectricSpecular)}} * amHit.rgb * env, bounce, HIT_INTERIOR);
             // The lamps around the hit; indoor sources are visibility-tested so occluded lamp light cannot bounce through walls.
@@ -473,6 +531,7 @@ static class GiShaders
             if (uLightGrid.w > 0.5) lampLight(hit, n, -dir, 1.0, 1.0, lamps, lampSpecular);
             {{(bounce ? "colour = giBounceColour(colour, extra.z);" : "")}}
         """;
+    }
 
     /// <summary>
     /// The extensions of a shader that traces rays and reads hit records.
@@ -636,7 +695,10 @@ static class GiShaders
             int record = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true) + rayQueryGetIntersectionGeometryIndexEXT(rq, true);
             Geometry g = geometries[record];
             // The back of an object is inside it (dark; the blend counts these). Foliage is open and double-sided: its back is a surface.
-            if (!rayQueryGetIntersectionFrontFaceEXT(rq, true) && g.kind != {{GeometryRecord.Foliage}}u)
+            // Outdoor cascade probes (c < GI_ROOM) hitting interior surfaces are trapped inside a room: mark them negative as well so ProbeBlend
+            // invalidates them instead of leaking indoor lamp light out through walls and roofs into outdoor surfaces or GiCache miss rays.
+            if ((!rayQueryGetIntersectionFrontFaceEXT(rq, true) && g.kind != {{GeometryRecord.Foliage}}u)
+                || (c < {{GiProbes.RoomGrid}} && (g.interior & 1u) != 0u))
             {
                 rays[slot] = vec4(0.0, 0.0, 0.0, -0.2 * t);
                 return;
@@ -746,8 +808,11 @@ static class GiShaders
             barrier();
             if (id == 0u) positions[stateSlot] = vec4(world, sNear != 0u ? 1.0 : 2.0);
             bool valid = float(sBack) < 0.25 * float(count);
-            // A hidden probe (bit 31) is updated every rayLength.w-th round: the hysteresis of that many updates in one.
-            float hysteresis = sMoved ? 0.0 : ((entry >> 31) != 0u ? pow(uGiParams.w, rayLength.w) : (entry >> 30 & 1u) != 0u ? pow(uGiParams.w, extra.y) : uGiParams.w);
+            // A hidden probe (bit 31) is updated every rayLength.w-th round: the hysteresis of that many updates in one. Guard pow against 0 (undefined in GLSL/MSL).
+            // Distance moments and validity depend on geometry rather than sun/sky light, so keep their temporal smoothing during lighting jumps.
+            float baseH = uGiParams.w;
+            float hysteresis = sMoved || baseH <= 0.0 ? 0.0 : ((entry >> 31) != 0u ? pow(baseH, rayLength.w) : (entry >> 30 & 1u) != 0u ? pow(baseH, extra.y) : baseH);
+            float distHysteresis = sMoved ? 0.0 : max(hysteresis, 0.85);
             ivec2 tileIndex = ivec2(colX, (c * GI_N + colZ) * GI_NY + layer);
             float maxDistance = g1.z;
 
@@ -766,7 +831,7 @@ static class GiShaders
                 }
                 vec3 value = total > 1e-4 ? giEncode(sum / total) : vec3(0.0);
                 vec4 old = imageLoad(uIrradiance, irrOrigin + src);
-                vec4 blended = mix(vec4(value, valid ? 1.0 : 0.0), old, hysteresis);
+                vec4 blended = vec4(mix(value, old.rgb, hysteresis), mix(valid ? 1.0 : 0.0, old.a, distHysteresis));
                 if (!valid && blended.a < 0.001) blended.a = 0.0;
                 sIrradiance[t] = blended;
             }
@@ -791,7 +856,7 @@ static class GiShaders
                 }
                 vec2 value = total > 1e-4 ? sum / total : vec2(1.0);
                 vec2 old = imageLoad(uDistance, distOrigin + src).rg;
-                sDistance[t] = mix(value, old, hysteresis);
+                sDistance[t] = mix(value, old, distHysteresis);
             }
             barrier();
 

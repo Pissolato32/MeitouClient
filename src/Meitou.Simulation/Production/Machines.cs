@@ -218,6 +218,11 @@ public sealed class FarmState(int plants)
 public sealed class CraftJob(CraftRecipe recipe)
 {
     /// <summary>
+    /// The immutable bill and settlement counts at the last latch check. A queue edit can replace the bill without changing either count.
+    /// </summary>
+    (CraftBill? Bill, IReadOnlyDictionary<string, int>? Totals, IReadOnlyDictionary<string, int>? Graded) _checkedStock;
+
+    /// <summary>
     /// The recipe of the craft.
     /// </summary>
     public CraftRecipe Recipe { get; } = recipe;
@@ -247,6 +252,22 @@ public sealed class CraftJob(CraftRecipe recipe)
     /// The save's <c>crit</c>: 2 not rolled yet, 1 a critical, 0 none (<b>Observed</b>, <c>CraftingBuilding::vfunc_17</c>).
     /// </summary>
     public byte Critical { get; set; } = 2;
+
+    /// <summary>
+    /// Updates a stock-target bill only when its settings or its settlement's published quantities changed. Returns whether its latch changed.
+    /// </summary>
+    internal bool UpdateStock(CraftStock stock)
+    {
+        if (Bill is not { Settings.StockTarget: not null } bill) return false;
+        if (ReferenceEquals(bill, _checkedStock.Bill) && stock.Totals == _checkedStock.Totals && stock.GradedTotals == _checkedStock.Graded)
+            return false;
+
+        int current = CraftBillSettings.CountStock(stock.Totals, stock.GradedTotals, Option.Kind, Option.Item, Option.Level, bill.Settings);
+        Bill = bill.WithStock(current);
+        _checkedStock = (Bill, stock.Totals, stock.GradedTotals);
+
+        return !ReferenceEquals(Bill, bill);
+    }
 }
 
 /// <summary>
@@ -268,6 +289,11 @@ public sealed class CraftState
     /// Published settlement inventory for bill ingredient and stock counts.
     /// </summary>
     internal IReadOnlyDictionary<string, int> BillStock { get; set; } = new Dictionary<string, int>();
+
+    /// <summary>
+    /// Published settlement graded gear counts, keyed by <see cref="CraftStock.GradeKey"/>.
+    /// </summary>
+    internal IReadOnlyDictionary<string, int> GradedBillStock { get; set; } = new Dictionary<string, int>();
     /// <summary>
     /// Changes when jobs are added, removed or reordered, even when their recipes are identical. Not saved; guards a pending UI drag.
     /// </summary>
@@ -453,15 +479,29 @@ public sealed class Machine : IPowerDraw
         !input.Idle && (unstocked ? input.Rate > 0 && input.Count == 0 : input.Count < input.Recipe.Capacity);
 
     /// <summary>
+    /// Whether <paramref name="input"/> is spent (<c>FUN_140298b70</c>, <b>Verified</b>): rated, holds no item and its level is 0.001 or less.
+    /// </summary>
+    public static bool IsEmptyInput(InputSlot input) => input.Rate > 0 && input.Count == 0 && input.Level <= 0.001f;
+
+    /// <summary>
+    /// Whether a farm's crop is ripe or dead with plants left to harvest or clear: the operator works it without water (the farm's slot 149
+    /// <c>FUN_1400df280</c> and <c>dontNeedWorkRightNow</c> <c>FUN_1400f6e00</c>, <b>Verified</b>). False for any other machine.
+    /// </summary>
+    public bool CropDue =>
+        Farm is { } f && f.Harvested < f.Plants.Length && (f.Growth >= 1 || f.Death >= Data.Farm!.DeathThreshold);
+
+    /// <summary>
     /// <c>machineHasEmptyInputs</c> (slot 149 <c>FUN_140298b70</c>, <b>Verified</b>): some rated input holds no item and its level is spent (0.001
-    /// or less).
+    /// or less). A farm's own (<c>FUN_1400df280</c>, <b>Verified</b>) is false while its crop is due (<see cref="CropDue"/>).
     /// </summary>
     public bool HasEmptyInputs
     {
         get
         {
+            if (CropDue) return false;
+
             foreach (var input in Inputs)
-                if (input.Rate > 0 && input.Count == 0 && input.Level <= 0.001f) return true;
+                if (IsEmptyInput(input)) return true;
             return false;
         }
     }
@@ -479,7 +519,21 @@ public sealed class Machine : IPowerDraw
     /// <summary>
     /// Characters working it this tick (derived; not saved, not hashed).
     /// </summary>
-    public int Operators { get; set; }
+    public int Operators
+    {
+        get;
+        set
+        {
+            field = value;
+            if (value != 0) EmptyBedWorked?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// An empty skeleton bed must still override a worker count assigned independently of its sleepers, including a direct mod edit.
+    /// </summary>
+    internal Action? EmptyBedWorked { get; set; }
+
     /// <summary>
     /// The farm operators' effective Farming levels divided by 100, summed this tick for its panel. Derived; not saved or hashed.
     /// </summary>
@@ -506,7 +560,22 @@ public sealed class Machine : IPowerDraw
     /// <summary>
     /// The share of <see cref="Demand"/> the grid granted (see <see cref="Demand"/>).
     /// </summary>
-    public float Granted { get; set; }
+    public float Granted { get; set => SetBatteryValue(ref field, value); }
+
+    /// <summary>
+    /// The bank integrating this battery's last grant. Null outside a grid and on every other kind of machine.
+    /// </summary>
+    internal BatteryBank? Bank { get; set; }
+
+    /// <summary>
+    /// Wakes the grid's batteries on a change, including direct edits from code mods.
+    /// </summary>
+    void SetBatteryValue(ref float current, float value)
+    {
+        if (current != value) Bank?.Invalidate();
+        current = value;
+    }
+
     /// <summary>
     /// A generator's load (<c>vfunc_167</c>): the share of its output the grid uses; fuel burns at this rate.
     /// </summary>
@@ -514,7 +583,7 @@ public sealed class Machine : IPowerDraw
     /// <summary>
     /// A battery's store in seconds at its rate (the save's <c>batterycharge</c>).
     /// </summary>
-    public float Charge { get; set; }
+    public float Charge { get; set => SetBatteryValue(ref field, value); }
     /// <summary>
     /// A battery's town grid this tick (the town's power object, slot 0x268): whether there is one, and whether its batteries charged (+0x488) or
     /// drained (+0x484) overall, which the battery's header word reads (<c>FUN_140300b40</c>). Derived each tick; not saved, not hashed.
@@ -536,7 +605,7 @@ public sealed class Machine : IPowerDraw
     /// <summary>
     /// A battery's capacity now (data + research), for the view.
     /// </summary>
-    public float Store { get; set; }
+    public float Store { get; set => SetBatteryValue(ref field, value); }
     /// <summary>
     /// A generator's or battery's rated output (<c>UseableStuff::getMaxPower</c> <c>FUN_1402976a0</c>: <c>power output</c> + the research
     /// increase, no health), for its panel's bars. Derived each tick; not saved, not hashed.
@@ -610,7 +679,7 @@ public sealed class Machine : IPowerDraw
     /// Building health, a factor of its work (the exe's slot 109, <c>FUN_140296e00</c>): construction progress / target capped at 1 (1 for a rock or
     /// a target of 0), and the research production multiplier. Derived each tick; not saved, not hashed.
     /// </summary>
-    public float Health { get; set; } = 1;
+    public float Health { get; set => SetBatteryValue(ref field, value); } = 1;
     /// <summary>
     /// Building slot 59 (<c>isIndoors</c>) is set and it is not under the open sky: its record is <c>is interior furniture</c> and it stands in a
     /// building, not on an open roof (<c>BuildSite.Outside</c>; a farm's crop match reads slot 59 alone); and slot 164: it works now
@@ -674,7 +743,8 @@ public sealed class Machine : IPowerDraw
     /// </summary>
     public bool Closed => Burning && Data.IsFurnace;
     /// <summary>
-    /// An item furnace's grid metal (<see cref="ProductionSystem.FurnaceMetal"/>), for its panel; derived each tick, not saved, not hashed.
+    /// An item furnace's grid metal (<see cref="ProductionSystem.FurnaceMetal"/>), for its panel; derived each tick and after commands applied while
+    /// paused, not saved, not hashed.
     /// </summary>
     public float Metal { get; set; }
     /// <summary>
@@ -783,6 +853,8 @@ public sealed class Machine : IPowerDraw
                     h.Add(bill.Settings.Remaining);
                     h.Add(bill.Settings.StockTarget ?? -1);
                     h.Add(bill.Settings.ResumeAt ?? -1);
+                    h.Add(bill.Settings.StockGrade);
+                    h.Add(bill.Settings.ExactGrade ? 1 : 0);
                     h.Add(bill.StockPaused ? 1 : 0);
                 }
             }
@@ -918,14 +990,9 @@ public sealed class MachineRegistry
     readonly Dictionary<int, long> _zoneRevisions = [];
 
     /// <summary>
-    /// Frozen snapshot of <see cref="_zoneRevisions"/> as of <see cref="_publishedZonesAt"/>.
+    /// Frozen snapshot of <see cref="_zoneRevisions"/> until the next <see cref="TouchZone"/>.
     /// </summary>
     Dictionary<int, long>? _publishedZoneRevisions;
-
-    /// <summary>
-    /// The <see cref="Version"/> at which <see cref="_publishedZoneRevisions"/> was copied (-1: never).
-    /// </summary>
-    long _publishedZonesAt = -1;
 
     /// <summary>
     /// Cached set of item records made or crafted by non-town-work suppliers, keyed by <see cref="SuppliersRevision"/>.
@@ -1337,23 +1404,18 @@ public sealed class MachineRegistry
     }
 
     /// <summary>
-    /// Frozen per-zone machine revisions for incremental spatial replication; rebuilt only when <see cref="Version"/> moved.
+    /// Frozen per-zone machine revisions for incremental spatial replication. Machine edits need no copy until they change a published zone.
     /// </summary>
-    internal IReadOnlyDictionary<int, long> PublishedZoneRevisions()
-    {
-        if (_publishedZonesAt != Version || _publishedZoneRevisions is null)
-        {
-            _publishedZoneRevisions = new Dictionary<int, long>(_zoneRevisions);
-            _publishedZonesAt = Version;
-        }
-
-        return _publishedZoneRevisions;
-    }
+    internal IReadOnlyDictionary<int, long> PublishedZoneRevisions() => _publishedZoneRevisions ??= new Dictionary<int, long>(_zoneRevisions);
 
     /// <summary>
     /// Marks <paramref name="zone"/> dirty in <see cref="_zoneRevisions"/>.
     /// </summary>
-    void TouchZone(int zone) => _zoneRevisions[zone] = _zoneRevisions.GetValueOrDefault(zone) + 1;
+    void TouchZone(int zone)
+    {
+        _zoneRevisions[zone] = _zoneRevisions.GetValueOrDefault(zone) + 1;
+        _publishedZoneRevisions = null;
+    }
 
     /// <summary>
     /// The machines as the host shows them: each machine's view is made again only when a value it shows changed

@@ -55,7 +55,7 @@ sealed class QualityTiers(SettingsMenu menu)
         new(WorldFrame.DistantTownsSlider, 5, 6, float.NaN, Potato: WorldOptions.LowEndDistantZones),
         new(WorldFrame.ObjectLodSlider, 0.5f, 0.6f, 2, Potato: WorldOptions.LowEndObjectLod),
         new(WorldFrame.TerrainErrorSlider, 1.5f, 1.5f, 0.6f, Mode: "Draw distances", Potato: WorldOptions.LowEndTerrainError, PotatoFixed: true),
-        new(WorldFrame.GroundReliefQualitySlider, 0, 1, 2, High: 2),
+        new(WorldFrame.GroundReliefQualitySlider, 0, 1, 2, High: 1),
         new(WorldFrame.GroundReliefDepthSlider, float.NaN, float.NaN, float.NaN, High: 20),
         new(WorldFrame.FoliageDistanceSlider, 0.5f, 0.5f, 2, Scale: true, Potato: WorldOptions.LowEndFoliageRange, PotatoFixed: true),
         new(WorldFrame.FoliageLodSlider, 0.6f, 0.75f, 2, Potato: WorldOptions.LowEndFoliageLod),
@@ -226,6 +226,27 @@ sealed class QualityTiers(SettingsMenu menu)
     static bool GiHere => MetalTiers || WorldFrame.RayTracingAvailable;
 
     /// <summary>
+    /// The settings no tier sets that the look holds instead (<see cref="LookPresets.IsLook"/>), by their launcher key, each group with why no tier
+    /// does. Moving one does not make the quality Custom, so only the look can mark it, save it in a preset and set it back.
+    /// </summary>
+    internal static readonly IReadOnlySet<string> HeldByLook = new HashSet<string>(
+    [
+        // A matter of taste or content, not of cost.
+        WorldFrame.NearTreeFadeDistanceSlider, WorldFrame.SkylinkSlider,
+        .. SwitchKeys("Gear sway", "Full-body IK", WorldFrame.HairFittingSwitch, "Bolt tracers", WorldFrame.NearTreeFadeSwitch,
+            "Item icons", "Portrait and editor sun", "Character editor bar"),
+
+        // The Faithful / Meitou base the tier's distances scale from.
+        .. SwitchKeys("Draw distances", "Foliage ranges"),
+
+        // No measurable cost (same machine and tier as below, the noise about 0.3 ms, in close and wide views, the sea's for the water): left at
+        // their start values. The water's smallest wave grid, the GI parts (with the hybrid GI on) and the blood detail effects all stayed within
+        // the noise.
+        WorldFrame.WaterOceanSlider, WorldFrame.BloodDrawsSlider,
+        .. SwitchKeys("Blood cells", "Bloody footprints", "Blood on weapons and gear", WorldFrame.GiRelocateSwitch, WorldFrame.GiCloudShadowsSwitch),
+    ]);
+
+    /// <summary>
     /// The graphics settings no tier sets, by their launcher key, each group with why (docs/native-ui.md "Settings"): every other graphics setting
     /// is a tier row (<see cref="PresetKeys"/>) or the look's (LauncherSchemaTests checks both ways).
     /// </summary>
@@ -238,25 +259,17 @@ sealed class QualityTiers(SettingsMenu menu)
         // Follows the hardware by itself.
         WorldFrame.ImpostorBudgetSlider,
 
-        // A matter of taste or content, not of cost.
-        WorldFrame.NearTreeFadeDistanceSlider,
-        .. SwitchKeys("Gear sway", "Full-body IK", WorldFrame.HairFittingSwitch, "Bolt tracers", WorldFrame.NearTreeFadeSwitch,
-            "Item icons", "Portrait and editor sun", "Character editor bar"),
-
-        // The Faithful / Meitou base the tier's distances scale from.
-        .. SwitchKeys("Draw distances", "Foliage ranges"),
+        // The look's.
+        .. HeldByLook,
 
         // Saves memory for the same picture: on at every tier.
         SettingsMenu.SwitchKey("Mesh welding"),
 
         // Save GPU time for the same picture, on at every tier (the look keeps them too, LookPresets.PerformanceSwitches). Observed (Radeon 8060S,
         // 1080p, Ultra, GPU-bound; the cost of turning each off): character levels up to +1.1 ms, foliage levels +6.0, far impostors +8.8.
-        .. SwitchKeys("Character levels", "Foliage levels", "Far impostors"),
-
-        // No measurable cost (same machine and tier, the noise about 0.3 ms, in close and wide views, the sea's for the water): left at their start
-        // values. The water's smallest wave grid, the GI parts (with the hybrid GI on) and the blood detail effects all stayed within the noise.
-        WorldFrame.WaterOceanSlider, WorldFrame.BloodDrawsSlider,
-        .. SwitchKeys("Blood cells", "Bloody footprints", "Blood on weapons and gear", WorldFrame.GiRelocateSwitch, WorldFrame.GiCloudShadowsSwitch),
+        .. SwitchKeys("Character levels", "Foliage levels", "Far impostors",
+            WorldFrame.ImpostorVegetationSwitch, WorldFrame.ImpostorRocksSwitch, WorldFrame.ImpostorRuinsSwitch,
+            WorldFrame.ImpostorDebrisSwitch, WorldFrame.ImpostorResourcesSwitch),
 
         // The game's NPC View Range: the simulation's on-screen test reads it too (docs/formats/settings.md), so a tier would change play; only Potato
         // does, on purpose (LowTierSliders). Observed: 8000 to 2000 saved 0.5 ms at High and 2.0 at Ultra in a wide low view, nothing near.
@@ -285,7 +298,7 @@ sealed class QualityTiers(SettingsMenu menu)
     /// The quality preset choice's hint.
     /// </summary>
     internal const string PresetHint =
-        "Distances, shadows, detail and Meitou's effects together, by class of graphics card. Potato is the same as --low-end.";
+        "Sets draw distances, shadows, detail and Meitou effects together for your graphics card. Potato matches --low-end.";
 
     /// <summary>
     /// The sliders only Potato and Low set, and what they were before.
@@ -347,6 +360,24 @@ sealed class QualityTiers(SettingsMenu menu)
         if (p.Mode == "Shadows" && !SwitchOn("Shadows") && value > slider.Min) value = Math.Min(value, Data.World.KenshiShadows.MaxRange);
 
         return value;
+    }
+
+    /// <summary>
+    /// Flips the switch <paramref name="mode"/> with <paramref name="flip"/> and takes along the sliders measured from its side
+    /// (<see cref="PresetSlider.Mode"/>): while they sit at a tier's values, they go to the same tier's on the new side, so Draw distances' Faithful
+    /// is the game's at Low or Ultra too. Sliders the player moved elsewhere stay.
+    /// </summary>
+    internal void KeepTier(string mode, Action flip)
+    {
+        var measured = PresetPairs().Where(x => x.Preset.Mode == mode).ToList();
+        int tier = CurrentPreset();
+        for (int t = 0; t < CustomPreset && tier == CustomPreset; t++)
+            if (measured.All(x => SameSliderPlace(x.Preset, x.Slider, t))) tier = t;
+
+        flip();
+        if (tier == CustomPreset) return;
+
+        foreach (var (preset, slider) in measured) slider.Set(PresetTarget(preset, slider, tier));
     }
 
     /// <summary>

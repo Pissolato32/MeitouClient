@@ -1,6 +1,10 @@
 using System.Globalization;
 using System.Net;
+using Meitou.Simulation.Construction;
+using Meitou.Simulation.Factions;
 using Meitou.Simulation.Player;
+using Meitou.Simulation.Population;
+using Meitou.Simulation.Progression;
 using Meitou.Simulation.Replication.Protocol;
 
 namespace Meitou.Simulation.Replication.Hub;
@@ -40,7 +44,7 @@ sealed class HubModeration(HubSettings settings, HubReplies replies)
     /// <summary>
     /// The bans, mutes and warnings.
     /// </summary>
-    readonly ModerationFile _file = new(settings.ModerationFile);
+    readonly ModerationFile _file = new(settings.ModerationFile, settings.Store);
 
     /// <summary>
     /// Identities that were kicked, and the time (UTC) until which each is refused.
@@ -77,11 +81,64 @@ sealed class HubModeration(HubSettings settings, HubReplies replies)
     }
 
     /// <summary>
-    /// Records the last-seen routable IP address of <paramref name="identity"/> from <paramref name="client"/>.
+    /// Checks the requested name before queuing. At admission, pass the other connections too so a numbered name for chat skips offline owners.
+    /// A proven alternate login of the same member can reclaim its name.
     /// </summary>
-    public void NoteConnection(HubClient client, string identity)
+    public bool CheckName(PlayerRoster players, HubClient client, IReadOnlyList<HubClient>? admitting = null)
     {
-        if (IpOf(client.Connection.Remote) is { } ip) _lastIp[identity] = ip;
+        string member = client.MemberId ?? players.Logins.Resolve(players, client.PlayerId!, client.KeyId);
+
+        bool OtherPlayer(string login) => login != client.PlayerId && players.Logins.MemberOf(login) != member;
+        bool Taken(string name) =>
+            players.Seats.Any(s => s.Id >= 1 && !s.Retired && s.PlayerId != member && s.PlayerName == name)
+            || settings.Store?.PlayersNamed(name).Any(OtherPlayer) == true;
+
+        try
+        {
+            if (Taken(client.PlayerName!))
+            {
+                replies.Reject(client, HubProtocol.NameTakenRefusal);
+                return false;
+            }
+
+            if (admitting is null) return true;
+
+            client.PlayerName = SeatJoiner.FreeName(client, admitting, Taken);
+            return NoteConnection(client);
+        }
+        catch (IOException e)
+        {
+            Console.Error.WriteLine($"hub       could not check player names: {e.Message}");
+            replies.Reject(client, HubProtocol.NameUnavailableRefusal);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Records the admitted player's name and routable IP. Dedicated servers must persist the reservation before granting a seat.
+    /// </summary>
+    public bool NoteConnection(HubClient client)
+    {
+        string identity = client.PlayerId!;
+        string? ip = IpOf(client.Connection.Remote);
+
+        try
+        {
+            settings.Store?.RememberPlayer(identity, client.PlayerName!, ip, DateTime.UtcNow);
+        }
+        catch (IOException e)
+        {
+            Console.Error.WriteLine($"hub       could not save player history for {JoinProof.Short(identity)}: {e.Message}");
+            if (settings.Dedicated)
+            {
+                replies.Reject(client, HubProtocol.NameUnavailableRefusal);
+                return false;
+            }
+        }
+
+        if (ip is not null) _lastIp[identity] = ip;
+
+        return true;
     }
 
     /// <summary>
@@ -145,11 +202,17 @@ sealed class HubModeration(HubSettings settings, HubReplies replies)
     public const int MaxReason = 200;
 
     /// <summary>
+    /// Manages admin access for <see cref="HostRequestKind.GrantAdmin"/>, <see cref="HostRequestKind.RevokeAdmin"/> and the players list.
+    /// </summary>
+    public HubAdmins? Admins { get; set; }
+
+    /// <summary>
     /// Whether <paramref name="kind"/> is a moderation request, which an admin may make as well as the host.
     /// </summary>
     public static bool Moderates(HostRequestKind kind) =>
         kind is HostRequestKind.Kick or HostRequestKind.Ban or HostRequestKind.Unban or HostRequestKind.Mute or HostRequestKind.Unmute
-            or HostRequestKind.Warn;
+            or HostRequestKind.Warn or HostRequestKind.GrantTitle or HostRequestKind.RevokeTitle
+            or HostRequestKind.GrantAdmin or HostRequestKind.RevokeAdmin;
 
     /// <summary>
     /// Carries out the moderation request <paramref name="kind"/> of <paramref name="actor"/> (authorized by the caller) with <paramref name="text"/>.
@@ -162,8 +225,118 @@ sealed class HubModeration(HubSettings settings, HubReplies replies)
         HostRequestKind.Mute => Mute(world, clients, actor, text),
         HostRequestKind.Unmute => Unmute(actor, text),
         HostRequestKind.Warn => Warn(world, clients, actor, text),
+        HostRequestKind.GrantTitle => Award(world, clients, actor, text, true),
+        HostRequestKind.RevokeTitle => Award(world, clients, actor, text, false),
+        HostRequestKind.GrantAdmin => Admins?.Grant(world, clients, actor, text) ?? HostResult.Failed,
+        HostRequestKind.RevokeAdmin => RevokeAdmin(world, clients, actor, text),
         _ => HostResult.BadText,
     };
+
+    /// <summary>
+    /// Removes admin access from <paramref name="playerId"/> after protecting the host and the asking actor.
+    /// </summary>
+    HostResult RevokeAdmin(World world, IReadOnlyList<HubClient> clients, ModerationActor actor, string playerId)
+    {
+        if (Protects(clients, actor, playerId) is { } refused) return refused;
+
+        return Admins?.Revoke(world, clients, actor, playerId) ?? HostResult.Failed;
+    }
+
+    /// <summary>
+    /// Only resolve unambiguous connected names or an explicit player identity. Never persist an award under a display name.
+    /// Supports both built-in badges and custom admin titles (<c>[custom] "&lt;title&gt;" &lt;player|identity&gt; [#RRGGBB]</c>).
+    /// </summary>
+    static HostResult Award(World world, IReadOnlyList<HubClient> clients, ModerationActor actor, string text, bool grant)
+    {
+        if (!world.Projects.TitlesEnabled(world)) return HostResult.BadText;
+        if (TokenizeQuoted(text) is not { Count: >= 2 } tokens) return HostResult.BadText;
+
+        bool explicitCustom = !tokens[0].Quoted && tokens[0].Value.Equals("custom", StringComparison.OrdinalIgnoreCase);
+        if (explicitCustom)
+        {
+            tokens.RemoveAt(0);
+            if (tokens.Count < 2) return HostResult.BadText;
+        }
+
+        string color = "";
+        if (grant && tokens.Count >= 3 && !tokens[^1].Quoted && tokens[^1].Value.StartsWith('#'))
+        {
+            if (!ChatBadge.TryNormalizeHexColor(tokens[^1].Value, out color)) return HostResult.BadText;
+            tokens.RemoveAt(tokens.Count - 1);
+        }
+
+        if (!explicitCustom && !tokens[0].Quoted && color.Length == 0 && ChatBadge.ParseKey(tokens[0].Value) is > 0 and var badge)
+        {
+            string target = JoinTokens(tokens, 1);
+            string? id = ResolveAwardIdentity(clients, target);
+            if (id is null) return HostResult.NoSuchPlayer;
+
+            world.Projects.SetAward(id, badge, grant);
+            string verb = grant ? "granted" : "revoked";
+            Console.WriteLine($"hub       {actor.Name} {verb} {tokens[0].Value} for {JoinProof.Short(id)}");
+            return HostResult.Ok;
+        }
+
+        string titleName = ChatBadge.SanitizeCustomName(tokens[0].Value);
+        if (titleName.Length == 0) return HostResult.BadText;
+
+        string customTarget = JoinTokens(tokens, 1);
+        string? identity = ResolveAwardIdentity(clients, customTarget);
+        if (identity is null) return HostResult.NoSuchPlayer;
+        if (!world.Projects.SetCustomTitle(identity, titleName, color, grant)) return HostResult.BadText;
+
+        string action = grant ? "granted" : "revoked";
+        string suffix = color.Length > 0 ? $" ({color})" : "";
+        Console.WriteLine($"hub       {actor.Name} {action} custom title \"{titleName}\"{suffix} for {JoinProof.Short(identity)}");
+        return HostResult.Ok;
+    }
+
+    /// <summary>
+    /// Resolves an explicit player identity or an unambiguous connected player name.
+    /// </summary>
+    static string? ResolveAwardIdentity(IReadOnlyList<HubClient> clients, string target)
+    {
+        string? identity = JoinProof.IsIdentity(target) ? target : HubChat.FindSeatedByName(clients, target)?.PlayerId;
+        return identity is not null && JoinProof.IsIdentity(identity) ? identity : null;
+    }
+
+    /// <summary>
+    /// Joins parsed tokens starting at <paramref name="start"/> with single spaces.
+    /// </summary>
+    static string JoinTokens(List<(string Value, bool Quoted)> tokens, int start) =>
+        string.Join(' ', tokens.Skip(start).Select(t => t.Value));
+
+    /// <summary>
+    /// Splits <paramref name="text"/> on whitespace while keeping double-quoted segments together; returns null on an unclosed quote.
+    /// </summary>
+    static List<(string Value, bool Quoted)>? TokenizeQuoted(string text)
+    {
+        var result = new List<(string Value, bool Quoted)>();
+        int i = 0;
+        while (i < text.Length)
+        {
+            while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
+            if (i >= text.Length) break;
+
+            if (text[i] == '"')
+            {
+                int start = ++i;
+                while (i < text.Length && text[i] != '"') i++;
+                if (i >= text.Length) return null;
+
+                result.Add((text[start..i], true));
+                i++;
+            }
+            else
+            {
+                int start = i;
+                while (i < text.Length && !char.IsWhiteSpace(text[i])) i++;
+                result.Add((text[start..i], false));
+            }
+        }
+
+        return result;
+    }
 
     /// <summary>
     /// Disconnects every connection of the identity <paramref name="playerId"/> and refuses it for <see cref="KickFor"/>.
@@ -176,7 +349,7 @@ sealed class HubModeration(HubSettings settings, HubReplies replies)
         _kickedUntil[playerId] = DateTime.UtcNow + KickFor;
         string reason = string.Create(CultureInfo.InvariantCulture, $"kicked by {actor.Name} for {KickFor.TotalMinutes:0} minutes");
         Disconnect(clients, playerId, reason);
-        Console.WriteLine($"hub       {actor.Name} kicked {NameOf(null, clients, playerId)} ({JoinProof.Short(playerId)})");
+        Console.WriteLine($"hub       {actor.Name} kicked {KnownName(null, clients, playerId)} ({JoinProof.Short(playerId)})");
         return HostResult.Ok;
     }
 
@@ -195,14 +368,42 @@ sealed class HubModeration(HubSettings settings, HubReplies replies)
 
         var now = DateTime.UtcNow;
         DateTime? until = minutes > 0 ? now.AddMinutes(minutes) : null;
-        var ban = new BanRecord(playerId, NameOf(world, clients, playerId), OneLine(reason, MaxReason), actor.Identity, actor.Name, now, until, ip);
+        var ban = new BanRecord(playerId, KnownName(world, clients, playerId), OneLine(reason, MaxReason), actor.Identity, actor.Name, now, until, ip);
         if (!_file.Ban(ban)) return HostResult.NoModerationFile;
 
+        settings.Notify?.Invoke(new(now, 0, ban.Name, actor.Name, ban.Reason, minutes));
         DisconnectBan(clients, actor, playerId, ip, BanRefusal(ban));
         string length = until is null ? "for good" : string.Create(CultureInfo.InvariantCulture, $"for {minutes} minutes");
         string who = ip is not null ? $"{JoinProof.Short(playerId)}, ip {ip}" : JoinProof.Short(playerId);
         Console.WriteLine($"hub       {actor.Name} banned {ban.Name} ({who}) {length}: {ban.Reason}");
+        if (until is null) CleanUpPermabannedFaction(world, playerId, now);
         return HostResult.Ok;
+    }
+
+    /// <summary>
+    /// Immediately reclaims town houses by eminent domain and removes player-built buildings for a Free Clans faction when every member of that
+    /// faction is permanently banned (leaving shared clans with unbanned members untouched).
+    /// </summary>
+    void CleanUpPermabannedFaction(World world, string playerId, DateTime now)
+    {
+        if (world.Players.Mode != PlayerMode.FreeClans) return;
+
+        var faction = world.Players.FactionOfPlayer(playerId)
+            ?? world.Players.Seats.FirstOrDefault(s => s.Id > 0 && !s.Retired && s.PlayerId == playerId)?.Faction;
+        if (faction is null || !faction.Exists || faction.Dissolved) return;
+
+        bool hostPlays = ClanMembership.IsPlayed(world, world.Players.Seats[0]);
+        var members = world.Players.MembersOf(faction, hostPlays);
+        if (members.Count == 0 || !members.All(id => _file.BanOf(id, now) is { Until: null })) return;
+
+        int houses = world.SystemOf<PopulationSystem>()?.Data is { } data
+            ? world.Players.Reclaims.ReclaimBannedFactionNow(world, data, faction)
+            : 0;
+        int buildings = world.SystemOf<ConstructionSystem>()?.OperatorDismantleBulk(world, faction, centre: null, radius: null).Buildings ?? 0;
+        if (houses == 0 && buildings == 0) return;
+
+        string name = FactionName(world, faction);
+        Console.WriteLine($"hub       cleaned up permanently banned faction {name}: reclaimed {houses} town houses, removed {buildings} player buildings");
     }
 
     /// <summary>
@@ -264,7 +465,8 @@ sealed class HubModeration(HubSettings settings, HubReplies replies)
         }
 
         string? ip = clients.Where(c => c.PlayerId == playerId).Select(c => IpOf(c.Connection.Remote)).FirstOrDefault(a => a is not null)
-            ?? (_lastIp.TryGetValue(playerId, out string? seen) ? seen : null);
+            ?? (_lastIp.TryGetValue(playerId, out string? seen) ? seen : null)
+            ?? ParseBanIp(StoredPlayer(playerId).Ip ?? _file.LastKnownIp(playerId));
         if (ip is null || IsProtectedIp(clients, actor, ip)) return null;
 
         return ip;
@@ -301,17 +503,46 @@ sealed class HubModeration(HubSettings settings, HubReplies replies)
     }
 
     /// <summary>
-    /// Mutes the identity <paramref name="playerId"/> in the chat.
+    /// Mutes the identity <paramref name="text"/> names (identity, or identity and minutes separated by a line break; 0 for good) in text and
+    /// proximity voice chat.
     /// </summary>
-    HostResult Mute(World world, IReadOnlyList<HubClient> clients, ModerationActor actor, string playerId)
+    HostResult Mute(World world, IReadOnlyList<HubClient> clients, ModerationActor actor, string text)
     {
+        if (!TryParseMute(text, out string playerId, out int minutes)) return HostResult.BadText;
         if (Protects(clients, actor, playerId) is { } refused) return refused;
 
-        var mute = new MuteRecord(playerId, NameOf(world, clients, playerId), actor.Identity, actor.Name, DateTime.UtcNow);
+        var now = DateTime.UtcNow;
+        if (minutes > 0 && (DateTime.MaxValue - now).TotalMinutes <= minutes) return HostResult.BadText;
+
+        DateTime? until = minutes > 0 ? now.AddMinutes(minutes) : null;
+        var mute = new MuteRecord(playerId, KnownName(world, clients, playerId), actor.Identity, actor.Name, now, until);
         if (!_file.Mute(mute)) return HostResult.NoModerationFile;
 
-        Console.WriteLine($"hub       {actor.Name} muted {mute.Name} ({JoinProof.Short(playerId)})");
+        string length = until is null ? "for good" : string.Create(CultureInfo.InvariantCulture, $"for {minutes} minutes");
+        Console.WriteLine($"hub       {actor.Name} muted {mute.Name} ({JoinProof.Short(playerId)}) {length}");
         return HostResult.Ok;
+    }
+
+    /// <summary>
+    /// Parses a <see cref="HostRequestKind.Mute"/> payload (<c>identity</c> or <c>identity\nminutes</c>; 0 for good).
+    /// </summary>
+    static bool TryParseMute(string text, out string playerId, out int minutes)
+    {
+        (playerId, minutes) = ("", 0);
+        string[] parts = text.Split('\n');
+        if (parts.Length == 1)
+        {
+            playerId = parts[0];
+            return true;
+        }
+
+        if (parts.Length == 2 && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out minutes))
+        {
+            playerId = parts[0];
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -339,9 +570,10 @@ sealed class HubModeration(HubSettings settings, HubReplies replies)
         string reason = OneLine(reasonText, MaxReason);
         if (reason.Length == 0) return HostResult.BadText;
 
-        var draft = new WarningRecord(0, playerId, NameOf(world, clients, playerId), reason, actor.Identity, actor.Name, DateTime.UtcNow, null);
+        var draft = new WarningRecord(0, playerId, KnownName(world, clients, playerId), reason, actor.Identity, actor.Name, DateTime.UtcNow, null);
         if (_file.Warn(draft) is not { } warning) return HostResult.NoModerationFile;
 
+        settings.Notify?.Invoke(new(warning.At, 0, warning.Name, actor.Name, warning.Reason));
         foreach (var client in Playing(clients, playerId)) replies.Warn(client, Shown(warning));
         Console.WriteLine($"hub       {actor.Name} warned {warning.Name} ({JoinProof.Short(playerId)}): {warning.Reason}");
         return HostResult.Ok;
@@ -386,11 +618,40 @@ sealed class HubModeration(HubSettings settings, HubReplies replies)
     /// <summary>
     /// The name <paramref name="playerId"/> is known by: a connection's, else a seat's of <paramref name="world"/>; empty when neither has it.
     /// </summary>
-    static string NameOf(World? world, IReadOnlyList<HubClient> clients, string playerId)
+    internal static string NameOf(World? world, IReadOnlyList<HubClient> clients, string playerId)
     {
-        if (clients.FirstOrDefault(c => c.PlayerId == playerId)?.PlayerName is { } connected) return connected;
+        if (clients.FirstOrDefault(c => c.PlayerId == playerId)?.PlayerName is { Length: > 0 } connected) return connected;
 
         return world?.Players.Seats.FirstOrDefault(s => s.PlayerId == playerId)?.PlayerName ?? "";
+    }
+
+    /// <summary>
+    /// The best known name of <paramref name="playerId"/>, falling back to stored player history and moderation records when offline.
+    /// </summary>
+    string KnownName(World? world, IReadOnlyList<HubClient> clients, string playerId)
+    {
+        string live = NameOf(world, clients, playerId);
+        if (live.Length > 0) return live;
+
+        return StoredPlayer(playerId).Name is { Length: > 0 } stored ? stored : _file.LastKnownName(playerId) ?? "";
+    }
+
+    /// <summary>
+    /// Reads the player's last-seen name and IP from <see cref="HubSettings.Store"/> without letting a read failure block moderation.
+    /// </summary>
+    (string? Name, string? Ip) StoredPlayer(string playerId)
+    {
+        if (settings.Store is null) return (null, null);
+
+        try
+        {
+            return settings.Store.LastSeenPlayer(playerId);
+        }
+        catch (IOException e)
+        {
+            Console.Error.WriteLine($"hub       could not read player history for {JoinProof.Short(playerId)}: {e.Message}");
+            return (null, null);
+        }
     }
 
     /// <summary>
@@ -466,7 +727,7 @@ sealed class HubModeration(HubSettings settings, HubReplies replies)
     public List<HostPlayer> Players(World world, IReadOnlyList<HubClient> clients)
     {
         var players = new List<HostPlayer>();
-        foreach (var seat in world.Players.Seats.Where(s => s.Id >= 1))
+        foreach (var seat in world.Players.Seats.Where(s => s.Id >= 1 && !s.Retired))
         {
             var holder = clients.FirstOrDefault(c => c.Seat == seat);
             string login = holder?.PlayerId ?? seat.PlayerId ?? "";
@@ -475,6 +736,7 @@ sealed class HubModeration(HubSettings settings, HubReplies replies)
             {
                 Name = seat.Name,
                 Muted = _file.IsMuted(login),
+                IsAdmin = holder?.IsAdmin == true || (holder is null && Admins?.IsRemembered(login) == true),
             };
             players.Add(player);
         }

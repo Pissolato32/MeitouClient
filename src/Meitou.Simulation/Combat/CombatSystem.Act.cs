@@ -21,9 +21,29 @@ public sealed partial class CombatSystem
     #region Gear and ratings
 
     /// <summary>
-    /// The guarding state: the fighter's own, or the Block order (its tooltip's +20 melee defence; docs/game/combat.md).
+    /// Whether the character's Block standing order is active (<c>CharStats::isBlockMode</c> <c>0x1402b2b50</c>, <b>Verified</b>): the Block toggle
+    /// is on and the character is standing (<see cref="Orders.Defending"/>).
     /// </summary>
-    static bool Guarding(CharacterCold c) => c.Fighter!.Guarding || Orders.Has(c, CharacterOrders.Block);
+    static bool Blocking(CharacterCold c) => Orders.Defending(c);
+
+    /// <summary>
+    /// The guarding state: the fighter's own, or the active Block order (<see cref="Blocking"/>; its tooltip's +20 melee defence;
+    /// docs/game/combat.md).
+    /// </summary>
+    static bool Guarding(CharacterCold c) => c.Fighter!.Guarding || Blocking(c);
+
+    /// <summary>
+    /// Whether <paramref name="c"/>'s movement is in the melee fight's mode (<c>CharMovement[+0x378] == 1</c>), its footwork or running at its
+    /// target alike: the fight's update sets it every tick in every state but the path chase (<c>FUN_14060d6a0</c> at <c>0x14060d981</c>, states
+    /// 10/11 set 0 at <c>0x14060dacd</c>, <b>Verified</b>). Such a target is never led or counted as fleeing. A shooter is not in it
+    /// (<see cref="SteerState.Target"/>).
+    /// </summary>
+    internal static bool InFightMode(CharacterCold? c) => c is { InCombat: true } && SteersToFight(c);
+
+    /// <summary>
+    /// The steering's half of <see cref="InFightMode"/>: at somebody, on no path chase. No think, move or act writes it.
+    /// </summary>
+    static bool SteersToFight(CharacterCold? c) => c is { Steer: { Target: >= 0, ChaseTarget: < 0 } };
 
     /// <summary>
     /// The weapon's <c>indoors mod</c> (CharStats <c>+0x28</c>) while the fighter is indoors (<see cref="CloseQuarters"/>), else 0
@@ -127,16 +147,17 @@ public sealed partial class CombatSystem
     #region Tick timers and play rates
 
     /// <summary>
-    /// The ticks a technique's clip takes at <c>anim speed mult</c> x <paramref name="rate"/> clip seconds per second; the clip's length is from the
-    /// fighter's skeleton (an animal's own, <see cref="AnimationLengths.For"/>: <c>attack1</c> is 0.77 s on a bonedog and 5 s on a beak thing; a
-    /// person's with its linked animation files, <see cref="AnimationLengths.ForPerson"/>).
+    /// The exact ticks a technique's clip takes at <c>anim speed mult</c> x <paramref name="rate"/> clip seconds per second
+    /// (<c>SingleAnimation::update</c> advances continuous float time); the clip's length is from the fighter's skeleton (an animal's own,
+    /// <see cref="AnimationLengths.For"/>: <c>attack1</c> is 0.77 s on a bonedog and 5 s on a beak thing; a person's with its linked animation files,
+    /// <see cref="AnimationLengths.ForPerson"/>).
     /// </summary>
-    int Ticks(CombatTechnique t, float rate, float dt, CharacterCold cold)
+    float ExactTicks(CombatTechnique t, float rate, float dt, CharacterCold cold)
     {
         var lengths = cold.Fighter is { IsAnimal: true } ? _lengths.For(cold.Race?.StringId) : _lengths.ForPerson(cold.Appearance);
         float clip = lengths.Of(t.AnimName);
         if (clip <= 0) clip = CombatTuning.DefaultClipSeconds;
-        return Math.Max(2, (int)MathF.Ceiling(clip / (MathF.Max(t.AnimSpeedMult, 0.1f) * MathF.Max(rate, 0.05f)) / dt));
+        return MathF.Max(1f, clip / (MathF.Max(t.AnimSpeedMult, 0.1f) * MathF.Max(rate, 0.05f)) / dt);
     }
 
     /// <summary>
@@ -241,7 +262,7 @@ public sealed partial class CombatSystem
         var fighter = cold.Fighter!;
         float weight = fighter.Unarmed ? 0 : fighter.Weapon!.Stats.CombatWeight;
         float diffMax = _constants.WeightStrengthDiffMax > 0 ? _constants.WeightStrengthDiffMax : 1;
-        float raw = _xp.WeaponWeightStrengthFactor(weight, cold.Stats![StatsEnumerated.Strength],
+        float raw = _xp.WeaponWeightStrengthFactor(weight, cold.Stats![StatsEnumerated.Strength] * cold.Stats.Scale,
             cold.Medical!.StatMultiplier(StatsEnumerated.Strength));
         float f = Math.Clamp(raw / diffMax, 0, 1);
         float g = (0.5f + 0.5f * MathF.Min(1, fighter.EncumbranceFactor + 0.5f) * (1 - f)) * fighter.CombatSpeed;
@@ -380,6 +401,7 @@ public sealed partial class CombatSystem
             s.AttackTech = -1;
             s.NextBlow = 0;
             s.ReactTech = -1;
+            s.ClearHeldBlock();
             s.TargetSlot = -1;
             s.Engaged = false;
             s.Picked = false;
@@ -391,6 +413,7 @@ public sealed partial class CombatSystem
             s.AttackTech = -1;
             s.NextBlow = 0;
             s.ReactTech = -1;
+            s.ClearHeldBlock();
         }
     }
 
@@ -428,6 +451,7 @@ public sealed partial class CombatSystem
         {
             // The weapon put away ends the block it was held in (FUN_1405cc230 sheathes it on an arm's change); a dodge needs no weapon.
             if (s.ReactTech >= 0 && !cold.Fighter.CanBlock && !_techniques[s.ReactTech].IsDodge) s.ReactTech = -1;
+            if (!cold.Fighter.CanBlock) s.ClearHeldBlock();
             if (cold.InCombat && !s.Ranged) cold.DrawnWeapon = MeleeDrawn(cold.Fighter);
             // a weapon out on a walk follows the arms too
             else if (!cold.InCombat && cold.DrawnWeapon != WeaponKinds.None
@@ -444,11 +468,12 @@ public sealed partial class CombatSystem
         var table = world.Characters;
         var prev = table.Previous;
 
-        // Waking while sneaking it stays low (posture 1, docs/game/ragdolls.md "Staying low"); otherwise it stands. The serial pass gives the wake
-        // order (BodyOrders).
+        // Waking while sneaking it stays low (posture 1, docs/game/ragdolls.md "Staying low"); otherwise it stands, as an animal always does (the
+        // wake branch computes no posture for one, FUN_1405d00b0): staying low would leave it only the crippled repertoire, without the animals' own
+        // Staying close 289. The serial pass gives the wake order (BodyOrders).
         if (s.Down && !cold.Medical!.Incapacitated)
         {
-            cold.Medical.StayingLow = cold.Medical.WokenLow ?? Orders.Has(cold, CharacterOrders.Sneak);
+            cold.Medical.StayingLow = !CharacterFacts.Animal(cold) && (cold.Medical.WokenLow ?? Orders.Has(cold, CharacterOrders.Sneak));
             cold.Medical.WokenLow = null;
             cold.BodyEvents |= BodyEvents.Woke;
             BodyOrders.NoteEvent();
@@ -500,14 +525,14 @@ public sealed partial class CombatSystem
     public void Act(World world, Partition part, EffectBuffer effects)
     {
         var table = world.Characters;
-        var prev = table.Previous;
         int now = (int)world.Tick;
         float dt = world.TickSeconds;
+        var refusal = JoinRefusal.None;
         foreach (int i in world.Awake(part))
         {
             var cold = table.Cold(i)!;
             if (cold.Fighter is null || cold.Stats is null || cold.Medical is null || cold.Race is null) continue;
-            ActOne(world, i, cold, ref _write[i], now, dt, effects);
+            ActOne(world, i, cold, ref _write[i], now, dt, effects, ref refusal);
         }
     }
 
@@ -515,7 +540,7 @@ public sealed partial class CombatSystem
     /// One fighter's decisions this tick: a hit reaction it may break out of, the target, the crossbow or melee mode, the swing in progress and
     /// what it does next.
     /// </summary>
-    void ActOne(World world, int i, CharacterCold cold, ref CombatSlot s, int now, float dt, EffectBuffer effects)
+    void ActOne(World world, int i, CharacterCold cold, ref CombatSlot s, int now, float dt, EffectBuffer effects, ref JoinRefusal refusal)
     {
         // Walking in to swing lasts only while each tick takes it up again: whatever ends the tick early (a stumble, the crossbow) ends it.
         bool approaching = s.Approaching;
@@ -543,19 +568,20 @@ public sealed partial class CombatSystem
         }
 
         // 4. The reaction and the attack in progress.
-        EndReaction(world, i, ref s, now, dt);
         float incoming = Incoming(world, i, now, out int yielder);
-        fighting = TurnOnYielder(world, ref s, cold, now, yielder, fighting, approaching, key);
+        bool skipWait = yielder >= 0 && incoming < 0 && (!s.Picked || yielder == s.TaskSlot);
+        EndReaction(world, i, ref s, now, dt, skipWait);
+        fighting = TurnOnYielder(world, ref s, cold, now, yielder, fighting, approaching);
         bool aborted = SwingOn(world, i, ref s, cold, now, incoming, fighting, effects);
         SwingEnd(ref s, now, dt);
         if (approaching && LosesApproach(world, i, ref s, now)) (approaching, aborted) = (false, true);
 
-        // One that decides or circles and is asked by the winner of the contest is told to defend (its plan 1, FUN_140666a30).
+        // One that decides or circles and is asked by the winner of the contest is told to defend (its plan 1, FUN_140666a30: deadTimer = 0.2 s).
         else if (fighting && !approaching && !s.Attacking && s.ReactTech < 0 && now >= Math.Max(s.PauseUntil, s.AskTick)
             && AskedAndLost(world, i, now) >= 0)
-            WaitToAsk(world, ref s, now);
+            WaitAsDefender(world, ref s, now);
 
-        Decide(world, i, ref s, cold, key, now, dt, effects, fighting, aborted, approaching, incoming);
+        Decide(world, i, ref s, cold, key, now, dt, effects, fighting, aborted, approaching, incoming, ref refusal);
     }
 
     /// <summary>
@@ -576,15 +602,23 @@ public sealed partial class CombatSystem
             if (chance && s.ReactTech < 0 && !s.Ranged && (s.TargetSlot >= 0 || cold.InCombat))
             {
                 // Due, the timer stays out until a swing is in the window, then rolls on that tick; a failed roll starts it again
-                // (FUN_1406085e0). A won roll ends the stumble and clears the no-defence timer, then starts a defence (FUN_1406085e0 -> state 3
-                // -> FUN_140609290): a stumble-dodge row, or with none no technique and the no-defence time. That start fades the stumble clip
-                // out (FUN_1405b36f0) once it has a swing to answer; without one it plays on.
+                // (FUN_1406085e0). A won roll clears +0x14c and starts a stumble-dodge (FUN_1406085e0 -> state 3 -> FUN_140609290): only when a dodge
+                // starts does the stumble clip end; otherwise it stays stumbling in defend-wait and re-arms BreakOutTick.
                 if (BreaksOut(world, i, cold, key, now, out bool rolled, out float against, out int againstSlot))
                 {
-                    s.StunUntil = now;
                     s.DefendReadyTick = Math.Min(s.DefendReadyTick, now);
-                    if (MostAdvanced(world, i, now, s.ReactedSlot, landing: false).Attacker >= 0) s.StumbleClip = -1;
                     React(world, i, ref s, cold, key, now, dt, effects, stumbling: true);
+                    if (s.ReactTech >= 0)
+                    {
+                        s.StunUntil = now;
+                        s.StumbleClip = -1;
+                    }
+                    else
+                    {
+                        s.BreakOutTick = now + every;
+                        WaitToAsk(world, ref s, now);
+                        return true;
+                    }
                 }
                 else if (rolled)
                 {
@@ -625,6 +659,7 @@ public sealed partial class CombatSystem
 
         bool order = cold.Running is { Source: Ai.TaskSource.Order };
         var target = s.TaskSlot >= 0 && table.TryResolveNext(new CharacterId(s.TaskSlot, s.TaskGeneration), out int t) ? table.Cold(t) : null;
+        // An order's fight goes on while only the fighter itself swims (FightSwimBarred).
         if (!SwimBarred(cold, target, s.Picked || order)) return false;
 
         if (order)
@@ -636,6 +671,7 @@ public sealed partial class CombatSystem
         s.AttackTech = -1;
         s.NextBlow = 0;
         s.ReactTech = -1;
+        s.ClearHeldBlock();
         s.TargetSlot = -1;
         s.Engaged = false;
         s.Picked = false;
@@ -664,18 +700,19 @@ public sealed partial class CombatSystem
         // The target's fight ended since it let this one close in: its engaged list was emptied (FUN_1406659b0 mode 2), the fighter keeps its
         // target and asks again below.
         if (s.Engaged && fighting && (uint)s.TargetSlot < (uint)prev.Length && !Listed(in s, in _read[s.TargetSlot])) s.Engaged = false;
-        if (fighting && !(s.TargetSlot < prev.Length && prev[s.TargetSlot].Alive && prev[s.TargetSlot].Generation == s.TargetGeneration
-            && !_read[s.TargetSlot].Down
-            && table.Cold(s.TargetSlot) is { IsImprisoned: false, CarriedBy.IsNone: true, Medical.Incapacitated: false })
+
+        bool focusedDown = s.Picked && !ValidTarget(table, prev, s.TaskSlot, s.TaskGeneration);
+        if (fighting && (focusedDown || !ValidTarget(table, prev, s.TargetSlot, s.TargetGeneration))
             && !FinishingSwing(in s, prev, now))
         {
             s.AttackTech = -1;
             s.NextBlow = 0;
+            s.ReactTech = -1;
             // Only a focused fight (the player's pick, rows 5 and 61) ends with its target: its start stores the target in CombatClassAI +0x2c8 and
             // clears refocus +0x2e8. Every other fight (rows 4, 13, 16, 227) starts with refocus set and no stored target, so a target down
             // leaves it deciding (state 4) and it picks the next one (FUN_14060d6a0, FUN_1406681e0, FUN_1403341f0, Verified); only the nothing-left
             // test ends it.
-            bool task = s.Picked && s.TargetSlot == s.TaskSlot && s.TargetGeneration == s.TaskGeneration;
+            bool task = focusedDown || s.Picked && s.TargetSlot == s.TaskSlot && s.TargetGeneration == s.TaskGeneration;
             int pick = task ? -1 : ChooseTarget(world, i, s, cold);
             s.PickTick = now + PickTicks(world, cold);
             if (pick >= 0)
@@ -730,61 +767,55 @@ public sealed partial class CombatSystem
     }
 
     /// <summary>
-    /// Whether the fighter can choose another target. A focused order or a melee path chase keeps its target until the path fails. A basher
-    /// (<see cref="CharacterCold.Bashing"/>) keeps it too: its bash is a step of the attack's plan ahead of the melee task (Task_BashDoor before
-    /// Task_MeleeAttack, docs/game/locks.md "Gates"), whose in-fight chooser does not run until the gate or door is through (<b>Verified</b>: only
-    /// Task_MeleeAttack's update <c>FUN_14034ca40</c> runs the fight's, <c>FUN_14060cc50</c> to <c>FUN_14060d6a0</c>, which holds every call of the
-    /// chooser <c>FUN_140666ee0</c>). One between two bashes, stopped by somebody in its way, keeps it as well
-    /// (<see cref="PursuitSystem.BashesFirst"/>): the target behind the door need not be sensed any more. So does one
-    /// <paramref name="approaching"/> to swing or told to defend (<see cref="CombatSlot.AskTick"/>): the chooser runs in the deciding state and
-    /// state 5 only (FUN_14060c8b0, FUN_1402b3180).
+    /// Whether <paramref name="slot"/> (<paramref name="generation"/>) is still a valid fight target: alive, standing, and neither imprisoned,
+    /// carried nor incapacitated.
+    /// </summary>
+    bool ValidTarget(CharacterTable table, ReadOnlySpan<CharacterHot> prev, int slot, int generation) =>
+        (uint)slot < (uint)prev.Length && prev[slot].Alive && prev[slot].Generation == generation && !_read[slot].Down
+        && table.Cold(slot) is { IsImprisoned: false, CarriedBy.IsNone: true, Medical.Incapacitated: false };
+
+    /// <summary>
+    /// Whether the fighter can choose another target. A melee path chase keeps its target until the path fails; a focused order keeps its pick in
+    /// <see cref="ChooseTarget"/> while advancing <see cref="CombatSlot.PickTick"/> on its normal cadence so a temporary turn onto a blocker or
+    /// yielder reverts at the next pick (<c>CombatClassAI::chooseAttackTarget</c> <c>FUN_140666ee0</c>). A basher (<see cref="CharacterCold.Bashing"/>)
+    /// keeps it too: its bash is a step of the attack's plan ahead of the melee task (Task_BashDoor before Task_MeleeAttack, docs/game/locks.md
+    /// "Gates"), whose in-fight chooser does not run until the gate or door is through (<b>Verified</b>: only Task_MeleeAttack's update
+    /// <c>FUN_14034ca40</c> runs the fight's, <c>FUN_14060cc50</c> to <c>FUN_14060d6a0</c>, which holds every call of the chooser
+    /// <c>FUN_140666ee0</c>). One between two bashes, stopped by somebody in its way, keeps it as well (<see cref="PursuitSystem.BashesFirst"/>):
+    /// the target behind the door need not be sensed any more. So does one <paramref name="approaching"/> to swing or told to defend
+    /// (<see cref="CombatSlot.AskTick"/>): the chooser runs in the deciding state and state 5 only (FUN_14060c8b0, FUN_1402b3180).
     /// </summary>
     bool CanRepick(World world, int i, in CombatSlot s, CharacterCold cold, int now, bool approaching)
     {
         if (now < s.PickTick || s.AttackTech >= 0 || s.ReactTech >= 0 || cold.Bashing is not null) return false;
         if (PursuitSystem.PathImpossible(cold, new CharacterId(s.TargetSlot, s.TargetGeneration), now)) return true;
-        if (s.Picked || approaching || now < s.AskTick || !s.Ranged && PathChasing(cold, s.TargetSlot)) return false;
+        if (approaching || now < s.AskTick || !s.Ranged && PathChasing(cold, s.TargetSlot)) return false;
 
         return !PursuitSystem.BashesFirst(world, this, cold, in s, i, s.TargetSlot);
     }
 
     /// <summary>
-    /// Turns the fighter on the one that yielded the initiative to it and keeps the Block order's slot-freeing timer; true when it has a target
-    /// after it.
+    /// Turns the fighter on the one that yielded the initiative to it; true when it has a target after it.
     /// </summary>
-    bool TurnOnYielder(World world, ref CombatSlot s, CharacterCold cold, int now, int yielder, bool fighting, bool approaching,
-        ulong key)
+    bool TurnOnYielder(World world, ref CombatSlot s, CharacterCold cold, int now, int yielder, bool fighting, bool approaching)
     {
         var prev = world.Characters.Previous;
 
-        // One that lost the initiative roll to it: it turns on that one (FUN_140666a30 sets the winner to attack the asker), unless it fights the
-        // player's pick, or swings at (walking in to it too) or defends against the one it fights: then the asker is only refused (Verified, FUN_140666a30 reaches
-        // the turn FUN_140665650 only without a current opponent, in the wait after a swing, or in a state other than attacking or defending). One
-        // whose fight task does not run is never turned (its first test, +0x130, Verified): a body taken on a shoulder the tick after the roll had
-        // left its fight and went on swinging from there (#3588).
+        // One that lost the initiative roll to it: it turns on that one (FUN_140666a30 sets the winner to attack the asker), unless it swings at
+        // (walking in to it too) or defends against the one it fights: then the asker is only refused (Verified, FUN_140666a30 reaches the turn
+        // FUN_140665650 only without a current opponent, in the wait after a swing, or in a state other than attacking or defending). A focused
+        // fighter turns temporarily too while keeping Picked/TaskSlot (+0x2c8) so its next pick returns to the focused target. One whose fight task
+        // does not run is never turned (its first test, +0x130, Verified): a body taken on a shoulder the tick after the roll had left its fight and
+        // went on swinging from there (#3588).
         bool busy = fighting && (approaching || s.AttackTech >= 0 || s.ReactTech >= 0) || cold.Bashing is not null;
-        if (yielder >= 0 && cold.InCombat && yielder != s.TargetSlot && !s.Ranged && !(fighting && s.Picked) && !busy)
+        if (yielder >= 0 && cold.InCombat && yielder != s.TargetSlot && !s.Ranged && !busy)
         {
             s.TargetSlot = yielder;
             s.TargetGeneration = prev[yielder].Generation;
             s.Engaged = false;
-            s.Picked = false;
             fighting = true;
         }
         if (!fighting) s.Engaged = false;
-
-        // The Block order, standing and let close in: every 1.5-4.5 s it frees the attack slots on itself, so others may start swinging at it
-        // (CircleStateAI's timer).
-        if (fighting && s.Engaged && Orders.Has(cold, CharacterOrders.Block) && !cold.Medical!.Prone)
-        {
-            if (s.BlockTimerTick == 0) s.BlockTimerTick = now + BlockTimerTicks(world, key, now);
-            else if (now >= s.BlockTimerTick)
-            {
-                s.SlotsCleared = now;
-                s.BlockTimerTick = now + BlockTimerTicks(world, key, now);
-            }
-        }
-        else s.BlockTimerTick = 0;
 
         return fighting;
     }
@@ -797,17 +828,19 @@ public sealed partial class CombatSystem
     {
         if (s.AttackTech < 0) return false;
 
-        // Given up to defend: still in the first half of the swing while a blow at it is past its half (docs/game/combat.md "Pacing").
-        // It goes straight to the defence; one that may not defend yet (after a failed roll) keeps swinging.
-        if (AbortsSwing(in s, now, incoming))
+        // Given up to defend: non-animal still in the first half of the swing while a blow at it is past its half (FUN_1406083d0(0.5, 0.5),
+        // docs/game/combat.md "Pacing"). Enters state 3 / plan 1 regardless of +0x14c: React clears AskTick when a defence starts, else AskTick
+        // holds the defence plan until +0x14c clears or YieldSeconds runs out (FUN_14060d0b0).
+        if (AbortsSwing(in s, cold.Fighter!.IsAnimal, now, incoming))
         {
             s.AttackTech = -1;
             s.NextBlow = 0;
+            WaitToAsk(world, ref s, now);
             return true;
         }
 
         var tech = _techniques[s.AttackTech];
-        if (s.NextBlow > 0 && fighting && now >= s.AttackStart + (int)MathF.Ceiling(tech.StrikeProgress(s.NextBlow) * s.AttackTicks))
+        if (s.NextBlow > 0 && fighting && now >= StrikeTickOf(in s, tech, s.NextBlow))
         {
             Strike(world, i, s, cold, tech, s.NextBlow, effects);
             s.Thrown++;
@@ -817,9 +850,10 @@ public sealed partial class CombatSystem
             if (s.NextBlow == 0) effects.Emit(i, s.TargetSlot, SlotReleaseEffect);
         }
 
-        // Someone attacking it (+0x120 in FUN_14060a970 / FUN_14060a590): checked every tick against clamp(blowsPassed, 0, numBlows - 1), so a
-        // multi-hit combo only cuts after its final blow's stop frame while a ground stomp with stop < strike aborts before landing.
-        if (incoming >= 0)
+        // Someone attacking it (+0x120 in FUN_14060a970 / FUN_14060a590): checked while the clip is still active (now < s.AttackEnd) against
+        // clamp(blowsPassed, 0, numBlows - 1), so a multi-hit combo only cuts after its final blow's stop frame while a ground stomp with
+        // stop < strike aborts before landing.
+        if (incoming >= 0 && now < s.AttackEnd)
         {
             int stop = StopTickOf(in s, tech, s.NextBlow);
             if (stop < FinishTickOf(in s, tech) && now >= stop)
@@ -833,14 +867,18 @@ public sealed partial class CombatSystem
     }
 
     /// <summary>
-    /// A swing past its end: a full swing waits out the pause its outcome sets once the no-defence timer (+0x14c) is out (<c>FUN_14060a590</c>);
-    /// a stop-frame cut or a swing ending while +0x14c still runs goes straight to deciding (state 4) with no wait.
+    /// Ends a swing past its end (<c>FUN_14060a590</c> <c>0x14060a8cb..0x14060a90b</c>, <b>Verified</b>): a full swing stays in state 0 until both
+    /// clip end and <see cref="CombatSlot.DefendReadyTick"/> pass, then always arms <see cref="CombatSlot.PauseUntil"/>; a stop-frame cut exits to
+    /// state 4 immediately, arming the pause when <see cref="CombatSlot.DefendReadyTick"/> has passed and skipping it while it still runs.
     /// </summary>
     void SwingEnd(ref CombatSlot s, int now, float dt)
     {
         if (s.AttackTech < 0 || now < s.AttackEnd) return;
 
-        bool waits = s.AttackEnd >= FinishTickOf(in s, _techniques[s.AttackTech]) && now >= s.DefendReadyTick;
+        bool full = s.AttackEnd >= FinishTickOf(in s, _techniques[s.AttackTech]);
+        if (full && now < s.DefendReadyTick) return;
+
+        bool waits = full || now >= s.DefendReadyTick;
         s.AttackTech = -1;
         s.NextBlow = 0;
         if (!waits) return;
@@ -880,25 +918,32 @@ public sealed partial class CombatSystem
     }
 
     /// <summary>
-    /// Whether <paramref name="s"/> aborts its swing to defend this tick (<c>FUN_14060a970</c>).
+    /// Whether <paramref name="s"/> aborts its swing to defend this tick (<c>FUN_14060a970</c> -> <c>FUN_1406083d0(0.5, 0.5)</c>): non-animal,
+    /// incoming blow at 0.5+, own swing under 0.5 (does not read +0x14c).
     /// </summary>
-    bool AbortsSwing(in CombatSlot s, int now, float incoming) =>
-        incoming >= CombatTuning.AbortIncomingProgress && SwingProgress(in s, now) < CombatTuning.AbortOwnProgress && now >= s.DefendReadyTick;
+    bool AbortsSwing(in CombatSlot s, bool animal, int now, float incoming) =>
+        !animal && incoming >= CombatTuning.AbortIncomingProgress && SwingProgress(in s, now) < CombatTuning.AbortOwnProgress;
+
+    /// <summary>
+    /// The tick at which blow <paramref name="blow"/> of <paramref name="tech"/> lands (<c>FUN_14060a590</c> / <c>FUN_140666520</c>).
+    /// </summary>
+    static int StrikeTickOf(in CombatSlot s, CombatTechnique tech, int blow) =>
+        s.AttackStart + (int)MathF.Ceiling(tech.StrikeProgress(blow) * s.AttackLength);
 
     /// <summary>
     /// The tick at which <paramref name="tech"/>'s current blow section reaches its <c>anim stop frame</c> (<c>FUN_14060a590</c>).
     /// </summary>
     static int StopTickOf(in CombatSlot s, CombatTechnique tech, int nextBlow) =>
-        s.AttackStart + (int)MathF.Ceiling(tech.StopProgress(nextBlow > 0 ? nextBlow : tech.Blows) * s.AttackTicks);
+        s.AttackStart + (int)MathF.Ceiling(tech.StopProgress(nextBlow > 0 ? nextBlow : tech.Blows) * s.AttackLength);
 
     /// <summary>
     /// The tick at which <paramref name="s"/> finishes its full swing (<c>max(EndProgress, 0.98)</c>).
     /// </summary>
     static int FinishTickOf(in CombatSlot s, CombatTechnique tech) =>
-        s.AttackStart + Math.Max(1, (int)MathF.Ceiling(Math.Max(tech.EndProgress, CombatTuning.SwingFinished) * s.AttackTicks));
+        s.AttackStart + Math.Max(1, (int)MathF.Ceiling(Math.Max(tech.EndProgress, CombatTuning.SwingFinished) * s.AttackLength));
 
     /// <summary>
-    /// Whether <paramref name="o"/> cuts its swing at a stop frame on tick <paramref name="now"/> (ending without <see cref="CombatSlot.PauseUntil"/>).
+    /// Whether <paramref name="o"/> cuts its swing at a stop frame on tick <paramref name="now"/>.
     /// </summary>
     bool StopsSwing(in CombatSlot o, int now, float incoming)
     {
@@ -908,7 +953,7 @@ public sealed partial class CombatSystem
         if (incoming < 0) return false;
 
         int nextBlow = o.NextBlow;
-        if (nextBlow > 0 && now >= o.AttackStart + (int)MathF.Ceiling(tech.StrikeProgress(nextBlow) * o.AttackTicks))
+        if (nextBlow > 0 && now >= StrikeTickOf(in o, tech, nextBlow))
             nextBlow = nextBlow < tech.Blows ? nextBlow + 1 : 0;
 
         int stop = StopTickOf(in o, tech, nextBlow);
@@ -919,7 +964,7 @@ public sealed partial class CombatSystem
     /// Step 5: deciding tries attacking first; only when that fails does the fighter defend, or a defence in progress follows the next blow.
     /// </summary>
     void Decide(World world, int i, ref CombatSlot s, CharacterCold cold, ulong key, int now, float dt, EffectBuffer effects, bool fighting,
-            bool aborted, bool approaching, float incoming)
+            bool aborted, bool approaching, float incoming, ref JoinRefusal refusal)
     {
         // 5. Deciding tries attacking first (asking the target, StartAttack); only when that fails does a fighter defend against the blows
         // coming at it, from anyone (docs/game/combat.md "Pacing"). Being attacked cuts the pause after an attack short; an opponent that lost
@@ -941,9 +986,13 @@ public sealed partial class CombatSystem
             // (PursuitSystem) and asks again each tick. A path chaser does not decide (states 10/11), so it neither joins nor is refused (#776).
             if (fighting && !blocked && !s.Engaged && !given && !holds)
             {
-                s.Engaged = MayJoin(world, i, s.TargetSlot, now);
+                s.Engaged = MayJoin(world, i, s.TargetSlot, now, in refusal);
                 if (s.Engaged) s.JoinedEpoch = _read[s.TargetSlot].ListEpoch;
-                else s.RefusedTick = now;
+                else
+                {
+                    s.RefusedTick = now;
+                    refusal = new JoinRefusal(new CharacterId(s.TargetSlot, s.TargetGeneration), i);
+                }
             }
             bool paused = now < s.PauseUntil;
             if (holds) s.CircleState = false;
@@ -960,15 +1009,31 @@ public sealed partial class CombatSystem
             }
             if (!s.Engaged) s.CircleState = false;
 
-            // Only a fighter defends, and one walking in to swing not until its approach ends (StartAttack): a target whose fight is off is simply hit (the ask answers "attack", docs/game/combat.md "Fight lifecycle
-            // and orders").
+            // The Block order's slot-freeing timer ticks only inside state 5 (CircleStateAI::update 0x1402b345e, Verified) and resets on exit.
+            if (fighting && s.CircleState && Blocking(cold))
+            {
+                if (s.BlockTimerTick == 0) s.BlockTimerTick = now + BlockTimerTicks(world, key, now);
+                else if (now >= s.BlockTimerTick)
+                {
+                    s.SlotsCleared = now;
+                    s.BlockTimerTick = now + BlockTimerTicks(world, key, now);
+                }
+            }
+            else s.BlockTimerTick = 0;
+
+            // Only a fighter defends, and one walking in to swing not until its approach ends (StartAttack): a target whose fight is off is simply
+            // hit (the ask answers "attack", docs/game/combat.md "Fight lifecycle and orders").
             if (!s.Attacking && !paused && now >= s.DefendReadyTick && (fighting || cold.InCombat))
                 React(world, i, ref s, cold, key, now, dt, effects);
         }
-        else if (s.ReactTech >= 0 && s.AttackTech < 0 && (fighting || cold.InCombat))
-            // A defence in progress meets another blow: the defence update (FUN_140609c70, which does not read the +0x14c timer) follows the most
-            // advanced incoming swing.
-            Reconsider(world, i, ref s, cold, key, now, dt, effects);
+        else
+        {
+            s.BlockTimerTick = 0;
+            if (s.ReactTech >= 0 && s.AttackTech < 0 && (fighting || cold.InCombat))
+                // A defence in progress meets another blow: the defence update (FUN_140609c70, which does not read the +0x14c timer) follows the
+                // most advanced incoming swing.
+                Reconsider(world, i, ref s, cold, key, now, dt, effects);
+        }
     }
 
     #endregion
@@ -986,7 +1051,7 @@ public sealed partial class CombatSystem
         var fighter = cold.Fighter!;
 
         // the Block order or a gate bash: defends, starts no attack
-        if (!fighter.CanAttack || Orders.Has(cold, CharacterOrders.Block) || cold.Bashing is not null) return;
+        if (!fighter.CanAttack || Blocking(cold) || cold.Bashing is not null) return;
 
         // A fighter draws before it swings (the plan's Equipping weapon step precedes Attacking, hasWeaponEquipped, docs/game/ai-tasks.md): never a
         // swing with the weapon still sheathed.
@@ -1009,7 +1074,8 @@ public sealed partial class CombatSystem
         else if (!Asks(world, i, ref s, cold, now, incoming, effects)) return;
 
         if (pick >= 0) BeginSwing(world, i, ref s, cold, pick, now, dt);
-        else s.Approaching = fighter.IsAnimal || incoming < CombatTuning.ApproachDefendProgress;
+        else if (fighter.IsAnimal || incoming < CombatTuning.ApproachDefendProgress) s.Approaching = true;
+        else WaitToAsk(world, ref s, now);
     }
 
     /// <summary>
@@ -1020,7 +1086,7 @@ public sealed partial class CombatSystem
     bool CirclesIn(World world, int i, ref CombatSlot s, CharacterCold cold, ulong key, int now, EffectBuffer effects)
     {
         var fighter = cold.Fighter!;
-        if (!fighter.CanAttack || Orders.Has(cold, CharacterOrders.Block) || cold.Bashing is not null || !HasWay(world, i, in s, cold)) return false;
+        if (!fighter.CanAttack || Blocking(cold) || cold.Bashing is not null || !HasWay(world, i, in s, cold)) return false;
 
         float space = NearestFriend(world, i, in s, cold), room = BodyRoom(cold);
         if (space < room) return false;
@@ -1034,7 +1100,7 @@ public sealed partial class CombatSystem
 
         bool roomy = space >= room * CircleRoomFactor, melee = InMeleeFight(t), faces = melee && FacesBlow(world, i, t, now);
         bool takes = roomy || CircleTakesSlot(world, i, in s, t, tc, melee, now);
-        if (!faces && melee && HasInitiative(world, i, ref s, t, cold, tc, now, effects)) MarkWon(ref s, t, now);
+        if (!faces && melee && HasInitiative(world, i, ref s, t, cold, tc, now, effects)) MarkWon(world, i, ref s, t, now);
         if (takes) effects.Emit(i, t, SlotGrantEffect, arg: AvailableSlots(world, t, tc, now));
         return roomy;
     }
@@ -1048,13 +1114,24 @@ public sealed partial class CombatSystem
         melee && !FacesBlow(world, i, t, now) && (!s.YieldsTo(t, now) || Open(world, t, tc, FightsBack(world, t, i), now, out _));
 
     /// <summary>
-    /// Fighter <paramref name="s"/> won its ask at <paramref name="t"/>, which is told to defend, unless it stumbles: that answer leaves its plan
-    /// alone (<c>FUN_140666a30</c>).
+    /// Fighter <paramref name="s"/> won its ask at <paramref name="t"/>, which is told to defend unless it stumbles, is already defending, is
+    /// swinging, or (fighting someone else with <c>+0x144</c> clear) is already told to defend (<c>FUN_140666a30</c>, <b>Verified</b>).
     /// </summary>
-    void MarkWon(ref CombatSlot s, int t, int now)
+    void MarkWon(World world, int i, ref CombatSlot s, int t, int now)
     {
-        if (now >= _read[t].StunUntil) s.WonAskTick = now;
+        ref readonly var target = ref _read[t];
+        if (now < target.StunUntil || target.ReactTech >= 0 || target.AttackTech >= 0) return;
+        if (!FightsBack(world, t, i) && now >= target.PauseUntil && now < target.AskTick) return;
+
+        s.WonAskTick = now;
     }
+
+    /// <summary>
+    /// Told to defend by an attacker that won an ask at it, a defender waits <see cref="CombatTuning.AfterBlockPause"/> (0.2 s,
+    /// <c>FUN_140666a30</c> → <c>calculateDeadTime(2)</c>) before deciding again without shortening an active wait.
+    /// </summary>
+    static void WaitAsDefender(World world, ref CombatSlot s, int now) =>
+        s.AskTick = Math.Max(s.AskTick, now + PauseTicks(CombatTuning.AfterBlockPause, world.TickSeconds));
 
     /// <summary>
     /// Told to defend, a fighter waits <see cref="CombatTuning.YieldSeconds"/> before it asks again (<see cref="CombatSlot.AskTick"/>). So does one
@@ -1088,13 +1165,15 @@ public sealed partial class CombatSystem
         var tc = world.Characters.Cold(t)!;
         var medical = cold.Medical!;
         var fighter = cold.Fighter!;
+        // AnimAnimal::vslot_8 (0x1405b14f5) + chooseAttack (0x14088806b, Verified): an animal still turning toward its target picks no attack.
+        if (fighter.IsAnimal && cold.Animation is { AnimalTurning: true }) return -1;
 
-        // The gap to where the target will be (a target that is not fighting is led by LeadSeconds, FUN_1402b4570).
-        var aim = AimOf(prev, t);
+        // The gap to where the target will be (a target not in a melee fight is led by AimLeadSeconds, FUN_1402b4570).
+        var aim = AimOf(prev, t, tc);
         var query = new AttackQuery
         {
             Category = MovesCategory(fighter, fighter.TechniqueCategory),
-            Skill = cold.Stats![fighter.WeaponSkill],
+            Skill = WeaponSkillLevel(cold, fighter),
             UnarmedSkill = UnarmedRating(world, i, cold, fighter),
             Animal = fighter.IsAnimal,
             Prone = medical.Prone,
@@ -1150,7 +1229,7 @@ public sealed partial class CombatSystem
         if (!wins) return false;
 
         s.SlotFree = !melee;
-        if (melee) MarkWon(ref s, t, now);
+        if (melee) MarkWon(world, i, ref s, t, now);
         return true;
     }
 
@@ -1163,11 +1242,14 @@ public sealed partial class CombatSystem
         var tech = _techniques[pick];
         s.AttackSeq++;
         s.AttackTech = pick;
+        s.ClearHeldBlock();
         s.LastTech = pick;
         s.AskTick = 0;
         s.AttackStart = now;
-        s.AttackTicks = Ticks(tech, PlayRate(world, i, cold, tech, attack: true), dt, cold);
-        s.AttackEnd = now + Math.Max(1, (int)MathF.Ceiling(Math.Max(tech.EndProgress, CombatTuning.SwingFinished) * s.AttackTicks));
+        float exact = ExactTicks(tech, PlayRate(world, i, cold, tech, attack: true), dt, cold);
+        s.AttackTicks = Math.Max(2, (int)MathF.Ceiling(exact));
+        s.AttackExactTicks = exact;
+        s.AttackEnd = now + Math.Max(1, (int)MathF.Ceiling(Math.Max(tech.EndProgress, CombatTuning.SwingFinished) * exact));
         s.NextBlow = 1;
         s.LastOutcome = BlowOutcome.Missed;
         s.AttackFrom = prev[i].Position;
@@ -1184,15 +1266,15 @@ public sealed partial class CombatSystem
 
     /// <summary>
     /// Whether a fighter walking in to swing loses that attack because someone won an ask at it since its last step (<c>FUN_140666a30</c> writes the
-    /// asked one's plan to defend). It waits as the loser of a contest does (<see cref="CombatSlot.AskTick"/>); with a winner that walks in itself
-    /// it also yields to that one, not to a circling one, which asks again before it swings (<see cref="CirclesIn"/>).
+    /// asked one's plan to defend, arming 0.2 s <c>deadTimer</c> only when fighting the asker or already in <c>+0x144</c>). With a winner that walks
+    /// in itself it also yields to that one, not to a circling one, which asks again before it swings (<see cref="CirclesIn"/>).
     /// </summary>
     bool LosesApproach(World world, int i, ref CombatSlot s, int now)
     {
         int winner = AskedAndLost(world, i, now);
         if (winner < 0) return false;
 
-        WaitToAsk(world, ref s, now);
+        if (FightsBack(world, i, winner) || now < s.PauseUntil) WaitAsDefender(world, ref s, now);
         if (!_read[winner].Approaching) return true;
 
         s.YieldTo = winner;
@@ -1288,13 +1370,13 @@ public sealed partial class CombatSystem
         if (s.CircleState && now < target.PauseUntil)
         {
             int seen = now + 1 + StepTicks(world, t);
-            if (!atMe && !target.Picked && seen <= target.PauseUntil) (s.YieldTo, s.YieldUntil) = (t, seen);
+            if (!atMe && seen <= target.PauseUntil) (s.YieldTo, s.YieldUntil) = (t, seen);
             return false;
         }
 
         s.YieldTo = t;
         s.YieldUntil = now + PauseTicks(CombatTuning.AfterBlockPause, world.TickSeconds);
-        if (!s.CircleState && (atMe || !target.Picked)) WaitToAsk(world, ref s, now);
+        if (!s.CircleState) WaitToAsk(world, ref s, now);
         return false;
     }
 
@@ -1342,7 +1424,7 @@ public sealed partial class CombatSystem
         defending = target.ReactTech >= 0 && !ReactionEnds(world, t, in target, now, out _) || now < target.AskTick && now >= target.PauseUntil;
 
         if (now < target.StunUntil || target.Down || target.TargetSlot < 0 || target.Ranged || tc.Fighter is not { CanAttack: true }
-            || Orders.Has(tc, CharacterOrders.Block))
+            || Blocking(tc))
             return true;
 
         if (defending && !atAsker) return true;
@@ -1429,7 +1511,7 @@ public sealed partial class CombatSystem
         if (s.AttackTech < 0 || s.AttackTicks <= 0 || now >= s.AttackEnd) return false;
         if ((uint)s.TargetSlot >= (uint)prev.Length || !prev[s.TargetSlot].Alive || prev[s.TargetSlot].Generation != s.TargetGeneration) return false;
 
-        float clip = (now - s.AttackStart) / (float)s.AttackTicks;
+        float clip = (now - s.AttackStart) / s.AttackLength;
         return clip < _techniques[s.AttackTech].EndProgress;
     }
 
@@ -1443,7 +1525,7 @@ public sealed partial class CombatSystem
     {
         if (a.AttackTech < 0 || a.AttackTicks <= 0) return 0;
         if (a.NextBlow == 0) return 1;
-        float clip = Math.Clamp((now - a.AttackStart) / (float)a.AttackTicks, 0, 1);
+        float clip = Math.Clamp((now - a.AttackStart) / a.AttackLength, 0, 1);
         float strike = _techniques[a.AttackTech].StrikeProgress(a.NextBlow);
         return strike > 0 ? clip / strike : 1;
     }
@@ -1472,7 +1554,7 @@ public sealed partial class CombatSystem
         // the attack start's own turn, at the target's place
         if (now <= s.AttackStart + 1 && TurnsTo(prev[i].Position, prev[t].Position, out dir)) return true;
 
-        var aim = CombatTuning.Aim(prev[t].Position, prev[t].Velocity, tc.InCombat);
+        var aim = CombatTuning.Aim(prev[t].Position, prev[t].Velocity, InFightMode(tc));
         if (!((aim - prev[i].Position).Length() > 8)) return false;
         float defence = DefenceRating(world, t, tc, target);
         float window = MathF.Max(0.6f * (20 - (defence - s.AttackSkill)) / 20, MathF.Max(0.1f, (4 - FightersAt(world, t)) / 3f));
@@ -1579,7 +1661,7 @@ public sealed partial class CombatSystem
     /// Takes back the slot of a swing whose last blow is through (<see cref="SlotReleaseEffect"/>).
     /// </summary>
     void ApplySlotRelease(World world, in Effect e) =>
-        _attackSlots.Release(world.Characters.IdOf(e.Target), TimedSlots(world, e.Target), world.Characters.IdOf(e.Source));
+        _attackSlots.Release(world.Characters.IdOf(e.Target), TimedSlots(world, e.Target), world.Characters.IdOf(e.Source), by: e.Source);
 
     /// <summary>
     /// A swing or hit reaction leaves one slot. Otherwise a server boss has its own limit in place of the usual race-adjusted count.
@@ -1612,10 +1694,10 @@ public sealed partial class CombatSystem
     /// Whether <paramref name="i"/> gets, or already holds, one of its target's attack slots (docs/game/combat.md "Attack slots and circling",
     /// <c>FUN_140666310</c> / <c>FUN_1406661d0</c>): <see cref="AttackSlots"/> plus the target race's <c>extra attack slots</c> (1 to 5), only the
     /// first while the target swings itself or plays a hit reaction (<c>FUN_1406661d0</c>, <b>Verified</b>). The slot outlasts a lost contest and a
-    /// swing given up (<see cref="AttackSlotTable"/>). The original grants in its update order; here the
-    /// other fighters that may ask on the same tick and have a lower slot go first (engine choice). Their asks are foreseen from the last tick's
-    /// state only, as Act and <see cref="StartAttack"/> gate them (engaged, deciding now, out of the pause or attacked, enough body room, within
-    /// their asking range, same floor, not on a path chase), so a crowded or blocked lower-slot fighter does not lock higher slots out and
+    /// swing given up (<see cref="AttackSlotTable"/>). The original grants in its update order; here the other fighters that may ask on the same tick
+    /// and come first in the round (<see cref="AttackSlotTable.AsksFirst"/>, from the one that gave the slot back) go first. Their asks are foreseen
+    /// from the last tick's state only, as Act and <see cref="StartAttack"/> gate them (engaged, deciding now, out of the pause or attacked, enough
+    /// body room, within their asking range, same floor, not on a path chase), so a crowded or blocked fighter does not lock the later ones out and
     /// the count is never exceeded. Asked only at a target in a melee fight or by a fighter circling in (<see cref="InMeleeFight"/>).
     /// </summary>
     bool HasSlot(World world, int i, int t, CharacterCold tc, int now)
@@ -1629,13 +1711,15 @@ public sealed partial class CombatSystem
         int free = _attackSlots.Free(owner, slots);
         if (free <= 0) return false;
 
+        int from = _attackSlots.GivenBackBy(owner);
+
         // The fighters at the target within EngageScanRadius of it (the index's list, kept to the grid's cells round it).
         var range = world.Grid.Range(prev[t].Position.X, prev[t].Position.Z, CombatTuning.EngageScanRadius);
         int generation = prev[t].Generation;
         var at = prev[t].Position;
         foreach (var (_, x, z, other) in _index.AttackersOf(t))
         {
-            if (other >= i || !range.Holds((x, z))) continue;
+            if (other == i || !AttackSlotTable.AsksFirst(from, other, i) || !range.Holds((x, z))) continue;
 
             ref readonly var o = ref _read[other];
             if (o.TargetGeneration != generation || o.Down || o.Ranged || _attackSlots.Holds(owner, slots, table.IdOf(other))) continue;
@@ -1680,8 +1764,8 @@ public sealed partial class CombatSystem
     }
 
     /// <summary>
-    /// Whether lower-slot attacker <paramref name="other"/> passes <see cref="Decide"/> and <see cref="StartAttack"/>'s pre-slot gates on this
-    /// tick, so its ask competes for an attack slot round <paramref name="t"/>.
+    /// Whether attacker <paramref name="other"/>, earlier in the round, passes <see cref="Decide"/> and <see cref="StartAttack"/>'s pre-slot gates on
+    /// this tick, so its ask competes for an attack slot round <paramref name="t"/>.
     /// </summary>
     bool MayAskOther(World world, int other, int t, CharacterCold tc, Vector3 at, int now)
     {
@@ -1692,14 +1776,15 @@ public sealed partial class CombatSystem
         if (o.Approaching || _read[t].YieldsTo(other, now)) return false;
         if (now < o.AskTick) return false;   // told to defend, it asks nobody yet
 
-        // It decides this tick when its swing or reaction ends without arming PauseUntil: a stop-frame cut, a swing ending while +0x14c still
-        // runs (FUN_14060a590), or a finished dodge.
+        // It decides this tick when its swing or reaction ends without arming PauseUntil: a stop-frame cut while +0x14c still runs
+        // (FUN_14060a590), or a finished dodge. Full swings always arm PauseUntil once +0x14c clears.
         float incomingOther = Incoming(world, other, now, out _);
         int ready = o.ReadyTick;
         if (o.AttackTech >= 0)
         {
-            bool endsFree = StopsSwing(in o, now, incomingOther) || now >= o.AttackEnd && now < o.DefendReadyTick;
-            if (AbortsSwing(in o, now, incomingOther) || !endsFree) return false;
+            bool animal = world.Characters.Cold(other)?.Fighter?.IsAnimal == true;
+            bool endsFree = StopsSwing(in o, now, incomingOther) && now < o.DefendReadyTick;
+            if (AbortsSwing(in o, animal, now, incomingOther) || !endsFree) return false;
         }
         else if (o.ReactTech >= 0)
         {
@@ -1720,10 +1805,10 @@ public sealed partial class CombatSystem
         var table = world.Characters;
         var prev = table.Previous;
         var c = table.Cold(other);
-        if (c?.Fighter is not { CanAttack: true } || Orders.Has(c, CharacterOrders.Block)) return false;
+        if (c?.Fighter is not { CanAttack: true } || Blocking(c)) return false;
         if (OtherFloor(world, other, prev[other].Position, t, at)) return false;
         if (o.Reach > 0 && !CombatTuning.InAskRange(prev[other].Position, at, o.Reach, c, tc)) return false;
-        if (!Listed(in o, in _read[t]) && !MayJoin(world, other, t, now) || ChasesOnPath(world, other, in o, t))
+        if (!Listed(in o, in _read[t]) && !MayJoin(world, other, t, now, in JoinRefusal.None) || ChasesOnPath(world, other, in o, t))
             return false;
 
         float space = NearestFriend(world, other, in o, c), room = BodyRoom(c);
@@ -1732,10 +1817,11 @@ public sealed partial class CombatSystem
 
     /// <summary>
     /// Where target <paramref name="t"/> will be when <see cref="StartAttack"/> measures reach: its last position, led by
-    /// <see cref="CombatTuning.AimLeadSeconds"/> while out of a fight.
+    /// <see cref="CombatTuning.AimLeadSeconds"/> while not in a melee fight (<see cref="InFightMode"/>, its fight as <see cref="_inFight"/> has it:
+    /// the target's own Act may end it meanwhile).
     /// </summary>
-    Vector3 AimOf(ReadOnlySpan<CharacterHot> prev, int t) =>
-        CombatTuning.Aim(prev[t].Position, prev[t].Velocity, _inFight[t]);
+    Vector3 AimOf(ReadOnlySpan<CharacterHot> prev, int t, CharacterCold? tc) =>
+        CombatTuning.Aim(prev[t].Position, prev[t].Velocity, _inFight[t] && SteersToFight(tc));
 
     /// <summary>
     /// Whether fighter <paramref name="i"/> has enough room from non-enemies to ask for an attack slot (<c>FUN_14060c670</c>,
@@ -1778,14 +1864,25 @@ public sealed partial class CombatSystem
     internal static bool Listed(in CombatSlot o, in CombatSlot target) => o.Engaged && o.JoinedEpoch == target.ListEpoch;
 
     /// <summary>
-    /// Whether <paramref name="i"/> may join the fighters its target lets close in (<see cref="MaxEngaged"/>, <c>FUN_140666e20</c>): it joins while
-    /// fewer are in. The ones that are not in yet ask whenever they decide; those with a lower slot ask first (engine choice for the original's
-    /// update order), counted only when they may decide this tick (not staggered, blocking or dodging, or swinging past the point where it could
-    /// still give the swing up) and not on a path chase, so a fighter is not left out for one that does not ask. The melee alert's entries
-    /// (<see cref="AlertedAttackers"/>) that do not fight <paramref name="t"/> and are still on the list take room too, and one the alert put there
-    /// already is in (<c>FUN_140666e20</c>'s contains test comes first).
+    /// The last direct refusal in one partition's <see cref="Act"/>. Its awake fighters ask in ascending slot order.
     /// </summary>
-    bool MayJoin(World world, int i, int t, int now)
+    readonly record struct JoinRefusal(CharacterId Target, int Applicant)
+    {
+        /// <summary>
+        /// No prior refusal, also used for <see cref="MayAskOther"/>'s out-of-order requests.
+        /// </summary>
+        public static readonly JoinRefusal None = new(CharacterId.None, -1);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="i"/> may join the fighters its target lets close in (<see cref="MaxEngaged"/>, <c>FUN_140666e20</c>): it joins while
+    /// fewer are in. The ones that are not in yet ask whenever they decide, in the round after the target, whose blows make the room
+    /// (<see cref="AttackSlotTable.AsksFirst"/>), counted only when they may decide this tick (not staggered, blocking or dodging, or swinging past
+    /// the point where it could still give the swing up) and not on a path chase, so a fighter is not left out for one that does not ask. The melee
+    /// alert's entries (<see cref="AlertedAttackers"/>) that do not fight <paramref name="t"/> and are still on the list take room too, and one the
+    /// alert put there already is in (<c>FUN_140666e20</c>'s contains test comes first).
+    /// </summary>
+    bool MayJoin(World world, int i, int t, int now, in JoinRefusal refusal)
     {
         var prev = world.Characters.Previous;
         int generation = prev[t].Generation, count = 0;
@@ -1796,17 +1893,29 @@ public sealed partial class CombatSystem
             if (a >= 0 && !(_read[a].TargetSlot == t && _read[a].TargetGeneration == generation)) count++;
         }
 
+        if (count >= MaxEngaged) return false;
+
+        // The read buffer, alerts and post-move path checks stay fixed during Act. Everyone counted against an earlier applicant in the round
+        // after t still counts against a later one, unless the latter was itself on the list. Alerts above admit their own members even on a full list.
+        if (refusal.Target == new CharacterId(t, generation) && refusal.Applicant >= 0
+            && AttackSlotTable.AsksFirst(t, refusal.Applicant, i) && !_read[i].Engaged)
+            return false;
+
         var range = world.Grid.Range(prev[t].Position.X, prev[t].Position.Z, CombatTuning.EngageScanRadius);
         foreach (var (_, x, z, other) in _index.AttackersOf(t))
         {
             if (other == i || !range.Holds((x, z))) continue;
             ref readonly var o = ref _read[other];
             if (o.TargetGeneration != generation || o.Down || o.Ranged) continue;
-            if (!Listed(in o, in _read[t]) && (other > i || !MayDecide(world, other, in o, now) || ChasesOnPath(world, other, in o, t))) continue;
+
+            bool counts = Listed(in o, in _read[t])
+                || AttackSlotTable.AsksFirst(t, other, i) && MayDecide(world, other, in o, now) && !ChasesOnPath(world, other, in o, t);
+            if (!counts) continue;
+
             if (++count >= MaxEngaged) return false;
         }
 
-        return count < MaxEngaged;
+        return true;
     }
 
     /// <summary>
@@ -1947,16 +2056,22 @@ public sealed partial class CombatSystem
 
     /// <summary>
     /// Whether a fighter whose last tick's state is <paramref name="o"/> reaches Act's deciding step this tick (its swing or defence ends now, or an
-    /// incoming blow aborts or stop-cuts its swing); one walking in to swing decides nothing.
+    /// incoming blow stop-cuts its swing); one walking in to swing or aborting into state 3 decides nothing.
     /// </summary>
     bool MayDecide(World world, int other, in CombatSlot o, int now)
     {
         if (now < o.StunUntil || o.Approaching) return false;
         if (o.ReactTech >= 0) return ReactionEnds(world, other, in o, now, out _);
-        if (o.AttackTech < 0 || now >= o.AttackEnd) return true;
+        if (o.AttackTech < 0) return true;
+        if (now >= o.AttackEnd)
+        {
+            bool full = o.AttackEnd >= FinishTickOf(in o, _techniques[o.AttackTech]);
+            return !full || now >= o.DefendReadyTick;
+        }
 
         float incoming = Incoming(world, other, now, out _);
-        return AbortsSwing(in o, now, incoming) || StopsSwing(in o, now, incoming);
+        bool animal = world.Characters.Cold(other)?.Fighter?.IsAnimal == true;
+        return !AbortsSwing(in o, animal, now, incoming) && StopsSwing(in o, now, incoming);
     }
 
     #endregion
@@ -1971,6 +2086,10 @@ public sealed partial class CombatSystem
     /// <see cref="FightersAt"/>'s count per target, made by <see cref="IndexAttackers"/>.
     /// </summary>
     int[] _fightersAt = [];
+    /// <summary>
+    /// <see cref="InFightMode"/> of each target somebody is after, as <see cref="IndexAttackers"/> found it (<see cref="TargetFights"/>).
+    /// </summary>
+    bool[] _targetFights = [];
 
     /// <summary>
     /// Lists who is after whom from the combat state as it stands (<see cref="AttackerIndex"/>), for <see cref="FightersAt"/> and the act's checks;
@@ -1985,9 +2104,24 @@ public sealed partial class CombatSystem
         _indexedSize = n;
 
         // FightersAt's counts, once per target: asked per attacker, a crowd round one target would walk its list once per member.
-        if (_fightersAt.Length < n) _fightersAt = new int[Math.Max(n, _fightersAt.Length * 2)];
-        for (int t = 0; t < n; t++) _fightersAt[t] = _index.AttackersOf(t).IsEmpty ? 0 : CountFightersAt(world, t);
+        if (_fightersAt.Length < n)
+        {
+            _fightersAt = new int[Math.Max(n, _fightersAt.Length * 2)];
+            _targetFights = new bool[_fightersAt.Length];
+        }
+        for (int t = 0; t < n; t++)
+        {
+            bool attacked = !_index.AttackersOf(t).IsEmpty;
+            _fightersAt[t] = attacked ? CountFightersAt(world, t) : 0;
+            _targetFights[t] = attacked && InFightMode(world.Characters.Cold(t));
+        }
     }
+
+    /// <summary>
+    /// <see cref="InFightMode"/> of the target <paramref name="t"/> of some fighter as of <see cref="IndexAttackers"/>, for the pursuit, whose
+    /// parallel jobs write the steering the test reads.
+    /// </summary>
+    internal bool TargetFights(int t) => (uint)t < (uint)_targetFights.Length && _targetFights[t];
 
     /// <summary>
     /// The melee fighters (engaged or circling) at <paramref name="t"/>, as of the last tick: the original's engaged count plus the askers it turned
@@ -2015,16 +2149,30 @@ public sealed partial class CombatSystem
 
     /// <summary>
     /// Ends the reaction in progress when <see cref="ReactionEnds"/> says so; a plain block's wait arms both <see cref="CombatSlot.ReadyTick"/> and
-    /// <see cref="CombatSlot.PauseUntil"/> (<c>FUN_140609c70</c>: +0x148 = 0.2 s and +0x144 = 1).
+    /// <see cref="CombatSlot.PauseUntil"/> (<c>FUN_140609c70</c>: +0x148 = 0.2 s and +0x144 = 1), unless <paramref name="skipWait"/> holds for a
+    /// mid-defence initiative win (<c>0x140666c77..0x140666da4</c>).
     /// </summary>
-    void EndReaction(World world, int i, ref CombatSlot s, int now, float dt)
+    void EndReaction(World world, int i, ref CombatSlot s, int now, float dt, bool skipWait = false)
     {
         if (!ReactionEnds(world, i, in s, now, out bool wait)) return;
         if (wait)
         {
-            int until = now + PauseTicks(CombatTuning.AfterBlockPause, dt);
-            s.ReadyTick = Math.Max(s.ReadyTick, until);
-            s.PauseUntil = Math.Max(s.PauseUntil, until);
+            if (!skipWait)
+            {
+                int until = now + PauseTicks(CombatTuning.AfterBlockPause, dt);
+                s.ReadyTick = Math.Max(s.ReadyTick, until);
+                s.PauseUntil = Math.Max(s.PauseUntil, until);
+            }
+
+            // Plain block leaves the active list without clearing +0x150 (FUN_140609c70 -> removeAnimation); getAnimationProgress returns 1.01.
+            if (s.ReactTech >= 0 && _techniques[s.ReactTech] is { IsBlock: true, IsDodge: false })
+            {
+                s.HeldBlockTech = s.ReactTech;
+                s.HeldBlockStart = s.ReactStart;
+                s.HeldBlockTicks = s.ReactTicks;
+                s.HeldBlockExactTicks = s.ReactExactTicks;
+                s.HeldBlockEnded = true;
+            }
         }
 
         s.ReactTech = -1;
@@ -2060,7 +2208,7 @@ public sealed partial class CombatSystem
 
             // A blow is on its way until the attacker's state shows it struck (a far attacker strikes at its own step, after the landing tick;
             // strikes apply after every Act).
-            int lands = a.AttackStart + (int)MathF.Ceiling(_techniques[a.AttackTech].StrikeProgress(a.NextBlow) * a.AttackTicks);
+            int lands = StrikeTickOf(in a, _techniques[a.AttackTech], a.NextBlow);
             float v = SwingProgress(in a, now);
             if (v <= 0 || !landing && v >= 1) continue;
             if (best.Attacker >= 0 && !Ahead(v, other, in best, keep)) continue;
@@ -2085,7 +2233,7 @@ public sealed partial class CombatSystem
     {
         wait = false;
         if (s.ReactTech < 0) return false;
-        if (_techniques[s.ReactTech].IsDodge) return now - s.ReactStart > HitOutcomes.DodgeTo * s.ReactTicks;
+        if (_techniques[s.ReactTech].IsDodge) return now - s.ReactStart > HitOutcomes.DodgeTo * s.ReactLength;
         if (MostAdvanced(world, i, now, s.ReactedSlot, landing: true).Attacker >= 0) return false;
 
         wait = true;
@@ -2107,29 +2255,29 @@ public sealed partial class CombatSystem
         // The start writes the current technique (+0x150) whatever comes of it: the defence picked, or none when it is too early, the roll fails or
         // the defender is an animal (FUN_140609290, Verified). So the next attack choice has no last technique to weigh down.
         s.LastTech = -1;
+        if (!stumbling && cold.Fighter!.IsAnimal)
+        {
+            // An animal never defends: checked before Startable (0x1406093a6..0x1406093bf, Verified); holds off the next try without clearing AskTick.
+            s.ReactedSlot = swing.Attacker;
+            s.DefendReadyTick = now + (int)MathF.Ceiling(CombatTuning.AnimalNoDefenceSeconds / dt);
+            s.ClearHeldBlock();
+            return;
+        }
         if (!Startable(in swing, i))
         {
             s.DefendReadyTick = now + (int)MathF.Ceiling(CombatTuning.EarlyDefenceSeconds / dt);
-            return;
-        }
-        if (!stumbling && cold.Fighter!.IsAnimal)
-        {
-            // An animal never defends: the start takes no technique and holds off the next try (FUN_140609290, the defender's asAnimal vfunc 0x248).
-            // It goes back to deciding at once (FUN_14060a190).
-            s.ReactedSlot = swing.Attacker;
-            s.DefendReadyTick = now + (int)MathF.Ceiling(CombatTuning.AnimalNoDefenceSeconds / dt);
-            s.AskTick = 0;
+            s.ClearHeldBlock();
             return;
         }
         StartDefence(world, i, ref s, cold, key, now, dt, effects, in swing, stumbling, reconsider: false);
     }
 
     /// <summary>
-    /// The defence update (<c>FUN_140609c70</c>): a defence follows the swing furthest on (a dodge too, so it turns to it); for a block, when that
-    /// swing or its blow changes, or every 1 s, it starts a new defence if the blow's side (worked out now, so an attacker that walked round counts)
-    /// differs from the block's. A block of the same side carries on; a dodge is never re-picked. While a blow lands nothing changes: the original
-    /// stores a swing's progress and resolves its blow in one update (<c>FUN_14060d6a0</c>), so a defence never turns to the next swing before the
-    /// blow it met is resolved.
+    /// The defence update (<c>FUN_140609c70</c>): a defence follows the swing furthest on (a dodge too, so it turns to it and updates the attack target);
+    /// for a block, it turns towards the followed attacker first (<c>lookatTarget</c> before <c>convertCutDirection</c>, unless holding a rear block),
+    /// and when that swing or its blow changes, or every 1 s, it starts a new defence if the blow's side differs from the block's. A block of the same
+    /// side carries on; a dodge is never re-picked. While a blow lands nothing changes: the original stores a swing's progress and resolves its blow in
+    /// one update (<c>FUN_14060d6a0</c>), so a defence never turns to the next swing before the blow it met is resolved.
     /// </summary>
     void Reconsider(World world, int i, ref CombatSlot s, CharacterCold cold, ulong key, int now, float dt, EffectBuffer effects)
     {
@@ -2140,18 +2288,47 @@ public sealed partial class CombatSystem
         s.ReactedSlot = swing.Attacker;
         s.ReactedSeq = swing.Seq;
         s.ReactedBlow = swing.Blow;
+
+        var prev = world.Characters.Previous;
+        if (changed) RetargetOnBlock(ref s, swing.Attacker, prev[swing.Attacker].Generation);
+
+        // CombatClass::blockState (FUN_140609c70) calls lookatTarget before convertCutDirection, synchronously updating the facing unless holding a
+        // rear block (directions 7/8/9); write Next[i].Yaw so BlowSide, ChooseDefence and ApplyBlow read the turned heading this tick.
+        float? faceYaw = null;
+        if (DefenceFaces(s.ReactTech) && TurnsTo(prev[i].Position, prev[swing.Attacker].Position, out var faceDir))
+        {
+            faceYaw = StrictMathF.Atan2(faceDir.X, faceDir.Y);
+            world.Characters.Next[i].Yaw = faceYaw.Value;
+        }
+
         if (_techniques[s.ReactTech].IsDodge || !changed && now < s.ReactCheckTick) return;
 
         s.ReactCheckTick = now + (int)MathF.Ceiling(CombatTuning.DefenceRecheckSeconds / dt);
-        if (_techniques[s.ReactTech].AttackDirection1 == BlowSide(world, i, in swing)) return;
+        if (_techniques[s.ReactTech].AttackDirection1 == BlowSide(world, i, in swing, faceYaw)) return;
         if (!Startable(in swing, i))
         {
-            // A new start that fails (too early, or not in the attacker's zone) ends the defence (state 4).
+            // A new start that fails (too early, or not in the attacker's zone) ends the defence (state 4) and clears +0x150 (FUN_140609290).
             s.ReactTech = -1;
+            s.ClearHeldBlock();
             s.DefendReadyTick = now + (int)MathF.Ceiling(CombatTuning.EarlyDefenceSeconds / dt);
             return;
         }
-        StartDefence(world, i, ref s, cold, key, now, dt, effects, in swing, stumbling: false, reconsider: true);
+        StartDefence(world, i, ref s, cold, key, now, dt, effects, in swing, stumbling: false, reconsider: true, faceYaw: faceYaw);
+    }
+
+    /// <summary>
+    /// Updates the fight target to the followed attacker when starting or switching a defence (<c>CombatClass::initialiseBlock</c> /
+    /// <c>CombatClass::blockState</c> -> <c>setAttackTarget</c>, <b>Verified</b>), leaving a player-picked focused target
+    /// (<see cref="CombatSlot.Picked"/> / <see cref="CombatSlot.TaskSlot"/>) intact so the next pick returns to it.
+    /// </summary>
+    static void RetargetOnBlock(ref CombatSlot s, int attacker, int generation)
+    {
+        if (s.Ranged || s.TargetSlot == attacker && s.TargetGeneration == generation) return;
+
+        s.TargetSlot = attacker;
+        s.TargetGeneration = generation;
+        s.Engaged = false;
+        s.Approaching = false;
     }
 
     /// <summary>
@@ -2162,13 +2339,14 @@ public sealed partial class CombatSystem
 
     /// <summary>
     /// The side the blow comes from as the fighter stands now (<c>FUN_140436520</c>): the swing's own direction, or its rear counterpart when the
-    /// attacker is behind.
+    /// attacker is behind. <paramref name="yawOverride"/> carries a synchronous block-update turn from this tick (<see cref="Reconsider"/>).
     /// </summary>
-    int BlowSide(World world, int i, in IncomingBlow swing)
+    int BlowSide(World world, int i, in IncomingBlow swing, float? yawOverride = null)
     {
         var prev = world.Characters.Previous;
         var tech = _techniques[_read[swing.Attacker].AttackTech];
-        return HitOutcomes.Facing(tech.DirectionOf(swing.Blow), HitOutcomes.Behind(prev[swing.Attacker].Position, prev[i].Position, prev[i].Yaw));
+        return HitOutcomes.Facing(tech.DirectionOf(swing.Blow),
+            HitOutcomes.Behind(prev[swing.Attacker].Position, prev[i].Position, yawOverride ?? prev[i].Yaw));
     }
 
     #endregion
@@ -2177,15 +2355,16 @@ public sealed partial class CombatSystem
 
     /// <summary>
     /// Starts the defence against <paramref name="swing"/>: the reaction roll, the technique for the blow's side (none tried again for a while after
-    /// a failure), its clip at once.
+    /// a failure), its clip at once, and the fight target updated to the followed attacker (<see cref="RetargetOnBlock"/>). A plain block whose clip
+    /// name matches an active held plain block keeps its progress (<c>runCombatAnim</c>, <c>FUN_140609290</c> -> <c>FUN_1405b7600</c>).
     /// </summary>
     void StartDefence(World world, int i, ref CombatSlot s, CharacterCold cold, ulong key, int now, float dt, EffectBuffer effects,
-        in IncomingBlow swing, bool stumbling, bool reconsider)
+        in IncomingBlow swing, bool stumbling, bool reconsider, float? faceYaw = null)
     {
         s.ReactedSlot = swing.Attacker;
         s.ReactedSeq = swing.Seq;
         s.ReactedBlow = swing.Blow;
-        int pick = ChooseDefence(world, i, cold, key, now, in swing, stumbling);
+        int pick = ChooseDefence(world, i, cold, key, now, in swing, stumbling, faceYaw);
 
         // No technique (a failed roll) or a dodge trains dodge against the attacker's rating (FUN_140609290 -> FUN_1408c6360, Verified);
         // arg carries attacker slot + 1 so sparring XP scales.
@@ -2195,31 +2374,56 @@ public sealed partial class CombatSystem
         if (pick < 0)
         {
             // No defence (a failed roll or no row for the side, alike: FUN_140887970 returns none for both): none is tried again for a while (the
-            // original's +0x14c).
+            // original's +0x14c) and +0x150 is cleared.
             s.DefendReadyTick = now + (int)MathF.Ceiling(CombatTuning.NoDefenceSeconds / dt);
+            s.ClearHeldBlock();
             if (reconsider) s.ReactTech = -1;   // the failed new start ends the defence (state 4, FUN_140609c70)
             return;
         }
 
+        RetargetOnBlock(ref s, swing.Attacker, world.Characters.Previous[swing.Attacker].Generation);
         s.AskTick = 0;
         s.ReactCheckTick = now + (int)MathF.Ceiling(CombatTuning.DefenceRecheckSeconds / dt);
         s.DefendReadyTick = Math.Max(s.DefendReadyTick, now + (int)MathF.Ceiling(CombatTuning.DefenceStartedSeconds / dt));
         if (pick == s.ReactTech) return;   // the same technique again: its clip plays on (FUN_1405b7600 finds the playing layer)
 
         var reaction = _techniques[pick];
-        int ticks = Ticks(reaction, PlayRate(world, i, cold, reaction, attack: false), dt, cold);
+        if (reaction is { IsBlock: true, IsDodge: false } && s.HeldBlockTech >= 0 && !s.HeldBlockEnded
+            && _techniques[s.HeldBlockTech].AnimName == reaction.AnimName)
+        {
+            // Matching plain block still in the active list (e.g. after a stumble): runCombatAnim continues its progress (FUN_140609290).
+            s.ReactTech = pick;
+            s.ReactStart = s.HeldBlockStart;
+            s.ReactTicks = s.HeldBlockTicks;
+            s.ReactExactTicks = s.HeldBlockExactTicks;
+            s.HeldBlockTech = pick;
+            return;
+        }
+
+        float exact = ExactTicks(reaction, PlayRate(world, i, cold, reaction, attack: false), dt, cold);
+        int ticks = Math.Max(2, (int)MathF.Ceiling(exact));
 
         // A successful roll can still be too late to reach the block or dodge window before impact.
         s.ReactTech = pick;
         s.ReactStart = now;
         s.ReactTicks = ticks;
+        s.ReactExactTicks = exact;
+        if (reaction is { IsBlock: true, IsDodge: false })
+        {
+            s.HeldBlockTech = pick;
+            s.HeldBlockStart = now;
+            s.HeldBlockTicks = ticks;
+            s.HeldBlockExactTicks = exact;
+            s.HeldBlockEnded = false;
+        }
+        else s.ClearHeldBlock();
     }
 
     /// <summary>
     /// The block or dodge roll against the swing's attacker, and the technique it picks for the blow's side (-1: none), as the defence filters leave
     /// it (<see cref="ICombatDefenceFilter"/>); each decision draws afresh (the tick salts the blow's counter).
     /// </summary>
-    int ChooseDefence(World world, int i, CharacterCold cold, ulong key, int now, in IncomingBlow swing, bool stumbling)
+    int ChooseDefence(World world, int i, CharacterCold cold, ulong key, int now, in IncomingBlow swing, bool stumbling, float? faceYaw = null)
     {
         var table = world.Characters;
         ref readonly var attack = ref _read[swing.Attacker];
@@ -2242,7 +2446,7 @@ public sealed partial class CombatSystem
             block = 0;
             dodge = DefenceFormulas.BlockChance(DodgeRating(cold, guard: true), attack.AttackSkill, _combat, 0, 95);
         }
-        int direction = BlowSide(world, i, in swing);
+        int direction = BlowSide(world, i, in swing, faceYaw);
 
         // A weapon of a data-named class without a stumble dodge of its own breaks out with its own category's (Meitou; -1: no fallback).
         int stumbleFallback = fighter.Weapon?.Data is { ClassCategory: not null } classed ? classed.SkillCategory : -1;

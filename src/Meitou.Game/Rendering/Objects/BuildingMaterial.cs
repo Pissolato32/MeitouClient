@@ -1,5 +1,6 @@
 using System.Numerics;
 using Meitou.Data;
+using Meitou.Data.Gameplay.Construction;
 
 namespace Meitou.Game.Rendering.Objects;
 
@@ -22,6 +23,7 @@ static class BuildingMaterial
     {
         int type = spec.GetInt("material type");
         bool alpha = type is 1 or 2;
+        var pbr = Frame.PbrMaterialMode.Resolve(spec);
         return new SurfaceMaterial
         {
             Description = $"{spec.Type} '{spec.Name}' (building material, " +
@@ -31,13 +33,15 @@ static class BuildingMaterial
             Diffuse2 = type == 3 ? Tex(spec, "texture map 2") : null,
             Normal2 = type == 3 ? Tex(spec, "normal map 2") : null,
             Metal = Tex(spec, "metalness map"),
+            Metal2 = type == 3 ? Tex(spec, "metalness map 2") : null,
+            Pbr = pbr,
             Alpha = alpha ? AlphaSource.NormalAlpha : AlphaSource.None,
             AlphaThreshold = alpha ? spec.GetInt("alpha threshold", 128) / 255f : 0,
             DoubleSided = type == 2,
             Emissive = type == 4,
             Tile = new Vector2(spec.GetFloat("tile X", 1), spec.GetFloat("tile Y", 1)) is var t && t.X != 0 && t.Y != 0 ? t : Vector2.One,
             SpecularMult = spec.GetFloat("specular mult", 1),
-            VertexColours = true,
+            VertexColours = !spec.GetBool(StockBuildings.NoVertexColours),
         };
     }
 
@@ -47,17 +51,22 @@ static class BuildingMaterial
     /// sides, whatever its <c>material type</c>; no second set, tiling, dust or emission. COLOURING takes the plant's tint, not the mesh's vertex
     /// colours. The dust is left out by <c>WorldObjectRenderer.MakeMaterials</c>.
     /// </summary>
-    public static SurfaceMaterial FromFarmSpec(GameRecord spec) => new()
+    public static SurfaceMaterial FromFarmSpec(GameRecord spec)
     {
-        Description = $"{spec.Type} '{spec.Name}' (farm plants)",
-        Diffuse = Tex(spec, "texture map") ?? "white.dds",
-        Normal = Tex(spec, "normal map"),
-        Metal = Tex(spec, "metalness map"),
-        Alpha = AlphaSource.NormalAlpha,
-        AlphaThreshold = spec.GetInt("alpha threshold", 128) / 255f,
-        DoubleSided = true,
-        SpecularMult = spec.GetFloat("specular mult", 1),
-    };
+        var pbr = Frame.PbrMaterialMode.Resolve(spec);
+        return new SurfaceMaterial
+        {
+            Description = $"{spec.Type} '{spec.Name}' (farm plants)",
+            Diffuse = Tex(spec, "texture map") ?? "white.dds",
+            Normal = Tex(spec, "normal map"),
+            Metal = Tex(spec, "metalness map"),
+            Pbr = pbr,
+            Alpha = AlphaSource.NormalAlpha,
+            AlphaThreshold = spec.GetInt("alpha threshold", 128) / 255f,
+            DoubleSided = true,
+            SpecularMult = spec.GetFloat("specular mult", 1),
+        };
+    }
 
     /// <summary>
     /// A record's path field, or null when empty.

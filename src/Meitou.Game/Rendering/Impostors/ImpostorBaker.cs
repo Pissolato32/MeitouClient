@@ -481,9 +481,21 @@ public sealed unsafe class ImpostorBaker : IDisposable
                     new() { Sphere = new Vector4(c, r), Dir = new Vector4(d, 0), Right = new Vector4(right, 0), Up = new Vector4(up, 0), Pass = pass },
                 }), 256);
                 var constants = new ViewConstants { ViewProjection = view * projection, Eye = eye, LightDir = Vector3.UnitY, FogDistance = 0 };
-                _frame.Bind(cmd, _program.P, in constants, [block.Binding]);
-                Draw(cmd, mainParts, main, formats, lodBias);
-                if (leaves is not null) Draw(cmd, leavesParts, leaves, formats, lodBias);
+                var binding = _frame.Prepare(in constants, [block.Binding]);
+                float savedLodBias = _gpu.LodBias;
+                _gpu.LodBias = lodBias;
+
+                try
+                {
+                    // Metal pushes IGpuContext.LodBias when binding the bindless table; Vulkan's samplers already carry lodBias from Draw.
+                    NativeFrame.Record(cmd, _program.P, in binding);
+                    Draw(cmd, mainParts, main, formats, lodBias);
+                    if (leaves is not null) Draw(cmd, leavesParts, leaves, formats, lodBias);
+                }
+                finally
+                {
+                    _gpu.LodBias = savedLodBias;
+                }
             }
 
             cmd.EndRendering();
@@ -756,7 +768,7 @@ public sealed class ImpostorBakeJob : IDisposable
         (this._baker, this._source, this._meshes, this._size) = (baker, source, meshes, size);
         _main = baker.Resolve(source.Main);
         _leaves = source.Leaves is { } l && meshes.Leaves is not null ? baker.Resolve(l) : null;
-        _assembler = new ImpostorAssembler(size.Grid, size.FramePixels, size.Levels);
+        _assembler = new ImpostorAssembler(size.Grid, size.FramePixels, size.Levels) { SourceRowsTopDown = !baker.Gpu.RenderTargetsBottomUp };
         _lodBias = size.LodBias(meshes.Radius * source.MeanScale);
     }
 

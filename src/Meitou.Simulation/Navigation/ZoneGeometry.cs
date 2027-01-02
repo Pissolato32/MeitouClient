@@ -270,6 +270,23 @@ internal sealed class GatherStats
 internal sealed class ZoneGeometry
 {
     /// <summary>
+    /// A geometry with its own triangle storage.
+    /// </summary>
+    public ZoneGeometry() : this(null)
+    {
+    }
+
+    /// <summary>
+    /// A worker may lend the three large lists until it finishes building the zone.
+    /// </summary>
+    internal ZoneGeometry(ZoneTriangleBuffer? buffer)
+    {
+        Vertices = buffer?.Vertices ?? [];
+        Indices = buffer?.Indices ?? [];
+        Areas = buffer?.Areas ?? [];
+    }
+
+    /// <summary>
     /// The zone the geometry was gathered for.
     /// </summary>
     public required ZoneCoordinate Zone { get; init; }
@@ -302,17 +319,17 @@ internal sealed class ZoneGeometry
     /// <summary>
     /// x, y, z per vertex.
     /// </summary>
-    public List<float> Vertices { get; } = [];
+    public List<float> Vertices { get; }
 
     /// <summary>
     /// Three vertex indices per triangle.
     /// </summary>
-    public List<int> Indices { get; } = [];
+    public List<int> Indices { get; }
 
     /// <summary>
     /// One <see cref="NavArea"/> per triangle.
     /// </summary>
-    public List<byte> Areas { get; } = [];
+    public List<byte> Areas { get; }
 
     /// <summary>
     /// Volumes that remove the walkable mesh inside them (interior hulls, foliage cutters, convex obstacles).
@@ -463,6 +480,12 @@ internal sealed class ZoneGeometry
     /// The triangle ranges of the exterior's floor-0 building parts (group 9), what a gate door's inner marker is dropped onto.
     /// </summary>
     public List<(int First, int Last)> Floor0Ranges { get; } = [];
+
+    /// <summary>
+    /// The triangle ranges of what the original's ground seed ray meets besides the terrain (FUN_1403d8ac0, mask 0x84244): floor-0 building parts
+    /// (group 9) and furniture on floor 0 (19), foliage collision (6 and 14) and map features (14).
+    /// </summary>
+    public List<(int First, int Last)> GroundCoverRanges { get; } = [];
 
     /// <summary>
     /// Hash of the zone's buildings (placement, rotation, record), the cache key of the built mesh (<see cref="ZoneGeometryGatherer.BuildingHash"/>);

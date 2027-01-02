@@ -12,6 +12,11 @@ namespace Meitou.Simulation.Population;
 public sealed record NestPiece(string Id, string Record, Vector3 Position, Quaternion Rotation)
 {
     /// <summary>
+    /// A saved building has a zone key. Its prefix names a whole zone, not a generated camp.
+    /// </summary>
+    internal bool FromSave { get; init; }
+
+    /// <summary>
     /// The key of the town building whose residents' nest stood it up (null: a wild nest's or a town centre's).
     /// </summary>
     public string? Home { get; init; }
@@ -28,6 +33,12 @@ public sealed record NestPiece(string Id, string Record, Vector3 Position, Quate
     /// </summary>
     public bool Outside { get; init; }
 }
+
+/// <summary>
+/// A camp's cage as a save keeps it (<see cref="Locks.FixtureRegistry.HeldCampCages"/>): its camp (a wild site, or
+/// <see cref="NestBuildings.TownCamp"/>), the piece, the owner faction (-1: none) and its lock.
+/// </summary>
+internal sealed record CampCage(int Camp, NestPiece Piece, int Owner, Locks.LockState Lock);
 
 /// <summary>
 /// The building surface the original's placement ray meets first over a resident nest's piece, and whether it is the nest's home.
@@ -318,6 +329,29 @@ public static partial class NestFurniture
     }
 
     /// <summary>
+    /// Keep a saved cage in place of the nearest generated one of its kind. Never replace a second saved cage or renumber other pieces.
+    /// If the scatter made too few, the remaining saved cages still stand so their prisoners have a fixture. One at the generated cage's own spot
+    /// stays with that one's home, which the save names only for a cage standing on it.
+    /// </summary>
+    internal static void RestoreCage(NestLayout layout, NestPiece cage)
+    {
+        int nearest = -1;
+        float best = float.PositiveInfinity;
+        for (int i = 0; i < layout.Pieces.Count; i++)
+        {
+            var piece = layout.Pieces[i];
+            if (piece.Id == cage.Id) return;
+            if (piece.FromSave || piece.Record != cage.Record) continue;
+
+            float distance = FlatDistanceSquared(piece.Position, cage.Position);
+            if (distance < best) (nearest, best) = (i, distance);
+        }
+
+        if (nearest < 0) layout.Pieces.Add(cage);
+        else layout.Pieces[nearest] = best < 1 && cage.Home is null ? cage with { Home = layout.Pieces[nearest].Home } : cage;
+    }
+
+    /// <summary>
     /// The squared distance between two points on X/Z.
     /// </summary>
     static float FlatDistanceSquared(Vector3 a, Vector3 b) => Vector2.DistanceSquared(new Vector2(a.X, a.Z), new Vector2(b.X, b.Z));
@@ -425,6 +459,11 @@ public sealed class NestBuildings
     public static int TownCamp(int site) => -1 - site;
 
     /// <summary>
+    /// The town site whose camp has key <paramref name="camp"/> (<see cref="TownCamp"/>).
+    /// </summary>
+    public static int TownOf(int camp) => -1 - camp;
+
+    /// <summary>
     /// The buildings camp <paramref name="camp"/> stood up (none when it stands nothing).
     /// </summary>
     public IReadOnlyList<NestPiece> Of(int camp) => _camps.TryGetValue(camp, out var c) ? c.Layout.Pieces : [];
@@ -433,6 +472,11 @@ public sealed class NestBuildings
     /// The TOWN record a camp was stood up from (null: none standing).
     /// </summary>
     public string? RecordOf(int camp) => _camps.TryGetValue(camp, out var c) ? c.Record : null;
+
+    /// <summary>
+    /// The camps standing, nests' and towns', by camp key.
+    /// </summary>
+    internal IEnumerable<int> Camps => _camps.Keys;
 
     /// <summary>
     /// The nests standing (not the towns), by wild site, with where each stands.
@@ -496,6 +540,148 @@ public sealed class NestBuildings
     }
 
     /// <summary>
+    /// Moves every resident-nest piece, debris mesh, loot drop and home furniture spot belonging to <paramref name="fromHome"/> rigidly from
+    /// (<paramref name="oldPos"/>, <paramref name="oldRot"/>) to (<paramref name="newPos"/>, <paramref name="newRot"/>), re-keying them to
+    /// <paramref name="toHome"/> when the home moved across zones. Returns the moved pieces with their owner faction and camp key so the caller
+    /// can re-register their fixtures.
+    /// </summary>
+    public List<(NestPiece Piece, int Owner, int Camp)> MoveHome(string fromHome, string toHome, Vector3 oldPos, Quaternion oldRot,
+        Vector3 newPos, Quaternion newRot)
+    {
+        var moved = new List<(NestPiece Piece, int Owner, int Camp)>();
+        var deltaRot = Quaternion.Normalize(NormalizeOrIdentity(newRot) * Quaternion.Inverse(NormalizeOrIdentity(oldRot)));
+        bool changed = false;
+
+        foreach (int campKey in _camps.Keys.ToList())
+        {
+            var camp = _camps[campKey];
+            changed |= MoveHomePieces(camp, campKey, fromHome, toHome, oldPos, newPos, deltaRot, moved);
+            changed |= MoveHomeMeshes(camp.Layout.Meshes, fromHome, toHome, oldPos, newPos, deltaRot);
+            changed |= MoveHomeDrops(camp.Layout.Drops, fromHome, toHome, oldPos, newPos, deltaRot);
+            changed |= MoveHomeFurniture(campKey, camp, fromHome, toHome, oldPos, newPos, deltaRot);
+        }
+
+        if (changed) Changed();
+        return moved;
+    }
+
+    /// <summary>
+    /// Moves a camp's pieces owned by <paramref name="fromHome"/> rigidly and appends them to <paramref name="moved"/>.
+    /// </summary>
+    static bool MoveHomePieces(Camp camp, int campKey, string fromHome, string toHome, Vector3 oldPos, Vector3 newPos, Quaternion deltaRot,
+        List<(NestPiece Piece, int Owner, int Camp)> moved)
+    {
+        bool changed = false;
+        var pieces = camp.Layout.Pieces;
+        for (int i = 0; i < pieces.Count; i++)
+        {
+            var p = pieces[i];
+            if (!string.Equals(p.Home, fromHome, StringComparison.Ordinal)) continue;
+
+            var updated = p with
+            {
+                Position = newPos + Vector3.Transform(p.Position - oldPos, deltaRot),
+                Rotation = Quaternion.Normalize(deltaRot * NormalizeOrIdentity(p.Rotation)),
+                Home = toHome,
+            };
+            pieces[i] = updated;
+            moved.Add((updated, camp.Owner, campKey));
+            changed = true;
+        }
+
+        return changed;
+    }
+
+    /// <summary>
+    /// Moves a camp's debris meshes owned by <paramref name="fromHome"/> rigidly.
+    /// </summary>
+    static bool MoveHomeMeshes(List<NestMesh> meshes, string fromHome, string toHome, Vector3 oldPos, Vector3 newPos, Quaternion deltaRot)
+    {
+        bool changed = false;
+        for (int i = 0; i < meshes.Count; i++)
+        {
+            var m = meshes[i];
+            if (!string.Equals(m.Home, fromHome, StringComparison.Ordinal)) continue;
+
+            meshes[i] = m with
+            {
+                Position = newPos + Vector3.Transform(m.Position - oldPos, deltaRot),
+                Yaw = RotateYaw(m.Yaw, deltaRot),
+                Home = toHome,
+            };
+            changed = true;
+        }
+
+        return changed;
+    }
+
+    /// <summary>
+    /// Moves a camp's loot drops owned by <paramref name="fromHome"/> rigidly.
+    /// </summary>
+    static bool MoveHomeDrops(List<NestDrop> drops, string fromHome, string toHome, Vector3 oldPos, Vector3 newPos, Quaternion deltaRot)
+    {
+        bool changed = false;
+        for (int i = 0; i < drops.Count; i++)
+        {
+            var d = drops[i];
+            if (!string.Equals(d.Home, fromHome, StringComparison.Ordinal)) continue;
+
+            drops[i] = d with
+            {
+                Position = newPos + Vector3.Transform(d.Position - oldPos, deltaRot),
+                Yaw = RotateYaw(d.Yaw, deltaRot),
+                Home = toHome,
+            };
+            changed = true;
+        }
+
+        return changed;
+    }
+
+    /// <summary>
+    /// Moves a camp's home furniture spots for <paramref name="fromHome"/> rigidly and re-keys them to <paramref name="toHome"/>.
+    /// </summary>
+    bool MoveHomeFurniture(int campKey, Camp camp, string fromHome, string toHome, Vector3 oldPos, Vector3 newPos, Quaternion deltaRot)
+    {
+        if (!camp.Furniture.TryGetValue(fromHome, out var spots)) return false;
+
+        var updated = new List<HomeSpot>(spots.Count);
+        foreach (var s in spots) updated.Add(TransformSpot(s, oldPos, newPos, deltaRot));
+
+        var nextFurniture = new Dictionary<string, List<HomeSpot>>(camp.Furniture, StringComparer.Ordinal);
+        nextFurniture.Remove(fromHome);
+        nextFurniture[toHome] = updated;
+        _camps[campKey] = camp with { Furniture = nextFurniture };
+        _furniture.Remove(fromHome);
+        _furniture[toHome] = updated;
+        return true;
+    }
+
+    /// <summary>
+    /// Rigid-transforms one <see cref="HomeSpot"/> around (<paramref name="oldPos"/> -&gt; <paramref name="newPos"/>, <paramref name="deltaRot"/>).
+    /// </summary>
+    static HomeSpot TransformSpot(HomeSpot spot, Vector3 oldPos, Vector3 newPos, Quaternion deltaRot) => spot with
+    {
+        Position = newPos + Vector3.Transform(spot.Position - oldPos, deltaRot),
+        Yaw = RotateYaw(spot.Yaw, deltaRot),
+        PlacementYaw = RotateYaw(spot.PlacementYaw, deltaRot),
+        FaithfulYaw = RotateYaw(spot.FaithfulYaw, deltaRot),
+        Marker = spot.Marker is { } m ? newPos + Vector3.Transform(m - oldPos, deltaRot) : null,
+        Rotation = spot.Rotation is { } r ? Quaternion.Normalize(deltaRot * NormalizeOrIdentity(r)) : null,
+    };
+
+    /// <summary>
+    /// Rotates a simulation yaw (0 along +Z, turning towards +X) by <paramref name="deltaRot"/>.
+    /// </summary>
+    static float RotateYaw(float yaw, Quaternion deltaRot) =>
+        TownBuildings.YawOf(deltaRot * SimRotation.AroundAxis(Vector3.UnitY, yaw));
+
+    /// <summary>
+    /// Normalises <paramref name="q"/> or returns <see cref="Quaternion.Identity"/> when degenerate.
+    /// </summary>
+    static Quaternion NormalizeOrIdentity(Quaternion q) => q.LengthSquared() > 1e-6f ? Quaternion.Normalize(q) : Quaternion.Identity;
+
+    /// <summary>
     /// The pieces standing in every camp but <paramref name="camp"/> (what a new layout of that camp's placement ray may meet besides its own).
     /// </summary>
     public IEnumerable<NestPiece> PiecesBesides(int camp) => _camps
@@ -503,26 +689,59 @@ public sealed class NestBuildings
         .SelectMany(c => c.Value.Layout.Pieces);
 
     /// <summary>
-    /// The town of camp <paramref name="camp"/> unloads: the pieces and meshes its nests laid round <paramref name="homes"/> (the houses the player
-    /// bought) go, as the original's town takes them down with it and lays no nest round such a house again. Returns the pieces taken, whose
-    /// fixtures the caller unregisters.
+    /// A code mod's claim gave the town of camp <paramref name="camp"/> another owner: the camp is <paramref name="owner"/>'s now, and is laid afresh
+    /// as after <see cref="LayAgain"/>. False, changing nothing, when it stands nothing.
+    /// </summary>
+    public bool Give(int camp, int owner)
+    {
+        if (!_camps.TryGetValue(camp, out var c)) return false;
+
+        _camps[camp] = c with { Owner = owner, Record = "" };
+        Changed();
+        return true;
+    }
+
+    /// <summary>
+    /// Camp <paramref name="camp"/> stands as it is, but is laid afresh when its town next loads: <see cref="RecordOf"/> names no TOWN.
+    /// </summary>
+    public void LayAgain(int camp)
+    {
+        if (_camps.TryGetValue(camp, out var c)) _camps[camp] = c with { Record = "" };
+    }
+
+    /// <summary>
+    /// What the nests of camp <paramref name="camp"/> laid round <paramref name="homes"/> goes (<see cref="TownCamps.Centre"/>: round the town's
+    /// centre): pieces, meshes, items to lay and the furniture they gave the homes. Returns the pieces taken, whose fixtures the caller unregisters.
     /// </summary>
     public List<NestPiece> DropHomes(int camp, IReadOnlySet<string> homes)
     {
         if (!_camps.TryGetValue(camp, out var c)) return [];
 
-        var gone = c.Layout.Pieces.Where(p => Bought(p.Home, homes)).ToList();
-        int meshes = c.Layout.Meshes.RemoveAll(m => Bought(m.Home, homes));
-        c.Layout.Pieces.RemoveAll(p => Bought(p.Home, homes));
-        c.Layout.Drops.RemoveAll(d => Bought(d.Home, homes));
+        var gone = c.Layout.Pieces.Where(p => LaidAt(p.Home, homes)).ToList();
+        int meshes = c.Layout.Meshes.RemoveAll(m => LaidAt(m.Home, homes));
+        c.Layout.Pieces.RemoveAll(p => LaidAt(p.Home, homes));
+        c.Layout.Drops.RemoveAll(d => LaidAt(d.Home, homes));
+        Unfurnish(camp, homes);
         if (gone.Count > 0 || meshes > 0) Changed();
         return gone;
     }
 
     /// <summary>
-    /// Whether <paramref name="home"/> is one of <paramref name="homes"/>.
+    /// Camp <paramref name="camp"/> gives <paramref name="homes"/> no furniture any more.
     /// </summary>
-    static bool Bought(string? home, IReadOnlySet<string> homes) => home is not null && homes.Contains(home);
+    void Unfurnish(int camp, IReadOnlySet<string> homes)
+    {
+        var c = _camps[camp];
+        if (!c.Furniture.Keys.Any(homes.Contains)) return;
+
+        foreach (string home in homes) _furniture.Remove(home);
+        _camps[camp] = c with { Furniture = c.Furniture.Where(f => !homes.Contains(f.Key)).ToDictionary(StringComparer.Ordinal) };
+    }
+
+    /// <summary>
+    /// Whether something laid round <paramref name="home"/> (null: the town's centre) was laid at one of <paramref name="homes"/>.
+    /// </summary>
+    static bool LaidAt(string? home, IReadOnlySet<string> homes) => homes.Contains(home ?? TownCamps.Centre);
 
     /// <summary>
     /// The camps standing whose layout lays items, in key order.
@@ -568,7 +787,8 @@ public sealed class NestBuildings
     /// </summary>
     public bool Stands(string id)
     {
-        _prefixes ??= [.. _camps.Values.SelectMany(static c => c.Layout.Pieces).Select(static p => Prefix(p.Id))];
+        _prefixes ??= [.. _camps.Values.SelectMany(static c => c.Layout.Pieces)
+            .Where(static p => !p.FromSave).Select(static p => Prefix(p.Id))];
         return Prefix(id) is { Length: > 0 } prefix && _prefixes.Contains(prefix);
     }
 

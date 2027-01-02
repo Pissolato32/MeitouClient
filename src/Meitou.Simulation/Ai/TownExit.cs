@@ -10,22 +10,28 @@ using Meitou.Simulation.Population;
 namespace Meitou.Simulation.Ai;
 
 /// <summary>
-/// A town's point outside its gates (<c>Town::getPositionOutsideTownGates(dist)</c>, <c>FUN_140927120</c> over <c>FUN_140929560</c>,
-/// docs/game/factions-squads-towns.md): the first of the town's gate set (its <c>is gateway</c> buildings, <see cref="TownBuilding.IsGateway"/>; Town
-/// <c>+0x390</c>, which <c>FUN_140929560</c> walks; the last built first in a player town, list order in a placed one) that is a gate outside the
-/// walls (its own gate code 0) or a wall with an interior, moved <see cref="Offset"/> outward (<see cref="GatePoint"/>, <see cref="Away"/>); the
-/// town's position when there is none. It takes only the town, so every walker is given the same point (<b>Verified</b>; no walkability test
-/// anywhere, and the original's cache of the point is <b>Unknown</b>, not modelled). The patrols, the throwing out of an intruder (274), the
-/// travel rows 53 / 130, the war point and the homeward walks use it; for a town without gates the original's
-/// waypoint (Town <c>+0x38</c>) is the door point of the building under its position, for which the town's position stands
-/// (engine reading). Also holds the status-town gate reach (<see cref="NearGate"/>).
+/// A town's waypoint (<c>TownBase::getPositionForWaypoint</c>, vfunc <c>0x38</c>, <c>FUN_140927120</c>, docs/game/factions-squads-towns.md). With
+/// gates, the point outside them (<c>Town::getPositionOutsideTownGates(200)</c>, <c>FUN_140929560</c>): the first of the town's gate set (its
+/// <c>is gateway</c> buildings, <see cref="TownBuilding.IsGateway"/>; Town <c>+0x390</c>; the last built first in a player town, list order in a
+/// placed one) that is a gate outside the walls (its own gate code 0) or a wall with an interior, moved <see cref="Offset"/> outward
+/// (<see cref="GatePoint"/>, <see cref="Away"/>); the town's position when none is. Without gates, the point past the door of the building at the
+/// town's position (<see cref="PastCentreDoor"/>). It takes only the town, so every walker is given the same point (<b>Verified</b>; no
+/// walkability test anywhere). Engine choice: the original keeps the point for 4 game hours, here it is worked out on each call. The patrols, the
+/// throwing out of an intruder (274), the travel rows 53 / 130, the war point and the homeward walks use it. Also holds the status-town gate
+/// reach (<see cref="NearGate"/>).
 /// </summary>
 public static class TownExit
 {
     /// <summary>
-    /// The distance both callers pass (<c>getPositionOutsideTownGates(200)</c>).
+    /// The distance the waypoint passes (<c>getPositionOutsideTownGates(200)</c>).
     /// </summary>
     public const float Offset = 200;
+
+    /// <summary>
+    /// Steps of <c>outer - inner</c> outward from the outer marker of the door a town without gates is walked to (<c>FUN_140927120</c>,
+    /// <b>Verified</b> by disassembly: <c>DAT_14168a254</c>, 3).
+    /// </summary>
+    const float DoorWaypointSteps = 3;
 
     /// <summary>
     /// The reach of a town's nearest gate for the status town (<c>FUN_1405a51e0</c>, <b>Verified</b>: <c>90000.0</c> squared, 300 units).
@@ -37,6 +43,17 @@ public static class TownExit
     /// <b>Verified</b>).
     /// </summary>
     const float GateWaypointSteps = 6;
+
+    /// <summary>
+    /// Share of the farthest open/unlabelled gate's distance from the outpost centre below which another unsealed gate counts as an inner gate
+    /// rather than a perimeter gate (when <see cref="World.RaidGateFix"/> is on).
+    /// </summary>
+    const float InnerGateShare = 0.55f;
+
+    /// <summary>
+    /// Candidate gate of a player outpost evaluated by <see cref="Of(World, GameDatabase, IGateRegions?, PlayerTown, Dictionary{string, GameRecord?}, Vector2?)"/>.
+    /// </summary>
+    readonly record struct PlayerGateCandidate(Vector2 Exit, float DistanceSquared, bool Sealed, bool Perimeter);
 
     /// <summary>
     /// Per-thread functionality cache for player-town gate checks (<see cref="NearPlayerGate"/>), of the records of <see cref="s_gatesOf"/>.
@@ -64,20 +81,59 @@ public static class TownExit
     [ThreadStatic] static GameDatabase? s_gatesOf;
 
     /// <summary>
-    /// A placed town's point. Engine choice: an unknown gate code (no labelling listed the gate, or no gate regions) counts as outside the walls.
+    /// A placed town's point outside its gates, its position without one. Engine choice: an unknown gate code (no labelling listed the gate, or no
+    /// gate regions) counts as outside the walls.
     /// </summary>
-    public static Vector2 Of(TownSite town, IGateRegions? regions, Func<TownBuilding, bool>? destroyed = null)
+    public static Vector2 Of(TownSite town, IGateRegions? regions, Func<TownBuilding, bool>? destroyed = null) =>
+        PastGate(town, regions, destroyed, out _) ?? Flat(town.Position);
+
+    /// <summary>
+    /// A placed town's waypoint in <paramref name="world"/>: outside its gates, destroyed ones left out, or past the door at its centre
+    /// (<see cref="PastCentreDoor"/>) when none of its buildings is in the gate set.
+    /// </summary>
+    internal static Vector2 Of(World world, TownSite town, IGateRegions? regions)
     {
-        var centre = new Vector2(town.Position.X, town.Position.Z);
+        if (PastGate(town, regions, world.Fixtures.IsDestroyed, out bool gates) is { } point) return point;
+
+        var centre = Flat(town.Position);
+        return gates ? centre : PastCentreDoor(world, centre);
+    }
+
+    /// <summary>
+    /// The point outside the first building of a placed town's gate set that gives one (<see cref="Qualifies"/>), null when none does;
+    /// <paramref name="gates"/> says whether the set holds any building.
+    /// </summary>
+    static Vector2? PastGate(TownSite town, IGateRegions? regions, Func<TownBuilding, bool>? destroyed, out bool gates)
+    {
+        gates = false;
         foreach (var b in town.Buildings)
         {
-            if (!b.IsGateway || !Qualifies(b, regions, destroyed)) continue;
+            if (!b.IsGateway) continue;
 
-            var at = new Vector2(b.Position.X, b.Position.Z);
+            gates = true;
+            if (!Qualifies(b, regions, destroyed)) continue;
+
+            Vector2 centre = Flat(town.Position), at = Flat(b.Position);
             return b.IsGate ? GatePoint(centre, at, b.Key, regions) : Away(centre, at);
         }
 
-        return centre;
+        return null;
+    }
+
+    /// <summary>
+    /// The waypoint of a town without gates at <paramref name="centre"/> (<c>FUN_140927120</c>, <b>Verified</b> by disassembly): A + (A - B) x
+    /// <see cref="DoorWaypointSteps"/> of the first door (<see cref="LockSystem.FirstDoor"/>) of the building a ray down over the centre meets
+    /// (<see cref="Perception.SightMap.BuildingUnder"/>), locked or not; the centre without such a building or door. The side out is the one away
+    /// from the building's origin, where every door record but two gates has its outer marker (<b>Verified</b>, the merged records). A placed
+    /// town's rooms and doors are known once it registered (<see cref="FixtureRegistry.RegisterSite"/>), so before that its centre stands, as in
+    /// the original while the zone is not loaded; a player building's once it is complete. Pure reads, any thread.
+    /// </summary>
+    static Vector2 PastCentreDoor(World world, Vector2 centre)
+    {
+        if (world.Sight.BuildingUnder(centre.X, centre.Y) is not { } building) return centre;
+        if (LockSystem.FirstDoor(world, building) is not { } door || world.Fixtures.DoorSpotOf(door) is not { } leaf) return centre;
+
+        return AiSystem.DoorExit(Flat(leaf.Centre), Flat(leaf.Normal), Flat(door.Position), DoorWaypointSteps);
     }
 
     /// <summary>
@@ -107,6 +163,18 @@ public static class TownExit
     }
 
     /// <summary>
+    /// Both gate codes of <paramref name="building"/> from the last labelling (<c>First</c> inner, <c>Second</c> outer); null when unlisted.
+    /// </summary>
+    static (int First, int Second)? GateCodes(IGateRegions? regions, string building)
+    {
+        if (regions is null) return null;
+
+        foreach (var gate in regions.Gates)
+            if (gate.Building == building && gate.Codes.Length > 0) return (gate.Codes[0], gate.Codes[^1]);
+        return null;
+    }
+
+    /// <summary>
     /// A player town's point, over its sites <paramref name="sites"/> (position, gate or wall with an interior) in list order.
     /// </summary>
     public static Vector2 Of(Vector2 centre, IEnumerable<(Vector2 At, bool Qualifies)> sites)
@@ -116,23 +184,78 @@ public static class TownExit
     }
 
     /// <summary>
-    /// A player town's point outside its gates over the buildings of its gate set (<c>is gateway</c>), the last built first: the set is a hash
+    /// A player town's waypoint: outside its gates, over the buildings of its gate set (<c>is gateway</c>), the last built first: the set is a hash
     /// table whose new entries go to the front of its one chain, and a zone's buildings are made in the order of its list (<b>Verified</b>,
     /// <c>FUN_140293bd0</c>, <c>FUN_14036d7e0</c>; two gates in one hash bucket can swap, not modelled). It gives the first gate outside the walls
-    /// (<see cref="GatePoint"/>) or other linking building with an interior (<see cref="Away"/>); the town's centre with neither. A building still
+    /// (<see cref="GatePoint"/>) or other linking building with an interior (<see cref="Away"/>); the town's centre with neither; past the door at
+    /// its centre (<see cref="PastCentreDoor"/>) with no building in the set (as <see cref="HasGates"/> counts them). A building still
     /// under construction counts (<c>FUN_140929560</c> has no completion test, and an unfinished building has its doors); a ruin has no doors,
     /// and one being rebuilt is left out too (engine choice). <paramref name="cache"/> is the caller's functionality cache (not shared between
     /// threads).
     /// </summary>
-    public static Vector2 Of(World world, GameDatabase db, IGateRegions? regions, PlayerTown town, Dictionary<string, GameRecord?> cache)
+    public static Vector2 Of(World world, GameDatabase db, IGateRegions? regions, PlayerTown town, Dictionary<string, GameRecord?> cache) =>
+        Of(world, db, regions, town, cache, near: null);
+
+    /// <summary>
+    /// <see cref="Of(World, GameDatabase, IGateRegions?, PlayerTown, Dictionary{string, GameRecord?})"/>; when <see cref="World.RaidGateFix"/> is
+    /// enabled, classifies outer vs inner partition gates (handling reversed outer gates, orienting unsealed gates outward, and preferring the
+    /// qualifying perimeter gate nearest <paramref name="near"/> when given). When off, follows the original's last-built-first walk.
+    /// </summary>
+    internal static Vector2 Of(World world, GameDatabase db, IGateRegions? regions, PlayerTown town, Dictionary<string, GameRecord?> cache,
+        Vector2? near)
     {
         var centre = Flat(town.Position);
+        if (!world.RaidGateFix) return FaithfulPlayerExit(world, db, regions, town, cache, centre);
+
+        bool hasGateway = false;
+        var sites = world.Buildings.All;
+        List<PlayerGateCandidate>? gates = null;
+        Vector2? wallFallback = null;
+        float maxPerimeterDistSq = 0;
+
+        for (int i = sites.Count - 1; i >= 0; i--)
+        {
+            var site = sites[i];
+            if (site.Town != town.Number || db.Find(site.Record) is not { } r || !r.GetBool("is gateway")) continue;
+
+            hasGateway = true;
+            if (site.Destroyed || site.Hibernated || site.Ruined) continue;
+
+            var at = Flat(site.Position);
+            bool gate = TownBuildings.IsGate(db, r, cache);
+            if (!gate)
+            {
+                if (wallFallback is null && r.GetBool("links together") && r.GetReferences("interior").Count > 0)
+                    wallFallback = Away(centre, at);
+                continue;
+            }
+
+            var candidate = ClassifyPlayerGate(world, centre, at, site.Id, regions);
+            gates ??= [];
+            gates.Add(candidate);
+            if (candidate.Perimeter && candidate.DistanceSquared > maxPerimeterDistSq) maxPerimeterDistSq = candidate.DistanceSquared;
+        }
+
+        if (gates is null) return wallFallback ?? (hasGateway ? centre : PastCentreDoor(world, centre));
+
+        return PickPlayerGate(gates, maxPerimeterDistSq, near, wallFallback);
+    }
+
+    /// <summary>
+    /// Original player-outpost waypoint walk (<c>FUN_140929560</c>), used when <see cref="World.RaidGateFix"/> is off.
+    /// </summary>
+    static Vector2 FaithfulPlayerExit(World world, GameDatabase db, IGateRegions? regions, PlayerTown town,
+        Dictionary<string, GameRecord?> cache, Vector2 centre)
+    {
+        bool gates = false;
         var sites = world.Buildings.All;
         for (int i = sites.Count - 1; i >= 0; i--)
         {
             var site = sites[i];
-            if (site.Town != town.Number || site.Destroyed || site.Hibernated || site.Ruined) continue;
-            if (db.Find(site.Record) is not { } r || !r.GetBool("is gateway")) continue;
+            if (site.Town != town.Number || db.Find(site.Record) is not { } r || !r.GetBool("is gateway")) continue;
+
+            gates = true;
+            if (site.Destroyed || site.Hibernated || site.Ruined) continue;
 
             var at = Flat(site.Position);
             bool gate = TownBuildings.IsGate(db, r, cache);
@@ -140,27 +263,118 @@ public static class TownExit
             if (!gate && r.GetBool("links together") && r.GetReferences("interior").Count > 0) return Away(centre, at);
         }
 
-        return centre;
+        return gates ? centre : PastCentreDoor(world, centre);
     }
 
     /// <summary>
-    /// A town's point by its handle: a placed town's (destroyed buildings left out), a player town's over its sites built or not, ruins left out
-    /// (a gate outside the walls, or a building that links together with an interior), a nest's centre (it has no gates).
-    /// <paramref name="cache"/> is the caller's functionality cache (not shared between threads).
+    /// Classifies a player outpost gate building into a sealed outer gate, an unsealed/unlabelled perimeter gate, or an interior gate, computing its
+    /// outward exit point so backwards-placed outer gates push outward instead of into the base.
     /// </summary>
-    public static Vector2 Of(World world, PopulationData data, IGateRegions? regions, CampaignTown town, Dictionary<string, GameRecord?> cache)
+    static PlayerGateCandidate ClassifyPlayerGate(World world, Vector2 centre, Vector2 at, string building, IGateRegions? regions)
     {
-        if (town.Site >= 0) return Of(data.Sites[town.Site], regions, world.Fixtures.IsDestroyed);
+        float distSq = Vector2.DistanceSquared(at, centre);
+        var codes = GateCodes(regions, building);
+        var sides = regions?.SidesOf(building);
+        if (codes is { First: > 0, Second: 0 })
+        {
+            var exit = GatePoint(centre, at, building, regions);
+            bool outside = !InsideWalls(world, regions, exit);
+            return new(exit, distSq, Sealed: outside, Perimeter: outside);
+        }
+
+        if (codes is { First: 0, Second: > 0 })
+        {
+            if (sides is { } rev && Vector2.Dot(Flat(rev.First - rev.Second), at - centre) > 0)
+            {
+                var exit = GatePointFrom(rev.First, rev.Second, centre, at);
+                bool outside = !InsideWalls(world, regions, exit);
+                return new(exit, distSq, Sealed: outside, Perimeter: outside);
+            }
+
+            return new(OutwardGatePoint(centre, at, sides), distSq, Sealed: false, Perimeter: false);
+        }
+
+        var outward = OutwardGatePoint(centre, at, sides);
+        bool open = (codes is null || codes is { First: 0, Second: 0 }) && !InsideWalls(world, regions, outward);
+        return new(outward, distSq, Sealed: false, Perimeter: open);
+    }
+
+    /// <summary>
+    /// Selects the winning exit point from <paramref name="gates"/> (listed last-built first): excludes unsealed inner partition gates that lie far
+    /// inside the outermost perimeter gate; when <paramref name="near"/> is set picks the qualifying perimeter gate nearest it, otherwise prefers
+    /// sealed outer gates then perimeter open gates in last-built order; falls back to <paramref name="wallFallback"/> or the outermost gate.
+    /// </summary>
+    static Vector2 PickPlayerGate(List<PlayerGateCandidate> gates, float maxPerimeterDistSq, Vector2? near, Vector2? wallFallback)
+    {
+        float innerCutSq = maxPerimeterDistSq * InnerGateShare * InnerGateShare;
+        PlayerGateCandidate? best = null;
+        float bestNearSq = float.MaxValue;
+
+        for (int i = 0; i < gates.Count; i++)
+        {
+            var g = gates[i];
+            if (!g.Perimeter) continue;
+            if (!g.Sealed && maxPerimeterDistSq > 0 && g.DistanceSquared < innerCutSq) continue;
+
+            if (near is { } from)
+            {
+                float d = Vector2.DistanceSquared(g.Exit, from);
+                if (best is null || d < bestNearSq) (best, bestNearSq) = (g, d);
+            }
+            else if (best is null || g.Sealed && !best.Value.Sealed)
+            {
+                best = g;
+            }
+        }
+
+        if (best is { } picked) return picked.Exit;
+        if (wallFallback is { } wall) return wall;
+
+        // Every gate was marked interior (e.g. an unmeshed marker or nested walls): still stand outside the outermost gate instead of the centre.
+        var outermost = gates[0];
+        for (int i = 1; i < gates.Count; i++)
+            if (gates[i].DistanceSquared > outermost.DistanceSquared) outermost = gates[i];
+        return outermost.Exit;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="point"/> lies on a navmesh polygon inside a walled region (<c>code &gt; 0</c>).
+    /// </summary>
+    internal static bool InsideWalls(World world, IGateRegions? regions, Vector2 point)
+    {
+        if (regions is null) return false;
+
+        float y = world.Walkability.GroundHeight(point.X, point.Y);
+        return regions.CodeAt(new Vector3(point.X, y, point.Y)) > 0;
+    }
+
+    /// <summary>
+    /// A town's waypoint by its handle: a placed town's (destroyed buildings left out), a player town's over its sites built or not, ruins left out
+    /// (a gate outside the walls, or a building that links together with an interior), a nest's centre (it has no gates, and its camp's buildings
+    /// register no doors: engine choice). <paramref name="cache"/> is the caller's functionality cache (not shared between threads).
+    /// </summary>
+    public static Vector2 Of(World world, PopulationData data, IGateRegions? regions, CampaignTown town, Dictionary<string, GameRecord?> cache) =>
+        Of(world, data, regions, town, cache, near: null);
+
+    /// <summary>
+    /// <see cref="Of(World, PopulationData, IGateRegions?, CampaignTown, Dictionary{string, GameRecord?})"/>, preferring the qualifying perimeter
+    /// gate nearest <paramref name="near"/> for a player outpost when <see cref="World.RaidGateFix"/> is enabled.
+    /// </summary>
+    internal static Vector2 Of(World world, PopulationData data, IGateRegions? regions, CampaignTown town, Dictionary<string, GameRecord?> cache,
+        Vector2? near)
+    {
+        if (town.Site >= 0) return Of(world, data.Sites[town.Site], regions);
         if (town.Nest > 0) return Centre(world, data, town);
 
-        return world.Buildings.FindTown(town.PlayerTown) is { } player ? Of(world, data.Db, regions, player, cache) : default;
+        return world.Buildings.FindTown(town.PlayerTown) is { } player ? Of(world, data.Db, regions, player, cache, near) : default;
     }
 
     /// <summary>
     /// <c>Town::hasGates</c> (slot 94: the gate set Town <c>+0x390</c> is not empty; false for a nest's TownBase), <b>Verified</b>: the set is filled
     /// only by Building slot 138 (<c>FUN_140551b20</c>, run from the Building constructor), which adds a building whose record has
     /// <c>is gateway</c>, built or not: gates and the gateway walls alike (docs/game/dialogue.md, conditions 49 and 58). An in-place upgrade
-    /// into a wall gate without <c>is gateway</c> is not tracked; the base data has none.
+    /// into a wall gate without <c>is gateway</c> is not tracked; the base data has none. Nothing leaves the original's set before a reload; here a
+    /// dismantled gate no longer counts (engine choice).
     /// </summary>
     public static bool HasGates(World world, PopulationData data, CampaignTown town)
     {
@@ -204,13 +418,34 @@ public static class TownExit
     {
         if (regions?.SidesOf(building) is not { } sides) return Away(centre, origin);
 
-        // The side points are the markers pushed apart by half their distance, so the outer marker lies a quarter of the way back from the second.
-        var through = sides.Second - sides.First;
-        var outer = sides.Second - through / 4;
+        return GatePointFrom(sides.Second, sides.First, centre, origin);
+    }
+
+    /// <summary>
+    /// Like <see cref="GatePoint"/>, oriented away from <paramref name="centre"/> when the gate's own door direction points inward (a reversed gate
+    /// in an unsealed or unlabelled base).
+    /// </summary>
+    static Vector2 OutwardGatePoint(Vector2 centre, Vector2 origin, GateSide? sides)
+    {
+        if (sides is not { } s) return Away(centre, origin);
+
+        bool flip = Vector2.Dot(Flat(s.Second - s.First), origin - centre) < 0;
+        return flip ? GatePointFrom(s.First, s.Second, centre, origin) : GatePointFrom(s.Second, s.First, centre, origin);
+    }
+
+    /// <summary>
+    /// Moves <see cref="Offset"/> outward from the marker on <paramref name="outside"/>'s side along the horizontal vector from
+    /// <paramref name="inside"/> to <paramref name="outside"/>; falls back to <see cref="Away"/> when degenerate.
+    /// </summary>
+    static Vector2 GatePointFrom(Vector3 outside, Vector3 inside, Vector2 centre, Vector2 origin)
+    {
+        // The side points are the markers pushed apart by half their distance, so the outer marker lies a quarter of the way back from outside.
+        var through = outside - inside;
+        var marker = outside - through / 4;
         var way = new Vector2(through.X, through.Z);
         if (way.LengthSquared() == 0) return Away(centre, origin);
 
-        return Flat(outer) + Vector2.Normalize(way) * Offset;
+        return Flat(marker) + Vector2.Normalize(way) * Offset;
     }
 
     /// <summary>

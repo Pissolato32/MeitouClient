@@ -21,6 +21,11 @@ enum ClientPhase
     AwaitProof,
 
     /// <summary>
+    /// A proven transfer link has no seat and never enters the queue.
+    /// </summary>
+    Downloading,
+
+    /// <summary>
     /// The player proved its identity and is waiting in the login queue for admission.
     /// </summary>
     Queued,
@@ -71,6 +76,17 @@ sealed class HubClient(IConnection connection)
     #region Pump state
 
     /// <summary>
+    /// Content address requested instead of a seat, checked against the server's published snapshots.
+    /// </summary>
+    public string? Download { get; set; }
+
+    /// <summary>
+    /// Send the offered packages only after checking the password and player identity.
+    /// </summary>
+    public bool OfferMods { get; set; }
+
+
+    /// <summary>
     /// The seat, written atomically.
     /// </summary>
     PlayerSeat? _seat;
@@ -111,6 +127,11 @@ sealed class HubClient(IConnection connection)
     public ClientPhase Phase { get; set; }
 
     /// <summary>
+    /// Count this connection once, even when loading another world causes a fresh seat assignment.
+    /// </summary>
+    internal bool CountedJoin { get; set; }
+
+    /// <summary>
     /// The player's identity (docs/replication.md "Identity"): set once its proof was verified; null before.
     /// </summary>
     public string? PlayerId { get; set; }
@@ -141,6 +162,11 @@ sealed class HubClient(IConnection connection)
     public byte[]? Nonce { get; set; }
 
     /// <summary>
+    /// Whether the token matched. Host privileges begin only once the player key is also proven.
+    /// </summary>
+    public bool HostTokenProven { get; set; }
+
+    /// <summary>
     /// Whether this connection proved the server's join password before <see cref="ClientMessage.Proof"/>.
     /// </summary>
     public PasswordCheck PasswordState { get; set; }
@@ -157,7 +183,12 @@ sealed class HubClient(IConnection connection)
     public PlayerSeat? Seat
     {
         get => Volatile.Read(ref _seat);
-        set => Volatile.Write(ref _seat, value);
+        set
+        {
+            if (Volatile.Read(ref _seat) is { } left) left.SeesClockVoters = false;
+            if (value is not null) value.SeesClockVoters = IsAdmin;
+            Volatile.Write(ref _seat, value);
+        }
     }
 
     /// <summary>
@@ -244,9 +275,27 @@ sealed class HubClient(IConnection connection)
 
     /// <summary>
     /// Whether the connection logged in with the admin password, or is the host's (tick thread): its debug commands (cheats) pass the gate. On the
-    /// connection, not the seat, as <see cref="IsHost"/>.
+    /// connection, not the seat, as <see cref="IsHost"/>; the seat it plays is told (<see cref="PlayerSeat.SeesClockVoters"/>).
     /// </summary>
-    public bool IsAdmin { get; set; }
+    public bool IsAdmin
+    {
+        get;
+        set
+        {
+            field = value;
+            if (Seat is { } seat) seat.SeesClockVoters = value;
+        }
+    }
+
+    /// <summary>
+    /// Colour of this admin's future chat lines, independent of permissions.
+    /// </summary>
+    public bool BlueAdminName { get; set; } = true;
+
+    /// <summary>
+    /// Ticket selected in this connection's inbox, zero for the default.
+    /// </summary>
+    public int TicketId { get; set; }
 
     /// <summary>
     /// The language the client reads chat in (a locale code such as <c>de_DE</c>; "" not told), for chat translation (tick thread).

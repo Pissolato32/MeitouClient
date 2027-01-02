@@ -553,7 +553,7 @@ sealed class InventoryLayout(PlayerInterface player)
             props[UiTooltips.Size] = "2";
             props[UiTooltips.KeyPrefix + "0"] = tip;
             string warning = rules.PvpHiddenSlots
-                ? Loc.Tr("Hostile clans see this gear. In PvP zones all other clans see it.")
+                ? Loc.Tr("Hostile factions see this gear. In PvP zones all other factions see it.")
                 : Loc.Tr("Only applies to your own view; other players still see it.");
             props[UiTooltips.KeyPrefix + "1"] = "#777777" + warning;
         }
@@ -567,14 +567,19 @@ sealed class InventoryLayout(PlayerInterface player)
     }
 
     /// <summary>
-    /// Returns the current dye choice for a worn item with a mask and a visible control.
+    /// Returns the current dye choice for a worn item with a mask and a visible control. An item nobody chose for shows the faction's colour only
+    /// while it carries it: one with a colour of its own (a Thieves' Backpack, a looted uniform) reads as off under a chosen faction colour.
     /// </summary>
     internal bool? DyeState(InventoryItemView item)
     {
         if (player.GameDb?.Invoke() is not { } db || db.Find(item.Record) is not { } record) return null;
         if (!ItemColours.CanDye(db, record, item.Material)) return null;
         if (item.DyeEnabled.HasValue) return item.DyeEnabled;
-        if (!ItemColours.IsExempt(record, playerFaction: true)) return true;
+        if (!ItemColours.IsExempt(record, playerFaction: true))
+        {
+            return item.Colour.Length == 0 || player.FactionWindow.FactionColour?.Invoke() is not { Length: > 0 } faction
+                || string.Equals(item.Colour, faction, StringComparison.Ordinal);
+        }
 
         return ItemColours.PerItem ? false : null;
     }

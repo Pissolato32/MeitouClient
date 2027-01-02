@@ -61,10 +61,18 @@ Three facts about the translation:
 - **One library per stage.** spirv-cross names both stages' entry point `main0` and their
   interface structs `main0_out`, so two stages in one source collide: the vertex function comes
   from one library, the fragment function from the other.
+- **Selective strict math (`MetalShaderLayout.NeedsStrictMath`, `MetalStage.Make`).** Metal enables
+  fast-math (`-ffast-math` / `-ffinite-math-only`) by default, which folds `isnan()`/`isinf()` to
+  `false` and contracts GLSL `precise` (`NoContraction`, which spirv-cross drops from MSL) into FMA.
+  `MetalStage` disables `FastMathEnabled` only for stages whose SPIR-V carries `OpIsNan`/`OpIsInf`
+  or `OpDecorate ... NoContraction` or whose MSL calls `isnan(`/`isinf(`, keeping fast-math on for
+  hot world shaders that do not use them (`MEITOU_METAL_FAST_MATH=0|1` overrides every stage).
 
-On Metal the stages have their own binding tables, so the Vulkan scheme (the fragment stage's
-bindings at 32, to keep them apart from the vertex stage's) is not needed: the fragment stage's
-bindings start at 0.
+On Metal the stages have their own binding tables, so the fragment stage's MSL bindings start at 0.
+`MetalShaders.Compiler` still compiles legacy programs with Vulkan's 32 fragment binding base
+(`MetalShaderLayout.LegacyFragmentBase`) so vertex and fragment set-0 slots stay disjoint in
+`LegacyProgram`'s flat binding list, then shifts fragment set-0 bindings back down to 0 in the
+fragment SPIR-V (`MetalShaders.RemapLegacyFragment`) and in `MetalCommandList.BindSlot`.
 
 ### Half precision
 
@@ -129,7 +137,7 @@ The verified model (the MSL that spirv-cross makes, the pipeline reflection, and
   device-address-space variant (`CompilerMslSetArgumentBufferDeviceAddressSpace`) samples nothing
   that is put in by hand; the constant one does;
 - the set's arrays are **sized** (the table's capacities): a sized array is a real member
-  (`array<texture2d<float>, 2048>`) with a real offset in the buffer. spirv-cross's *unsized*
+  (`array<texture2d<float>, 8192>`) with a real offset in the buffer. spirv-cross's *unsized*
   arrays are a trap: they come out as one-element members aliased onto each other ("Overlapping
   binding"), which cannot hold distinct texture and sampler handles;
 - **the members' offsets are sequential from 0, one entry (8 bytes) per element**; the `[[id]]`
@@ -161,7 +169,8 @@ The verified model (the MSL that spirv-cross makes, the pipeline reflection, and
   spread by 8);
 - a stage drops the arrays it never reads, so the members' offsets differ per program (they are
   packed in declaration order): the runtime parses each stage's MSL struct and keeps one filled
-  argument buffer per (layout, frame slot) (`MetalTableLayout`, `MetalBindlessTable.BufferFor`);
+  argument buffer per unique (layout, frame slot) (`MetalTableLayout` implements value equality so
+  programs with identical table layouts share the same slot buffers; `MetalBindlessTable.BufferFor`);
 - a program whose fragment writes a second colour output (the terrain's GI albedo) needs the second
   attachment: the scene pass carries an `Rgba8ui` target (`MetalContext.Albedo`) and the pipeline
   declares it, or Metal drops the draws.
@@ -169,7 +178,7 @@ The verified model (the MSL that spirv-cross makes, the pipeline reflection, and
 The rewrite (`MetalShaders.RewriteBindless` + `SpirvPatch.BindlessFetchImages`), verified by the
 `--table` dump and `spirv-val` on both stages:
 
-- capacities, in `BindlessKind` order: `[2048, 512, 128, 128, 128, 128, 64]`, all seven declared
+- capacities, in `BindlessKind` order: `[8192, 512, 128, 128, 128, 128, 64]`, all seven declared
   (the shadow kinds were added with the shadow step); the argument buffer packs them in declaration
   order, and `MetalTableLayout` reads each stage's offsets from its MSL;
 - the float kinds are the separate arrays + sampler pairs above; the integer kinds have no
@@ -191,9 +200,7 @@ Two sharp edges:
   the window's size times the scale factor. Without it the drawable is 1x1 and the window shows
   one magnified pixel.
 
-**No LOD bias in the table** (**Code reading**, not on a GPU): a Metal sampler has no LOD bias, and `MetalBindless` stores only the sampler's resource id, so the
-upscaler's `LodBias` (`SamplerDesc.LodBias`) reaches only the legacy samplers bound through the encoder (`MetalCommandList`, which passes it as the LOD clamps). Textures read through the
-table (terrain layers, objects, foliage, characters) sample at the unbiased level under MetalFX or TAA; Vulkan's sampler adds the bias there.
+**LOD bias in the table** (`MetalLodBiasPatch`, `MslTranslator`, `MetalCommandList.BindBindlessTable`): Metal samplers have no `mipLodBias`, so during Metal fragment MSL translation `MetalLodBiasPatch` injects an 8-byte discrete uniform block `(bias, exp2(bias))` at set `7` / `[[buffer(29)]]` (`MslTranslator.LodBiasBinding`), rewriting bindless 2D and 2D-array float `OpImageSampleImplicitLod` (`texture`) to add `bias(b)` (accumulating onto any existing bias such as hair) and `OpImageSampleExplicitLod` with `Grad` (`textureGrad`) to scale `dx`/`dy` by `exp2(bias)` (matching Vulkan's `VkSamplerCreateInfo.MipLodBias` while leaving `textureLod`, `texelFetch`, shadows, cubes, integer textures, and terrain `c.lod < uFarLod` untouched). `MetalCommandList.BindBindlessTable` pushes `_ctx.LodBias` inline via `SetFragmentBytes` (cached per encoder), and `MetalPostChain.End` resets `_ctx.LodBias = 0` after the post pass. Vulkan never runs `MslTranslator` and is unaffected.
 
 ## The backend so far
 
@@ -223,7 +230,7 @@ operation a later pass needs first throws (`InvalidOperationException` naming it
   set's slots bind straight onto the encoder at the SPIR-V binding numbers (the MSL is compiled
   with `MslEnableDecorationBinding`), so no argument buffer exists yet and none is needed - a
   texture at [[texture(n)]], its sampler at [[sampler(n)]], a block at [[buffer(n)]] per stage.
-- The services: `MetalShaders` (the engine's compiler, fragment bindings at 0; the MSL per stage),
+- The services: `MetalShaders` (the engine's compiler, legacy fragment set 0 shifted from 32 back to 0 for MSL; the MSL per stage),
   `MetalPipelines` (an `MTLRenderPipelineState` per description; depth clip mode is the *encoder's*
   on Metal, set when the pipeline binds), `MetalSamplers` (Metal's sampler has no LOD bias; the
   description's is applied at bind, as clamps), `MetalUploads` (a batch is its own command buffer:
@@ -253,9 +260,14 @@ operation a later pass needs first throws (`InvalidOperationException` naming it
   present pass and `presentDrawable` follow in a small command buffer of their own, so the GPU starts the frame while the
   CPU waits and a late refresh no longer delays the frame's work. The host's pass model (`BeginHostPass`) mirrors
   `GpuContext`'s.
-- The frame's timestamps are the seam's `IGpuTimestamps` now (the Vulkan `QueryArena` implements
-  it); Metal's hands out slots and reads nothing - Metal's GPU counters are a sampling-point model
-  of their own (MTLCounterSampleBuffer, later if wanted).
+- The frame's timestamps implement `IGpuTimestamps` via per-ring-slot `MTLCounterSampleBuffer`s
+  (`MetalTimestamps`, `MTLCounterSamplingPoint.AtStageBoundary`): `MetalCommandList` attaches
+  start/end counter samples on render (`StartOfVertex`/`EndOfVertex`/`EndOfFragment`), compute and
+  blit pass descriptors, resolves completed slots a frame ring later (discarding stale samples older
+  than the slot's start GPU clock), and calibrates ticks to nanoseconds via `sampleTimestamps:gpuTimestamp:`
+  (1:1 nanoseconds on Apple Silicon). Mid-render-pass stamps are skipped cleanly because Apple Silicon
+  TBDR does not support `AtDrawBoundary` sampling; devices without timestamp counter support fall back
+  to no-op. **Verified** on Apple M1 Pro (macOS 27.2.1) with `MTL_DEBUG_LAYER=1`.
 - The backend constructs the engine's handles: it is part of the game assembly (`Meitou.Game.Rendering.Metal`, compiled where
   `MeitouMetal` is set, Directory.Build.props), which grants `InternalsVisibleTo` to the viewer, the Metal host and the tests.
 
@@ -578,11 +590,13 @@ start chooser, save/load slots and confirmations, the in-game Esc menu, the load
 audio system (main theme, interface sounds, ambience, music and world emitters, with the saved volume sliders).
 Photo mode (P, [viewer](viewer.md#photo-mode)) runs on the shared `PhotoMode`, wired in `MetalGameLoop`'s `Photo mode` region and its
 key, pointer, wheel, frame, overlay-pass and picture hooks; its panel and guides draw into the overlay's one pass. The depth of field runs
-(`DepthOfField`, [post](render-post.md#depth-of-field)), so the Focus tab's rows act. A picture is cut to its frame as on Vulkan, but the
-Picture size row does not draw it larger: Metal saves the frame at the size drawn.
+(`DepthOfField`, [post](render-post.md#depth-of-field)), so the Focus tab's rows act. Photo Mode's Picture size supersampling (`DrawLarger`)
+and `screens.cfg` `multiplier` tiled screenshots (`SaveTiles`, with `GameScreenshots.TileGuard` / `BlitTile` and GPU-pinned exposure via
+`PostComposite.HoldExposure`) run offscreen on Metal (**Verified** on Apple M1 Pro under `MTL_DEBUG_LAYER=1`).
 World particles, water and wet surfaces use the interpolated game clock and stop during pause, including in photo mode.
 The title scene uses real time.
-Still missing: the pointer sprite, the free camera and the cinema camera, and the tiled screenshot of `screens.cfg`'s `multiplier`.
+The cinematic camera (`Cinema`, F6 editor, keyframe flights, lens keys, PNG sequence takes, replay/duel sync) and
+`PostOptions.CinematicView` run on Metal too, matching Vulkan.
 
 **Current Metal mode (2026-10-22).** Terrain textures, water, foliage, terrain shadows and cloud shadows are on.
 Turn any of them off for diagnosis with `MEITOU_METAL_FOLIAGE=0`, `_WATER=0`, `_SHADOWS=0`, `_CLOUD_SHADOWS=0` or
@@ -603,7 +617,7 @@ context is Vulkan; the reflection pass and Meitou water are seam-neutral. Metal 
 `WorldFrame.Draw` now runs through that interface and owns the shared frame: weather and sky preparation, streaming,
 shadows, the scene host, the post-chain scene effects (fog volumes, shafts, SSAO), particles, the post chain,
 and the finished-picture overlays. Metal's local scene/post loop is gone; its host keeps the title staging, the
-interface and the present. Both backends draw the scene over one depth (Vulkan reversed, Metal conventional:
+interface and the present. Both backends draw the scene over one reversed 32-bit float depth (
 [renderer-native](renderer-native.md) "Depth"); Metal's GI is its own probe path ([render-gi](render-gi.md#metal)). The shared draw runs the reflection pass and low-resolution particles on both backends.
 
 **Combat feedback and deterministic stills (2026-10-22).** `SetUpBlood` takes `IGpuContext`; Metal checks the blood
@@ -630,7 +644,8 @@ and the shared trade/dialogue/build/editor interaction layer are wired. The rema
    rocks, factions, tooltips, editor previews) now come from `ConfigurePlayerInterface`.
 2. **Full UI input.** The panel keys (I/C, M/T/Y, Esc, F7) and pointer hover/clicks/scroll work; the loop now also
    feeds the camera, selection, box select, move orders, F8/F11/F12, F10 settings and Alt+Enter. The highlight key
-   labels ground items and lights the signs. Still missing: the pointer sprite and the cinema camera.
+   labels ground items and lights the signs. The pointer sprite, free camera, and cinematic camera (F6 editor,
+   keyframe flights, lens keys, PNG takes) are now wired on Metal too.
 3. **Still acceptance.** `--ui-panel <name>` and the full `--ui-showcase` panel set now go through the shared still
    preparation and Metal's frozen warm-up loop; verify the pictures and the `--ticks`/`--move-to` state.
 4. Acceptance for the UI slice: the Hub's HUD and panels match Vulkan at the same size; every panel that does not
@@ -684,7 +699,8 @@ including the GI mask at colour slot 1. The Metal.Host `--table` and the game's 
 
 **Limits:** `DrawIndexedIndirectCount`/`DrawIndirectCount` have no Metal count-buffer command. Every slot is issued;
 the arguments at and after the count must be zero (a zero index / vertex count draws nothing). The GPU grass's order
-kernel must zero its draw list when that path comes to Metal. Timestamps are still no-ops.
+kernel must zero its draw list when that path comes to Metal. GPU timestamps (`MetalTimestamps`) sample at encoder
+stage boundaries (`AtStageBoundary`); mid-render-pass draw stamps stay no-ops on Apple Silicon TBDR.
 
 Keep `RecordsSecondaries` false: Metal records inline into one list.
 
@@ -756,7 +772,8 @@ and the HUD floor arrows step `viewedFloor`. `InteriorMaskRenderer` takes `IGpuC
 size with the scene's jittered near-view projection, then sets it on the terrain, objects and foliage for their
 colour draws. The mask's `texelFetch` reads the same pixel grid as the scene, so no V flip is involved. Observed at
 the Hub: entering a house shows its floor and furniture and hides the near walls and roof; its indoor characters
-are drawn, and characters above the viewed floor are left out.
+are drawn, and characters above the viewed floor are left out. While the title shows, its scene's own view holds (the bar of the Deadlands
+scene) and `UpdateInteriorView` does not run, as on Vulkan.
 
 **Shadow casters now write the right depths on Metal.** The shared caster shader writes the cascade matrix's 0..1
 depth as `gl_FragCoord.z` on both backends (Vulkan has no depth-clip-control mapping any more; `uShadowBias.w` is
@@ -782,7 +799,8 @@ shared still preparation as Vulkan. Runtime images (portraits, icons, editor sta
 because both draw them with the engine's y-up clip space. Metal uses the shared character draw list, so the editor
 stage applies race, gender, slider and clothes changes instead of the interface-less world list.
 
-**What is not wired:** the pointer sprite and the cinema camera. The shared trade/dialogue/build/editor screens use the
+**Shared UI and camera parity:** the pointer sprite, free camera and cinema camera (F6 editor, keyframe flights, lens keys,
+PNG takes) are wired on Metal. The shared trade/dialogue/build/editor screens use the
 host callbacks `ConfigurePlayerInterface` supplies (build services, rocks, factions, tooltips, editor previews); the
 character editor opens on a new game. The settings panel, title, New Game, save/load and audio are wired; the panel
 keys and pointer hover/clicks/scroll work, and camera movement, selection and orders belong to the interactive loop.
@@ -878,8 +896,11 @@ other composite passes stay as the options set them. Where the picture is as lar
   push at `(30)`. Argument-buffer structs lay members out by declaration; **the buffer is padded to 16 bytes**.
 - Metal facts found on the way: a new render encoder has no pipeline state (reset the filter in `BeginRendering`);
   a depth-only pipeline skips colour slot 0; a sub-rectangle upload needs the destination level's full row stride
-  (the batch repacks); disabled GL attributes use a repeating 16-byte dummy array (stride 16), not stride 0;
-  non-indexed draws take `firstVertex`/`baseInstance`; BC5 is 16 bytes a block.
+  (the batch repacks); `MTLBlitCommandEncoder.copyFromBuffer` requires `sourceOffset` to be a multiple of the
+  destination pixel or block size (up to 16 bytes for `BC2`/`BC3`/`BC5`/`BC7` and `RGBA32*`), so
+  `MetalUploadBatch.Reserve` aligns every staging reservation to 16 bytes; disabled GL attributes use a repeating
+  16-byte dummy array (stride 16), not stride 0; non-indexed draws take `firstVertex`/`baseInstance`; BC5 is
+  16 bytes a block, `Rgba16`/`Rgba16Ui` 8 bytes a texel.
 - **Storage buffers flatten like uniform blocks.** `SpirvPatch.RemapBindings` must shift SPIR-V StorageClass
   **12** (`StorageBuffer`), not 11 (`Image`): the character skin/morph buffers stayed at `[[id(6)]]`/`[[id(8)]]`
   while the runtime looked for 21/23, so every skinned vertex collapsed to a point. The corrected class makes the
@@ -985,8 +1006,8 @@ other composite passes stay as the options set them. Where the picture is as lar
   `UpscaleShaders.Taa` (into a display-size RGBA16F history pair); the scene projection is jittered with
   `Jitter.Apply` and `PostTaa.Offset` (the phase count follows render/display scale), the depth target is `DepthTarget
   | Sampled`. TAA resets on the first frame, a resize and a camera cut (>5000 units), and MetalFX resets on the same
-  cut. The velocity pass reads the one scene depth through `DepthConvention.Glsl` (conventional on Metal: no
-  `MEITOU_DEPTH_REVERSED` define), the shared `SunMotionTracker`, and flips the depth lookup for top-down targets (`uFlipDepthY`).
+  cut. The velocity pass reads the one scene depth through `DepthConvention.Glsl` (reversed on Metal:
+  `MEITOU_DEPTH_REVERSED` defined), the shared `SunMotionTracker`, and flips the depth lookup for top-down targets (`uFlipDepthY`).
   Weather-particle coverage is written into TAA's motion alpha only (full- and low-resolution particles). MetalFX
   gets no particle coverage: full-size rain/dust in its reactive mask made distant objects shimmer. The grass and
   characters write their own motion through `IWorldPostChain.ObjectMotion`.
@@ -1046,9 +1067,15 @@ Metal path's own, or the one GLFW makes for the Vulkan surface. Change these onl
   the window cannot be moved, focused or switched away from cleanly meanwhile.
 - Full screen is native (`NSWindow toggleFullScreen:`, the window has `FullScreenPrimary`): a Space of its own, so Cmd+Tab and
   Ctrl+Left/Right switch away and AppKit hides the menu bar and the Dock. There is no borderless or exclusive mode here.
+  `FullScreenTransitions` adds `window:willUseFullScreenPresentationOptions:` to GLFW's delegate class (re-binding `setDelegate:` to refresh
+  `NSWindow`'s selector cache) returning `HideDock | HideMenuBar | FullScreen` (`0x40A`), so the menu bar and `NSToolbarFullScreenWindow` stay
+  hidden even when system menu-bar auto-hide overrides `AutoHideMenuBar` (**Observed**, Apple Silicon, macOS 27.3.1, via
+  `CGWindowListCopyWindowInfo`); edge hover does not reveal them, while Cmd+Tab, Ctrl+Left/Right, Option+Return and Ctrl+Cmd+F still work.
 - The change into or out of the Space is an animation (~0.6 s) that runs only while events are handled; a held thread leaves the Space showing
-  the window's last picture. AppKit ignores the request for a window that is not on screen. `NSWindowDidEnterFullScreenNotification` /
-  `...DidExit...` say when it ended (`FullScreenTransitions`).
+  the window's last picture. AppKit ignores the request for a window that is not on screen. `FullScreenTransitions` observes
+  `NSWindowWillEnterFullScreenNotification` / `...WillExit...` and `NSWindowDidEnterFullScreenNotification` / `...DidExit...`, so
+  `MacWindow.SetFullScreen` ignores requests while any transition (including the green button or Ctrl+Cmd+F) is in flight and `MacWindow.FullScreen`
+  reads `styleMask` as soon as the transition ends.
 - The Space is made from a window that is on screen: the transition is window to Space, and there is no way to open in the Space directly.
 - A window not on screen gives no drawable, nor does the first `nextDrawable` after it shows; the window's black background fills that moment.
 - Activating the app is taking the focus from whatever the user is doing.
@@ -1069,9 +1096,12 @@ Metal path's own, or the one GLFW makes for the Vulkan surface. Change these onl
    `DoEvents` elsewhere on macOS, and never wait on the main thread without it.
 5. **Nothing holds the main thread for more than about a second.** Work that can run off it goes to a worker and is awaited with
    `LoadingHost.AwaitLoading` (loading frames meanwhile). Work that must stay on it is split by `LoadingHost.LoadingStep` / `LoadingFrame`
-   calls. A loop that waits on the main thread (a streamer's `Settle`) calls `WindowKeepAlive.Tick()` every round, and the shared frame draw
-   calls it between its pre-draw stages (`WorldFrame.StageDone`): the first game frame builds what it shows for
-   seconds. The tick handles events at most every 50 ms and draws nothing; it does nothing on other systems (no handler is set).
+   calls, and long synchronous setup or settle loops (`WorldObjectRenderer`, `FoliageRenderer`, `FoliageColourPrograms`, `MetalGameLoop.BootInterface`,
+   a streamer's `Settle` and its off-frame `UploadQueue.Run`, and the shared frame draw between pre-draw stages in `WorldFrame.StageDone`)
+   call `WindowKeepAlive.Tick()` between steps. The tick handles events at most every 50 ms (attributing overdue gaps to the active loading
+   step while loading, else `"a wait"`) and draws nothing; it does nothing on other systems (no handler is set). `LoadingHost.OpenLoadingFrame`
+   logs the previous gap and handles events before advancing `_currentStep`, so both `loading no frame` and `window events not handled` name
+   the step that just finished.
 6. **A long wait shows a moving loading screen where it can.** The streamers upload into an open frame, so the start's objects and foliage
    settle inside loading frames (`MetalGameLoop.SettleStartObjects`, `LoadingHost.OpenLoadingFrame` / `CloseLoadingFrame`): every 33 ms the
    wait's tick presents the open frame with the loading screen and begins the next. The first game frame still builds what it shows in one
@@ -1085,8 +1115,8 @@ from another app or Space. When the load ends while the game is not the active a
 a run started with `--background`, which asked not to draw attention. Not for a still or the launcher benchmark. **Observed** (2026-12-14,
 macOS 27.2, a `--background` run): the bar drawn by a stock `NSProgressIndicator` shows on the icon and goes when the world is up.
 
-**Log lines:** `window    on screen after N ms`, `window    entering native full screen` and `full-screen transition over after N ms` belong at the top of the log, before
-`game data`. `window    events not handled for N ms during <what>` reports every gap over 1 s between two `HandleEvents` calls: a new one, or
+**Log lines:** `window    on screen after N ms`, `window    entering native full screen` and `full-screen transition over after N ms` (or
+`did not complete`) belong at the top of the log, before `game data`. `window    events not handled for N ms during <what>` reports every gap over 1 s between two `HandleEvents` calls: a new one, or
 one near 2000 ms, is a regression to fix by rule 5. `loading   no frame for N ms in the step <step>` is the loading frames' own gap (over 250 ms).
 
 **Observed** (2026-12-14, Apple silicon, macOS 27.2, a 3840x2160 Retina screen, a save loaded at start, from the run's log): the window on
@@ -1107,6 +1137,12 @@ and at 182 with the pacing, a window in front and full screen at 185; at High fu
 full-screen run that had lost the direct scan-out sat at 16.7 ms a frame through its lighter half. Two drawables instead of three also lift the
 cap (161 fps at Low) but left 46 to 71 frames over 33 ms a run at High against 1 to 3.
 
+### HDR output (EDR)
+
+Native macOS HDR uses Extended Dynamic Range on `CAMetalLayer` (`MetalDisplay.ApplyHdr`): when `HDR output` (`--hdr` or `UserConfig.Hdr`) is enabled outside `--headless` and `NSWindow.screen` reports `maximumPotentialExtendedDynamicRangeColorComponentValue > 1.0`, the layer switches after `MetalContext.Finish()` to `RGBA16Float`, `wantsExtendedDynamicRangeContent = true`, and CoreGraphics `kCGColorSpaceExtendedLinearSRGB` (falling back cleanly to SDR `BGRA8Unorm` on SDR displays or `--headless`). Live headroom (`maximumExtendedDynamicRangeColorComponentValue`) is polled at ~1 Hz so display-brightness changes and dragging the window between XDR and SDR screens are followed without restarting; `MetalGameLoop` exposes display capability via `SettingsMenu.HdrSupported` so the `HDR output` toggle is locked with an unavailable-display hint on SDR screens.
+
+`PostComposite` binds `uHdrPeak` and switches `_ldr`, `_ldrFxaa`, and mod picture passes to `Rgba16F` when `HdrPeak > 1`. `MetalContext` allocates `_backbuffer` and `_picture` as `Rgba16F` storing gamma-2.2 values (`[0..uHdrPeak]` for the world, `[0..1]` for overlays blended directly on the backbuffer with no extra UI pass); `PresentMsl` (compiled with `FastMathEnabled = false` and an `isfinite` guard) decodes `pow(rgb, 2.2) * paperScale` into Extended Linear sRGB (`PostOptions.EdrToneFor`, clamping the highlight ceiling to the live EDR headroom and placing Automatic paper white at `1.0`). Because Apple Silicon lossless-compressed private `RGBA16Float` targets (16×16 and larger) initialize with `(NaN, 0, NaN, NaN)` (**Observed**, M1 Pro, macOS 27.2.1), `MetalContext.BeginFrame` clears newly allocated `Rgba16F` targets and `MetalLoadingCanvas.BeginLoadingFrame` clears the backbuffer (`LoadOp.Clear`) before alpha-blended `LoadOp.Load` passes (`DebugOverlay`, `MeitouUiRenderer`) draw onto it. Player screenshots zero `HdrPeak` for the SDR composite, `MetalGameLoop.SnapshotWorld` matches `source.Desc.Format`, and `MetalContext.Readback` converts `Rgba16F` via `FramebufferCapture.ConvertHalfRgba`.
+
 ### Headless
 
 `--headless` on Metal is the game loop with its window never shown: the window is made hidden and sized so that its picture is `--size` in pixels
@@ -1124,7 +1160,6 @@ screenshot of 1920x1080, `mouse` and `click` answered, 30 fps, and 90 fps with `
   `MetalFxUpscaler` is the temporal scaler at the 0.77/0.67/0.59/0.50/0.40 presets; `MetalFxSpatialUpscaler` covers
   the explicit 0.50/0.40 alternatives. 0.40 is the floor; 0.33 crashed before the first frame on this device and is
   clamped/rejected. Native is the fallback when MetalFX is unavailable. The FSR path stays for Vulkan.
-- **Scene depth**: Metal stays conventional (`MetalContext` sets `DepthConvention.Reversed = false`; its compilers add no
-  `MEITOU_DEPTH_REVERSED`). The chain's edits for the one-depth interface (`MetalPostChain.BeginScene`, `PostTaa`/`PostComposite`
-  without far-depth or clip-convention uniforms) work (**Observed**, 2026-11-15, the owner's macOS build). Going reversed later:
-  `Reversed = true`, the define in `MetalShaders`/`MetalSky`, the chain's depth clears ([renderer-native](renderer-native.md) "Depth").
+- **Scene depth**: Metal uses reversed 32-bit float scene depth matching Vulkan (`DepthConvention.Reversed = true`; `MetalShaders` and
+  `MetalSky` set `DepthReversed = true`, `MetalFxUpscaler` sets `IsDepthReversed = DepthConvention.Reversed`; [renderer-native](renderer-native.md) "Depth").
+  Shadow maps, studio/portrait previews, icons and bakes keep their own conventional depth.

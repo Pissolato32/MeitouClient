@@ -370,6 +370,18 @@ public enum InputAction
     /// Meitou's own: opens or closes the developer console (default Insert, Ctrl+`; rebindable or unbindable in Controls).
     /// </summary>
     ToggleConsole,
+    /// <summary>
+    /// Meitou's own: enter or leave live-rewind Replay Mode without leaving the active session (unbound by default).
+    /// </summary>
+    ToggleReplayMode,
+    /// <summary>
+    /// Meitou's own: start or stop manual replay recording to a <c>.mrep</c> file (unbound by default).
+    /// </summary>
+    ToggleReplayRecord,
+    /// <summary>
+    /// Meitou's own: save the rolling instant-replay buffer to a <c>.mrep</c> clip file (unbound by default).
+    /// </summary>
+    SaveInstantReplay,
 }
 
 /// <summary>
@@ -567,7 +579,8 @@ public sealed class InputBindings
 
     /// <summary>
     /// Whether the settings keep <paramref name="binding"/> for themselves (Escape cancels a rebinding, F6 is the cinema's, the modifiers modify): no
-    /// code mod's action may take it. The Controls page makes an exception for Highlight on Alt.
+    /// code mod's action may take it. The Controls page makes an exception for the action that has a modifier on its own by default
+    /// (<see cref="SettingsMenu.LoneModifierAction"/>).
     /// </summary>
     public static bool Reserved(Binding binding) =>
         !binding.IsMouse
@@ -599,13 +612,14 @@ public sealed class InputBindings
     /// <see cref="GameHotkeys.Handles"/>; build mode's keys, <see cref="IsBuildMap"/>; the host's settings, debug menu, hide interface and photo
     /// mode keys; chat and players on a server; rotate item) rather than a read of the tick's actions (<see cref="Resolve"/>), as every other
     /// action's is, code mods' included. Select and Command are here because the host routes them as pointer buttons
-    /// (<c>HostInput.PlayerButton</c>). An action read on the tick stays out even when photo mode or the interface also checks its key (Screenshot,
+    /// (<see cref="WorldButton"/>, and their keys <c>GameHotkeys.ClickKey</c>). An action read on the tick stays out even when photo mode or the interface also checks its key (Screenshot,
     /// Pause, QuickSave): its chord is taken at key-down for the tick. An action the game view handles only on key-down must be in one of these
     /// sets, or its chord is taken for the tick and its handler never sees it.
     /// </summary>
     static bool IsKeyDownAction(InputAction action) => GameHotkeys.Handles(action) || IsBuildMap(action) || action is
         InputAction.Select or InputAction.Command or InputAction.ToggleSettings or InputAction.ToggleDebugMenu or InputAction.ToggleConsole
-        or InputAction.ToggleInterface or InputAction.TogglePhotoMode or InputAction.RotateItem or InputAction.OpenChat or InputAction.TogglePlayers;
+        or InputAction.ToggleInterface or InputAction.TogglePhotoMode or InputAction.ToggleReplayMode or InputAction.ToggleReplayRecord or InputAction.SaveInstantReplay
+        or InputAction.RotateItem or InputAction.OpenChat or InputAction.TogglePlayers;
 
     /// <summary>
     /// A key going down with <paramref name="held"/> in the game view (docs/modding.md "Key actions"): when a tick-resolved action (built-in or
@@ -801,6 +815,52 @@ public sealed class InputBindings
     }
 
     /// <summary>
+    /// The button the world sees for a physical one: the Select button is its left, the Command button its right (<see cref="Clicks"/>). Any other
+    /// of the three, such as the Orbit button, is its middle; the extra buttons stay as they are. The interface's: <see cref="InterfaceButton"/>.
+    /// </summary>
+    internal MouseButton WorldButton(MouseButton physical)
+    {
+        if (Clicks(InputAction.Select, physical)) return MouseButton.Left;
+        if (Clicks(InputAction.Command, physical)) return MouseButton.Right;
+
+        return physical is MouseButton.Left or MouseButton.Right ? MouseButton.Middle : physical;
+    }
+
+    /// <summary>
+    /// The button the interface sees for a physical one: left, right and middle are themselves whatever Select and Command are bound to, as the
+    /// original hands MyGUI the physical button beside its binding lookup (<c>FUN_14082a090</c>, docs/game/ui-input.md "Mouse buttons"). An extra
+    /// button bound to Select or Command presses the interface too (engine choice: the original gives MyGUI only the three).
+    /// </summary>
+    internal MouseButton InterfaceButton(MouseButton physical) =>
+        physical is MouseButton.Left or MouseButton.Right or MouseButton.Middle ? physical : WorldButton(physical);
+
+    /// <summary>
+    /// Whether <paramref name="physical"/> is the button of <paramref name="action"/>, Select or Command: one bound to it, else its default. An
+    /// action with only keys keeps its default while nothing else has that button. An unbound one always keeps a button, so the interface stays
+    /// reachable: the other one's default when the other has taken its own and nothing else has that one.
+    /// </summary>
+    bool Clicks(InputAction action, MouseButton physical)
+    {
+        var bound = Get(action);
+        foreach (var b in bound)
+            if (b.IsMouse) return bound.Contains(Binding.Of(physical));
+
+        var (own, other, others) = action == InputAction.Select
+            ? (MouseButton.Left, InputAction.Command, MouseButton.Right)
+            : (MouseButton.Right, InputAction.Select, MouseButton.Left);
+        if (bound.Count > 0) return physical == own && Holder(Binding.Of(own), action) is null;
+
+        bool swapped = Get(other).Contains(Binding.Of(own)) && Holder(Binding.Of(others), action) is null;
+        return physical == (swapped ? others : own);
+    }
+
+    /// <summary>
+    /// <paramref name="key"/> went down as a chord with <paramref name="held"/> for a key-down handler that needs to see it held: it is the chord's
+    /// until it is released, as <see cref="TakeChord"/> does for the tick's actions.
+    /// </summary>
+    internal void KeepChord(Key key, KeyModifiers held) => _chords[key] = held;
+
+    /// <summary>
     /// The other actions of <paramref name="action"/>'s key map that have <paramref name="binding"/>: what binding it there takes the key from.
     /// Rotate item shares its control with whatever acts elsewhere, so it neither takes nor loses one. Orbit and Command may also share a mouse
     /// button (<see cref="CanShare"/>).
@@ -888,6 +948,9 @@ public sealed class InputBindings
         Set(InputAction.Rest, Key.L);
         Set(InputAction.PutDown, Key.K);
         Set(InputAction.TogglePhotoMode, Key.P);
+        Set(InputAction.ToggleReplayMode);     // unbound by default; rebindable in Controls
+        Set(InputAction.ToggleReplayRecord);   // unbound by default; rebindable in Controls
+        Set(InputAction.SaveInstantReplay);    // unbound by default; rebindable in Controls
         Set(InputAction.RotateItem, MouseButton.Middle);   // over an item only: elsewhere the button is still Orbit's
         Set(InputAction.Orbit, MouseButton.Middle, Key.LeftControl);
         // the game's buttons, rebindable: orbit with the right button and select with the middle one, say
@@ -950,12 +1013,19 @@ public sealed class InputBindings
     }
 
     /// <summary>
+    /// Whether a saved config holds (nearly) every action: a file written before <see cref="ToDictionary"/> kept only changes, so its entries equal to
+    /// the engine's defaults are not choices.
+    /// </summary>
+    internal static bool IsLegacyBindingList(IReadOnlyDictionary<string, string> saved) =>
+        saved.Count >= Enum.GetValues<InputAction>().Length * 3 / 4;
+
+    /// <summary>
     /// Applies a saved config's bindings (<see cref="Apply"/>). A config holding (nearly) every action was written before
     /// <see cref="ToDictionary"/> kept only changes: its entries equal to the engine's defaults are skipped, so they do not hide <c>controls.cfg</c>.
     /// </summary>
     public IReadOnlyList<string> ApplySaved(IReadOnlyDictionary<string, string> saved)
     {
-        if (saved.Count < Enum.GetValues<InputAction>().Length * 3 / 4) return Apply(saved);
+        if (!IsLegacyBindingList(saved)) return Apply(saved);
 
         var engine = new InputBindings().ToStrings();
         var changed = saved

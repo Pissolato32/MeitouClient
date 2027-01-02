@@ -49,8 +49,7 @@ internal sealed class BossGuards(PopulationSystem population, PopulationData dat
     internal void Step(World world)
     {
         float factor = world.BossGuardFactor;
-        world.BossLeash.Refresh(world);
-        if (factor <= 1 && !world.BossLeash.Enabled) return;
+        if (factor <= 1 && !world.ResidentLeash.BossesEnabled) return;
 
         int budget = PerLook;
         foreach (var (recordId, e) in world.Uniques.All)
@@ -215,6 +214,7 @@ internal sealed class BossGuards(PopulationSystem population, PopulationData dat
             if (admit?.Invoke(template) == false || !population.TemplateUsable(template.Id)) continue;
             if (FactionOf(template, site) != home.Faction || Trader(world, template.Id)) continue;
             if (Housed(world, home, building, template.Id) || Pending(world, home.Town, template.Id)) continue;
+            if (population.OtherHousehold(world, site, building, template)) continue;
 
             _gone.Add((template, building));
         }
@@ -306,7 +306,7 @@ internal sealed class BossGuards(PopulationSystem population, PopulationData dat
     /// </summary>
     void Register(World world, Squad squad, Squad home, float factor)
     {
-        world.BossLeash.Register(squad, home);
+        world.ResidentLeash.RegisterBoss(squad, home);
         if (factor <= 1) return;
 
         if (TemplateOf(squad.TemplateId) is not { } template) return;

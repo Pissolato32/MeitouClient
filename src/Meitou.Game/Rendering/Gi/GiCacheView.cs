@@ -27,9 +27,10 @@ unsafe struct GiCacheView
     public uint Frame, EvictAge, Longest, Stride;
 
     /// <summary>
-    /// How many of <see cref="Movers"/> are set, padded to a vector.
+    /// How many of <see cref="Movers"/> are set, lighting transition flags (bit 0: reset cached light, bit 1: fast lighting change), padded to a
+    /// vector.
     /// </summary>
-    public uint MoverCount, Pad0, Pad1, Pad2;
+    public uint MoverCount, LightingFlags, Pad1, Pad2;
 
     /// <summary>
     /// The moving objects' spheres (xyz the centre, w the radius).
@@ -37,17 +38,22 @@ unsafe struct GiCacheView
     public fixed float Movers[MaxMovers * 4];
 
     /// <summary>
-    /// The frame's block for <paramref name="v"/> at <paramref name="pace"/>, with the nearest of the moving objects <paramref name="movers"/>.
+    /// The frame's block for <paramref name="v"/> at <paramref name="pace"/>, with the nearest of the moving objects <paramref name="movers"/> and
+    /// the probe update's lighting transition flags (<paramref name="lightingFast"/>, <paramref name="resetCache"/>).
     /// </summary>
-    public static GiCacheView For(in GiCache.View v, GiCachePace pace, ReadOnlySpan<(Vector3 Centre, float Radius)> movers)
+    public static GiCacheView For(in GiCache.View v, GiCachePace pace, ReadOnlySpan<(Vector3 Centre, float Radius)> movers,
+        bool lightingFast = false, bool resetCache = false)
     {
+        var jitterNdc = new Vector2(2f * v.JitterPixels.X / Math.Max(v.FullWidth, 1), 2f * v.JitterPixels.Y / Math.Max(v.FullHeight, 1));
         var view = new GiCacheView
         {
-            Eye = new Vector4(v.Eye, v.Divisor), Right = new Vector4(v.Right, 0), Up = new Vector4(v.Up, 0), Back = new Vector4(v.Back, 0),
+            Eye = new Vector4(v.Eye, v.Divisor),
+            Right = new Vector4(v.Right, jitterNdc.X), Up = new Vector4(v.Up, jitterNdc.Y), Back = new Vector4(v.Back, 0),
             Planes = new Vector4(v.Planes, v.Tan.X, v.Tan.Y),
             Size = new Vector4(v.Width, v.Height, v.FullWidth, v.FullHeight),
             Cells = new Vector4(GiCache.FinestCell, 2 * v.TanY / GiCache.CellsPerHeight, GiCache.Range, GiCache.LevelBlend),
             Frame = pace.Frame, EvictAge = GiCache.EvictAge, Longest = pace.Longest, Stride = pace.Stride,
+            LightingFlags = (resetCache ? 1u : 0u) | (lightingFast ? 2u : 0u),
         };
         view.SetMovers(movers, v.Eye);
         return view;
@@ -130,6 +136,6 @@ sealed class GiCachePace(double ringSeconds)
         double wanted = ringSeconds / (GiCache.Ring * _frameSeconds);
         if (lightingFast) Stride = 1;
         else if (wanted < Stride - 0.25 || wanted > Stride + 1.25) Stride = (uint)Math.Clamp((int)wanted, 1, 4);
-        Longest = lightingFast ? 1 : Stride * LongestTurns;
+        Longest = lightingFast ? 1u : Stride * LongestTurns;
     }
 }

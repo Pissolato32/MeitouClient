@@ -15,6 +15,16 @@ sealed class KeySort<TKey, TItem> where TKey : unmanaged, IComparable<TKey>
     TKey[] _keys = [];
 
     /// <summary>
+    /// The keys in input order at the last sort. A snapped camera can give the same keys for many frames, even when the items' other data changes.
+    /// </summary>
+    TKey[] _previous = [];
+
+    /// <summary>
+    /// How many keys <see cref="_places"/> was sorted for.
+    /// </summary>
+    int _sortedCount;
+
+    /// <summary>
     /// Scratch: the items' places in the list as given.
     /// </summary>
     int[] _places = [];
@@ -31,19 +41,39 @@ sealed class KeySort<TKey, TItem> where TKey : unmanaged, IComparable<TKey>
     {
         int count = list.Count;
         if (count < 2) return;
-        if (_keys.Length < count) Grow(count);
 
         var items = CollectionsMarshal.AsSpan(list);
-        for (int i = 0; i < count; i++)
-        {
-            _keys[i] = key(items[i]);
-            _places[i] = i;
-        }
-        _keys.AsSpan(0, count).Sort(_places.AsSpan(0, count));
+        var order = Order(items, key);
+        if (_items.Length < count) _items = new TItem[_keys.Length];
 
         items.CopyTo(_items);
-        for (int i = 0; i < count; i++) items[i] = _items[_places[i]];
+        for (int i = 0; i < count; i++) items[i] = _items[order[i]];
         if (RuntimeHelpers.IsReferenceOrContainsReferences<TItem>()) _items.AsSpan(0, count).Clear();
+    }
+
+    /// <summary>
+    /// The indices in ascending key order until this sorter's next use. A single pass in sorted order can skip the copy of the items, including
+    /// references to their meshes. Only the permutation survives, so replacements at the same distance still supply this frame's data.
+    /// </summary>
+    public ReadOnlySpan<int> Order(ReadOnlySpan<TItem> items, Func<TItem, TKey> key)
+    {
+        int count = items.Length;
+        if (count == 0) return [];
+        if (_keys.Length < count) Grow(count);
+
+        var keys = _keys.AsSpan(0, count);
+        for (int i = 0; i < count; i++) keys[i] = key(items[i]);
+
+        var previous = _previous.AsSpan(0, count);
+        if (count != _sortedCount || !MemoryMarshal.AsBytes(keys).SequenceEqual(MemoryMarshal.AsBytes(previous)))
+        {
+            keys.CopyTo(previous);
+            for (int i = 0; i < count; i++) _places[i] = i;
+            keys.Sort(_places.AsSpan(0, count));
+            _sortedCount = count;
+        }
+
+        return _places.AsSpan(0, count);
     }
 
     /// <summary>
@@ -53,7 +83,7 @@ sealed class KeySort<TKey, TItem> where TKey : unmanaged, IComparable<TKey>
     {
         int length = Math.Max(count, _keys.Length * 2);
         _keys = new TKey[length];
+        _previous = new TKey[length];
         _places = new int[length];
-        _items = new TItem[length];
     }
 }

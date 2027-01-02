@@ -46,13 +46,19 @@ sealed class PostComposite : IDisposable
     LegacyProgram? _letterboxProgram;
 
     /// <summary>
+    /// The volumetric clouds over distant opaque geometry pass (<see cref="RunCloudComposite"/>), made on first use.
+    /// </summary>
+    CloudCompositePass? _cloudCompositeP;
+
+    /// <summary>
     /// The composite, luminance and adaptation programs.
     /// </summary>
     readonly LegacyProgram _composite, _luminance, _adapt;
     /// <summary>
     /// The composite program's uniforms.
     /// </summary>
-    readonly UniformHandle _exposure, _useAo, _dither, _auto, _tone, _toneMix, _grade, _saturation, _contrast, _night, _balance, _sceneSize;
+    readonly UniformHandle _exposure, _useAo, _dither, _auto, _tone, _toneMix, _toneCurve, _grade, _saturation, _contrast, _gradeCurve, _night,
+        _balance, _sceneSize, _hdrPeak;
     /// <summary>
     /// The composite program's fire light: its sampler, whether there is any and the jitter it was drawn with.
     /// </summary>
@@ -123,6 +129,11 @@ sealed class PostComposite : IDisposable
     /// The merged scene layers pass: the shafts' apply, the fog volumes and the occlusion in one blend over the scene colour.
     /// </summary>
     readonly SceneLayersPass _sceneLayersP;
+    /// <summary>
+    /// The merged scene layers pass with GTAO (<see cref="PostProcessShaders.SceneLayersGtao"/>), used when GTAO runs without traced sun kept out
+    /// of the occlusion.
+    /// </summary>
+    readonly SceneLayersGtaoPass _sceneLayersGtaoP;
     /// <summary>
     /// The characters' mask at the occlusion's half size.
     /// </summary>
@@ -221,6 +232,10 @@ sealed class PostComposite : IDisposable
     /// Adaptation passes since the targets were made (up to 2: both ping-pong targets seeded).
     /// </summary>
     int _adaptedFrames;
+    /// <summary>
+    /// Frames remaining to hold the last adapted exposure in <see cref="_adaptB"/> without re-running luminance/adaptation (tiled and high-res shots).
+    /// </summary>
+    int _exposureHoldFrames;
 
     /// <summary>
     /// The shafts' apply parameters (the air layer, the darkening and the sky's weight) and their atlas size, kept for the merged scene layers.
@@ -261,6 +276,7 @@ sealed class PostComposite : IDisposable
         _shaftScatterP = new ShaftScatterPass(ctx, vertex);
         _layersHalfP = new LayersHalfPass(ctx, vertex);
         _sceneLayersP = new SceneLayersPass(ctx, vertex);
+        _sceneLayersGtaoP = new SceneLayersGtaoPass(ctx, vertex);
         _occludersP = new OccludersPass(ctx, vertex);
         _fxaa = new FxaaPass(ctx, vertex);
         _stretch = new StretchPass(ctx, vertex);
@@ -277,12 +293,15 @@ sealed class PostComposite : IDisposable
         _auto = c.Uniform("uAuto");
         _tone = c.Uniform("uTone");
         _toneMix = c.Uniform("uToneMix");
+        _toneCurve = c.Uniform("uToneCurve");
         _grade = c.Uniform("uGrade");
         _saturation = c.Uniform("uSaturation");
         _contrast = c.Uniform("uContrast");
+        _gradeCurve = c.Uniform("uGradeCurve");
         _night = c.Uniform("uNight");
         _balance = c.Uniform("uBalance");
         _sceneSize = c.Uniform("uSceneSize");
+        _hdrPeak = c.Uniform("uHdrPeak");
         (_filterR, _filterG, _filterB, _filterContrast) = (c.Uniform("uFilterR"), c.Uniform("uFilterG"), c.Uniform("uFilterB"),
             c.Uniform("uFilterContrast"));
         (_vignette, _grain) = (c.Uniform("uVignette"), c.Uniform("uGrain"));
@@ -360,8 +379,9 @@ sealed class PostComposite : IDisposable
     /// <summary>
     /// The light shafts' apply, the placed fog volumes and the SSAO over the finished scene, before the temporal resolve (<see cref="ApplyLayers"/>). A
     /// separate native segment or the caller's command list may record it; the passes load the scene colour instead of clearing it. With
-    /// <paramref name="gtao"/> GTAO stands in for the SSAO: the layers run without the occlusion and it is multiplied over them (the order shafts,
-    /// fog, occlusion is kept; the merged pass's grey factor cannot carry its colour).
+    /// <paramref name="gtao"/> GTAO stands in for the SSAO: when traced sun is not kept out of the occlusion and shafts or fog volumes are pending,
+    /// its depth-upsampled visibility merges into the scene layers pass (<see cref="PostProcessShaders.SceneLayersGtao"/>), saving a full-resolution
+    /// load+store pass; otherwise the layers run without occlusion and GTAO applies over them.
     /// </summary>
     public void ApplyScene(IGpuCommandList cmd, GpuTexture scene, GpuTexture depth, in SceneInputs inputs, bool volumes, bool ssaoOn,
         Vector4 contact = default, CompositeGtao.Frame? gtao = null)
@@ -369,6 +389,12 @@ sealed class PostComposite : IDisposable
         EnsureScene(scene.Desc.Width, scene.Desc.Height);
         if (ssaoOn && gtao is { } g)
         {
+            if (g.ApplyKeepingSun is null && (volumes || ShaftsPending))
+            {
+                ApplyLayersWithGtao(cmd, scene, depth, inputs, volumes, g);
+                return;
+            }
+
             ApplyLayers(cmd, scene, depth, inputs, volumes, false, contact);
             RunGtao(cmd, scene, depth, inputs, g);
             return;
@@ -383,6 +409,23 @@ sealed class PostComposite : IDisposable
     public bool ShaftsPending => _pendingShafts is not null;
 
     /// <summary>
+    /// Holds the last adapted exposure in <see cref="_adaptB"/> for the next <paramref name="frames"/> draws (skipping luminance and adaptation while
+    /// a valid adapted target already exists), keeping exposure identical across tiled or supersampled screenshot frames.
+    /// </summary>
+    public void HoldExposure(int frames) => _exposureHoldFrames = Math.Max(frames, 0);
+
+    /// <summary>
+    /// Consumes one frame of <see cref="_exposureHoldFrames"/>; returns true while exposure remains pinned.
+    /// </summary>
+    internal bool ConsumeExposureHold()
+    {
+        if (_exposureHoldFrames <= 0) return false;
+
+        _exposureHoldFrames--;
+        return true;
+    }
+
+    /// <summary>
     /// Draws the scene through exposure and the tone map, then FXAA and the heat haze, into <paramref name="target"/>. <paramref name="shade"/>:
     /// Adaptive exposure's scale and floor (<see cref="IWorldPostChain.ShadeExposure"/>).
     /// </summary>
@@ -391,12 +434,17 @@ sealed class PostComposite : IDisposable
     {
         EnsureDisplay(target.Desc.Width, target.Desc.Height);
         MakeTargets(o, temporal);
+        bool hdr = o.HdrPeak > 1;
+        var pictureFormat = hdr ? InternalFormat.Rgba16F : InternalFormat.Rgba8;
         var view = new PostPassView(inputs.HaveScene ? depth : null, null, inputs.Eye, inputs.View, inputs.FieldOfView, inputs.Aspect,
-            inputs.Near, inputs.Far, inputs.HaveScene, Hdr: false);
+            inputs.Near, inputs.Far, inputs.HaveScene, Hdr: hdr);
         scene = RunScenePasses(cmd, scene, o, view);
-        RunLuminance(cmd, scene);
-        RunAdaptation(cmd, band, shade, PostProcess.Rate(o));
-        if (BeginModPasses(PostStage.Picture, o, view, target.Desc.Width, target.Desc.Height, InternalFormat.Rgba8) == 0)
+        if (!ConsumeExposureHold() || !_adaptedValid || _adaptB is null)
+        {
+            RunLuminance(cmd, scene);
+            RunAdaptation(cmd, band, shade, PostProcess.Rate(o));
+        }
+        if (BeginModPasses(PostStage.Picture, o, view, target.Desc.Width, target.Desc.Height, pictureFormat) == 0)
         {
             DrawPicture(cmd, scene, depth, target, o, inputs, temporal);
             return;
@@ -513,12 +561,15 @@ sealed class PostComposite : IDisposable
         p.Set(_auto, 1);
         p.Set(_tone, (int)o.ToneMapUsed);
         p.Set(_toneMix, Math.Clamp(o.ToneMix, 0, 1));
+        p.Set(_toneCurve, Math.Clamp(o.ToneToe, 0, 1), Math.Clamp(o.ToneSlope, 0.05f, 4f), Math.Clamp(o.ToneShoulder, 0, 1));
         p.Set(_grade, o.GradeUsed ? 1 : 0);
-        p.Set(_saturation, PostOptions.Saturation);
-        p.Set(_contrast, PostOptions.Contrast);
+        p.Set(_saturation, Math.Clamp(o.GradeSaturation, 0, 2));
+        p.Set(_contrast, Math.Clamp(o.GradeContrast, 0.5f, 2));
+        p.Set(_gradeCurve, Math.Clamp(o.GradeShadows, -0.5f, 0.5f), Math.Clamp(o.GradeHighlights, -0.5f, 0.5f));
         p.Set(_night, Math.Clamp(o.NightGradeAmount, 0, 1));
         p.Set(_balance, o.Balance);
         p.Set(_sceneSize, 0f, 0f);
+        p.Set(_hdrPeak, o.HdrPeak);
         SetFireLight(p);
         SetLook(p, o, haveScene, compositeTarget);
         Fullscreen(cmd, _composite, compositeTarget, compositeTarget.Desc.Width, compositeTarget.Desc.Height);
@@ -640,6 +691,36 @@ sealed class PostComposite : IDisposable
     #endregion
 
     #region Light shafts, fog and SSAO
+
+    /// <summary>
+    /// Composites this frame's volumetric clouds in front of distant opaque geometry that pierces or rises above the cloud slab (e.g. the Ashlands
+    /// space elevator), before the light shafts and placed fog volumes.
+    /// </summary>
+    public void RunCloudComposite(IGpuCommandList cmd, GpuTexture scene, GpuTexture depth, in SceneInputs i, CloudVolume clouds)
+    {
+        if (clouds.Image.IsNull) return;
+
+        var p = _cloudCompositeP ??= new CloudCompositePass(_ctx, _vertex);
+        BindOrDummy(p.P, p.NearDepth, depth, _pointSampler);
+        p.P.Bind(p.Clouds, clouds.Image);
+        p.P.Set(p.NearPlanes, i.Near, i.Far);
+        float tanY = MathF.Tan(i.FieldOfView * 0.5f);
+        var r = i.View with { M41 = 0, M42 = 0, M43 = 0 };
+        p.P.Set(p.Tan, ViewWindow.Tan(tanY * i.Aspect, tanY));
+        p.P.Set(p.Right, r.M11, r.M21, r.M31);
+        p.P.Set(p.Up, UpAxis(r));
+        p.P.Set(p.Back, ViewWindow.BackFor(r, i.FieldOfView, i.Aspect));
+        p.P.Set(p.Eye, i.Eye);
+        p.P.Set(p.CloudSlab, clouds.Bottom, clouds.Top, clouds.Coverage, _flipY ? 1f : 0f);
+        p.P.ApplyGlobals();
+
+        var state = DrawState.For(new AttachmentFormats(scene.Desc.Format, InternalFormat.None), false) with
+        {
+            Blend = new BlendState(true, BlendingFactor.One, BlendingFactor.SrcAlpha),
+            ColourMask = DrawState.Rgb,
+        };
+        Fullscreen(cmd, p.P, scene, scene.Desc.Width, scene.Desc.Height, state, LoadOp.Load);
+    }
 
     /// <summary>
     /// The Meitou light shafts (docs/render-shafts.md): the shadow samples in a froxel grid, their sums front to back and
@@ -798,9 +879,9 @@ sealed class PostComposite : IDisposable
     }
 
     /// <summary>
-    /// GTAO's gather at half or full size, its blur, and its apply over <paramref name="scene"/>.
+    /// GTAO's gather at half or full size and its blur into <see cref="_aoA"/>.
     /// </summary>
-    void RunGtao(IGpuCommandList cmd, GpuTexture scene, GpuTexture depth, in SceneInputs i, in CompositeGtao.Frame f)
+    void RunGtaoGather(IGpuCommandList cmd, GpuTexture scene, GpuTexture depth, in SceneInputs i, in CompositeGtao.Frame f)
     {
         int w = f.FullSize ? scene.Desc.Width : Math.Max((scene.Desc.Width + 1) / 2, 1);
         int h = f.FullSize ? scene.Desc.Height : Math.Max((scene.Desc.Height + 1) / 2, 1);
@@ -808,6 +889,14 @@ sealed class PostComposite : IDisposable
 
         _gtao.Gather(this, cmd, scene, depth, _aoA!, i, f, UpAxis(i.View));
         _gtao.Blur(this, cmd, scene, _aoA!, _aoB!, i, f, UpAxis(i.View));
+    }
+
+    /// <summary>
+    /// GTAO's gather at half or full size, its blur, and its apply over <paramref name="scene"/>.
+    /// </summary>
+    void RunGtao(IGpuCommandList cmd, GpuTexture scene, GpuTexture depth, in SceneInputs i, in CompositeGtao.Frame f)
+    {
+        RunGtaoGather(cmd, scene, depth, i, f);
         if (f.ApplyKeepingSun?.Invoke(cmd, _aoA!) != true) _gtao.Apply(this, cmd, scene, depth, _aoA!, i);
     }
 
@@ -902,6 +991,20 @@ sealed class PostComposite : IDisposable
     }
 
     /// <summary>
+    /// GTAO gather and blur followed by the merged shafts, fog volumes and depth-upsampled GTAO pass in one blend over <paramref name="scene"/>
+    /// (<see cref="PostProcessShaders.SceneLayersGtao"/>).
+    /// </summary>
+    void ApplyLayersWithGtao(IGpuCommandList cmd, GpuTexture scene, GpuTexture depth, in SceneInputs i, bool volumes, in CompositeGtao.Frame g)
+    {
+        RunGtaoGather(cmd, scene, depth, i, g);
+
+        var shafts = _pendingShafts;
+        _pendingShafts = null;
+        if (volumes) RunLayersHalf(cmd, scene, depth, i, shafts);
+        RunSceneLayersGtao(cmd, scene, depth, i, shafts, volumes);
+    }
+
+    /// <summary>
     /// The fog volumes (and the shafts' apply, when pending) at half the render size: each texel is the pixel at twice its coordinates.
     /// </summary>
     void RunLayersHalf(IGpuCommandList cmd, GpuTexture scene, GpuTexture depth, in SceneInputs i, PendingShafts? shafts)
@@ -932,6 +1035,32 @@ sealed class PostComposite : IDisposable
         BindOrDummy(p.P, p.Half, volumes ? _layerHalf : null, _pointSampler);
         BindOrDummy(p.P, p.Ao, ssaoOn ? _aoA : null, _plainSampler);
         p.P.Set(p.Layers, shafts is null ? 0f : 1f, volumes ? 1f : 0f, ssaoOn ? 1f : 0f, 0f);
+        p.P.Set(p.HalfHolds, volumes && shafts is not null ? 1f : 0f, volumes ? 1f : 0f, 0f, 0f);
+        p.P.ApplyGlobals();
+
+        var state = DrawState.For(new AttachmentFormats(scene.Desc.Format, InternalFormat.None), false) with
+        {
+            Blend = new BlendState(true, BlendingFactor.One, BlendingFactor.SrcAlpha),
+            ColourMask = DrawState.Rgb,
+        };
+        Fullscreen(cmd, p.P, scene, scene.Desc.Width, scene.Desc.Height, state, LoadOp.Load);
+    }
+
+    /// <summary>
+    /// The merged shafts, fog volumes and GTAO pass over the scene colour, blended as <c>(scene * factor + colour) * visibility</c>.
+    /// </summary>
+    void RunSceneLayersGtao(IGpuCommandList cmd, GpuTexture scene, GpuTexture depth, in SceneInputs i, PendingShafts? shafts, bool volumes)
+    {
+        var p = _sceneLayersGtaoP;
+        SetLayerCommon(p, scene, depth, i, shafts);
+        BindOrDummy(p.P, p.Half, volumes ? _layerHalf : null, _pointSampler);
+        p.P.Bind(p.Ao, _pointSampler with { View = _aoA!.View() });
+        p.P.Set(p.AoSize, (float)_aoA.Desc.Width, (float)_aoA.Desc.Height);
+
+        // A half-size texel's gather read the depth texel past its centre (GtaoShaders' floor): a quarter of that texel.
+        float shift = _aoA.Desc.Width < scene.Desc.Width ? 0.25f : 0f;
+        p.P.Set(p.Curve, PostOptions.GtaoPower, PostOptions.GtaoStrength, 0f, shift);
+        p.P.Set(p.Layers, shafts is null ? 0f : 1f, volumes ? 1f : 0f, 0f, 0f);
         p.P.Set(p.HalfHolds, volumes && shafts is not null ? 1f : 0f, volumes ? 1f : 0f, 0f, 0f);
         p.P.ApplyGlobals();
 
@@ -1044,7 +1173,7 @@ sealed class PostComposite : IDisposable
     {
         if (_luminanceTarget is null)
         {
-            _luminanceTarget = _ctx.CreateTexture(new TextureDesc(InternalFormat.R32F, LuminanceSize, LuminanceSize, LuminanceLevels,
+            _luminanceTarget = _ctx.CreateTexture(new TextureDesc(InternalFormat.R16F, LuminanceSize, LuminanceSize, LuminanceLevels,
                 Use: TextureUse.ColourTarget | TextureUse.Sampled | TextureUse.TransferSrc | TextureUse.TransferDst, Name: "post luminance"));
             _adaptA = _ctx.CreateTexture(new TextureDesc(InternalFormat.Rg32F, 1, 1,
                 Use: TextureUse.ColourTarget | TextureUse.Sampled | TextureUse.TransferSrc, Name: "post exposure adapted"));
@@ -1054,17 +1183,26 @@ sealed class PostComposite : IDisposable
         }
         if (_displayWidth <= 0 || _displayHeight <= 0) return;
 
+        // The pictures between the composite and the target carry the highlights in HDR output.
+        var ldrFormat = o.HdrPeak > 1 ? InternalFormat.Rgba16F : InternalFormat.Rgba8;
+        if ((_ldr is not null && _ldr.Desc.Format != ldrFormat) || (_ldrFxaa is not null && _ldrFxaa.Desc.Format != ldrFormat))
+        {
+            _ldr?.Dispose();
+            _ldrFxaa?.Dispose();
+            _ldr = _ldrFxaa = null;
+        }
+
         // LDR and FXAA targets only exist when the composite actually needs them: a temporal upscaler bypasses both, and SMAA is not allocated
         // unless it is the selected anti-aliasing path. This keeps MetalFX from carrying ~60 MiB of never-bound display-size textures.
         bool wantLdr = o.HeatHaze || (!temporal && (o.Fxaa || o.Smaa));
         if (wantLdr && _ldr is null)
         {
-            _ldr = _ctx.CreateTexture(new TextureDesc(InternalFormat.Rgba8, _displayWidth, _displayHeight,
+            _ldr = _ctx.CreateTexture(new TextureDesc(ldrFormat, _displayWidth, _displayHeight,
                 Use: TextureUse.ColourTarget | TextureUse.Sampled, Name: "post ldr"));
         }
         if (wantLdr && !temporal && (o.Fxaa || o.Smaa) && _ldrFxaa is null)
         {
-            _ldrFxaa = _ctx.CreateTexture(new TextureDesc(InternalFormat.Rgba8, _displayWidth, _displayHeight,
+            _ldrFxaa = _ctx.CreateTexture(new TextureDesc(ldrFormat, _displayWidth, _displayHeight,
                 Use: TextureUse.ColourTarget | TextureUse.Sampled, Name: "post ldr fxaa"));
         }
         if (!temporal && o.Smaa) _smaaLookup.Ensure();
@@ -1305,6 +1443,7 @@ sealed class PostComposite : IDisposable
     {
         _modPasses?.Dispose();
         _letterboxProgram?.Dispose();
+        _cloudCompositeP?.P.Dispose();
         _luminanceTarget?.Dispose();
         _adaptA?.Dispose();
         _adaptB?.Dispose();
@@ -1334,6 +1473,7 @@ sealed class PostComposite : IDisposable
         _shaftScatterP.P.Dispose();
         _layersHalfP.P.Dispose();
         _sceneLayersP.P.Dispose();
+        _sceneLayersGtaoP.P.Dispose();
         _occludersP.P.Dispose();
         _fxaa.P.Dispose();
         _stretch.P.Dispose();
@@ -1385,6 +1525,30 @@ sealed class PostComposite : IDisposable
                 P.Uniform("uRadius"), P.Uniform("uStrength"), P.Uniform("uFadeStart"), P.Uniform("uFadeEnd"));
             (Right, Up, Back, Eye) = (P.Uniform("uRight"), P.Uniform("uUp"), P.Uniform("uBack"), P.Uniform("uSsaoEye"));
             (Contact, Taps) = (P.Uniform("uContact"), P.Uniform("uSsaoTaps"));
+        }
+    }
+
+    /// <summary>
+    /// Volumetric clouds composited over distant opaque geometry (<see cref="PostProcessShaders.CloudComposite"/>).
+    /// </summary>
+    sealed class CloudCompositePass : Pass
+    {
+        /// <summary>
+        /// The program's samplers <c>uNearDepth</c>, <c>uClouds</c>.
+        /// </summary>
+        public readonly SamplerSlot NearDepth, Clouds;
+        /// <summary>
+        /// The program's uniforms <c>uNearPlanes</c>, <c>uTan</c>, <c>uRight</c>, <c>uUp</c>, <c>uBack</c>, <c>uEye</c>, <c>uCloudSlab</c>.
+        /// </summary>
+        public readonly UniformHandle NearPlanes, Tan, Right, Up, Back, Eye, CloudSlab;
+        /// <summary>
+        /// Compiles the program and resolves its handles.
+        /// </summary>
+        public CloudCompositePass(IGpuContext ctx, string vertex) : base(ctx, vertex, PostProcessShaders.CloudComposite, "post cloud composite")
+        {
+            (NearDepth, Clouds) = (P.Sampler("uNearDepth"), P.Sampler("uClouds"));
+            (NearPlanes, Tan, Right, Up, Back, Eye, CloudSlab) = (P.Uniform("uNearPlanes"), P.Uniform("uTan"),
+                P.Uniform("uRight"), P.Uniform("uUp"), P.Uniform("uBack"), P.Uniform("uEye"), P.Uniform("uCloudSlab"));
         }
     }
 
@@ -1551,6 +1715,30 @@ sealed class PostComposite : IDisposable
         {
             (Half, Ao) = (P.Sampler("uLayerHalf"), P.Sampler("uAo"));
             HalfHolds = P.Uniform("uHalf");
+        }
+    }
+
+    /// <summary>
+    /// The merged shafts, fog volumes and GTAO pass over the scene colour (<see cref="PostProcessShaders.SceneLayersGtao"/>).
+    /// </summary>
+    sealed class SceneLayersGtaoPass : LayerPass
+    {
+        /// <summary>
+        /// The program's samplers <c>uLayerHalf</c>, <c>uAo</c>.
+        /// </summary>
+        public readonly SamplerSlot Half, Ao;
+        /// <summary>
+        /// The program's uniforms <c>uHalf</c>, <c>uAoSize</c>, <c>uCurve</c>.
+        /// </summary>
+        public readonly UniformHandle HalfHolds, AoSize, Curve;
+        /// <summary>
+        /// Compiles the program and resolves its handles.
+        /// </summary>
+        public SceneLayersGtaoPass(IGpuContext ctx, string vertex)
+            : base(ctx, vertex, PostProcessShaders.SceneLayersGtao, "post scene layers gtao")
+        {
+            (Half, Ao) = (P.Sampler("uLayerHalf"), P.Sampler("uAo"));
+            (HalfHolds, AoSize, Curve) = (P.Uniform("uHalf"), P.Uniform("uAoSize"), P.Uniform("uCurve"));
         }
     }
 

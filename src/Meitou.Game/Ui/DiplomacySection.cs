@@ -67,6 +67,22 @@ sealed class DiplomacySection(PlayerInterface player)
         a == b || TreatyOf(snapshot, a, b) == FactionTreaty.Allied || IsCoalitionMate(snapshot, a, b);
 
     /// <summary>
+    /// Whether <paramref name="tier"/> on something of faction <paramref name="owner"/> admits the viewer's faction in <paramref name="snapshot"/>,
+    /// as the simulation has it (<see cref="FactionRelations.AllowsAccess"/>).
+    /// </summary>
+    internal static bool AllowsAccess(WorldSnapshot snapshot, AccessTier tier, int owner)
+    {
+        int viewer = snapshot.Viewer.Faction;
+        return tier switch
+        {
+            AccessTier.Public => true,
+            AccessTier.Coalition => IsTacticalAlly(snapshot, viewer, owner),
+            AccessTier.Ally => viewer == owner || TreatyOf(snapshot, viewer, owner) == FactionTreaty.Allied,
+            _ => viewer == owner,
+        };
+    }
+
+    /// <summary>
     /// Whether the viewer's faction in <paramref name="snapshot"/> may repair a building, door or gate owned by <paramref name="owner"/>: its own,
     /// or another human faction's that is a permanent ally or coalition mate (<see cref="IsTacticalAlly"/>).
     /// </summary>
@@ -212,7 +228,7 @@ sealed class DiplomacySection(PlayerInterface player)
         }
 
         lines.Add(new(Loc.Tr("Coalition:"), Loc.Tr("Invite to coalition"), Action: ActionPrefix + "coal-invite:" + id, ButtonWidth: 0.55f,
-            Tooltip: Loc.Tr("Invite this faction to join your coalition.")));
+            Tooltip: Loc.Tr("Invite this faction to your temporary coalition: share combat, Coalition chat (/c), live map pips, pings, Coalition-tier access, and boss loot claims without merging.")));
     }
 
     /// <summary>
@@ -259,7 +275,7 @@ sealed class DiplomacySection(PlayerInterface player)
         }
 
         lines.Add(new(label, Loc.Tr("Break alliance"), Action: Verb(action, "alliance-break"), ButtonWidth: 0.3f,
-            Tooltip: Loc.Tr("End your alliance with this faction and return to neutral.")));
+            Tooltip: Loc.Tr("End your permanent alliance with this faction and return to neutral.")));
         AddWarRow(lines, snapshot, other, BlankLabel, action, offeredWar: false);
     }
 
@@ -302,7 +318,7 @@ sealed class DiplomacySection(PlayerInterface player)
         if (OfferedAlliance(snapshot, other, own))
         {
             lines.Add(new(label, Loc.Tr("Accept alliance"), Action: Verb(action, "alliance"), ButtonWidth: 0.3f,
-                Tooltip: Loc.Tr("Accept this faction's alliance offer. Allies share allied outpost visibility and allied map pins.")));
+                Tooltip: Loc.Tr("Accept this permanent alliance. Keeps factions separate while sharing combat/medic aid, building repairs, Ally-tier access, allied outpost visibility, and allied map pins.")));
             lines.Add(new(BlankLabel, Loc.Tr("Decline"), Action: Verb(action, "peace-decline"), ButtonWidth: 0.3f));
         }
         else if (OfferedAlliance(snapshot, own, other))
@@ -312,7 +328,7 @@ sealed class DiplomacySection(PlayerInterface player)
         else
         {
             lines.Add(new(label, Loc.Tr("Offer alliance"), Action: Verb(action, "alliance"), ButtonWidth: 0.3f,
-                Tooltip: Loc.Tr("Offer an alliance to this faction. Both sides must accept.")));
+                Tooltip: Loc.Tr("Offer a permanent alliance to this faction (both sides must accept). Keeps factions separate while sharing combat/medic aid, repairs, Ally-tier access, and war call-ins.")));
         }
     }
 
@@ -383,7 +399,7 @@ sealed class DiplomacySection(PlayerInterface player)
         var (caption, verb, _) = PeaceAction(snapshot, other);
         string action = ActionPrefix + verb + ":" + other.ToString(CultureInfo.InvariantCulture);
 
-        return (caption, () => Press(action));
+        return ContextMenuWindow.Faction((caption, () => Press(action)));
     }
 
     /// <summary>
@@ -452,7 +468,7 @@ sealed class DiplomacySection(PlayerInterface player)
             if (leads)
             {
                 lines.Add(new(Loc.Tr("No coalition"), Loc.Tr("Form coalition"), Action: ActionPrefix + "coal-create:0", ButtonWidth: 0.42f,
-                    Tooltip: Loc.Tr("Form a temporary coalition to fight alongside other factions.")));
+                    Tooltip: Loc.Tr("Form a temporary multi-faction coalition without merging or permanent treaties: share combat, Coalition chat (/c), live map pips, pings, Coalition-tier access, and boss loot claims.")));
             }
             else
             {

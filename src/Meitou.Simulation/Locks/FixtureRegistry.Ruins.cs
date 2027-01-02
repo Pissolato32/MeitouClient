@@ -65,6 +65,19 @@ public sealed partial class FixtureRegistry
     /// The condition code mods' damage left on town buildings (<see cref="DamageBuilding"/>).
     /// </summary>
     readonly BuildingConditions _conditions = new();
+    /// <summary>
+    /// Building-state key (bool, Meitou's own) marking a non-human building preserved by <see cref="ApplyKeptBuildings"/> so reload's
+    /// <see cref="ApplyTownRuins(World, PopulationData, int)"/> does not overwrite its kept standing or ruined state.
+    /// </summary>
+    internal const string KeptBuildingKey = "meitou kept building";
+    /// <summary>
+    /// Non-human building keys currently preserved by <see cref="ApplyKeptBuildings"/> (cleared on a later replacement or update that omits them).
+    /// </summary>
+    readonly HashSet<string> _keptBuildings = new(StringComparer.Ordinal);
+    /// <summary>
+    /// Building keys whose saved <see cref="KeptBuildingKey"/> was cleared in this session and must be stripped on the next save.
+    /// </summary>
+    readonly HashSet<string> _clearedKeptBuildings = new(StringComparer.Ordinal);
 
     /// <summary>
     /// <see cref="Ruins"/> as an array made again only when they changed (the snapshot's).
@@ -76,9 +89,16 @@ public sealed partial class FixtureRegistry
     }
 
     /// <summary>
-    /// Whether a town building is a ruin now: as a town override left it, else as its save or the level data has it.
+    /// Whether a town building is a ruin now: as its rebuild site has it, else as a town override left it, else as its save or the level data has it.
     /// </summary>
-    public bool IsDestroyed(TownBuilding b) => _ruins.TryGetValue(b.Key, out var r) ? r.Destroyed : SavedDestroyed(b);
+    public bool IsDestroyed(TownBuilding b) => RuinNow(b.Key) ?? SavedDestroyed(b);
+
+    /// <summary>
+    /// Whether town building <paramref name="building"/> is a ruin as its rebuild site has it, else as <see cref="Ruins"/> does; null when neither
+    /// has it.
+    /// </summary>
+    bool? RuinNow(string building) =>
+        PropertySite(building)?.Destroyed ?? (_ruins.TryGetValue(building, out var r) ? r.Destroyed : null);
 
     /// <summary>
     /// A town building's condition, 0 to 1 of whole, as code mods' damage left it (<see cref="DamageBuilding"/>): 1 when none is kept (a building
@@ -127,7 +147,8 @@ public sealed partial class FixtureRegistry
     /// Sets town building <paramref name="building"/> a ruin, or stands it up again whole, as a town override's housing does (<see cref="SetRuin"/>;
     /// engine API, not in the original): a ruin loses its fixtures and item slots with what they hold, its condition is 0, and the squads living in
     /// it move out with their shop as from a building the player took over (<see cref="MoveResidentsOut"/>); one stood up is laid out standing
-    /// from its layout names and registered again with its fixtures and item slots, its condition 1. Saved as an override's ruins are, a level-file
+    /// from its layout names and registered again with its fixtures and item slots, its condition 1, and a house an earlier owner left half rebuilt
+    /// is stood up whole too (its rebuild site goes, <see cref="DropRebuildSite"/>). Saved as an override's ruins are, a
     /// ruin stood up with Meitou's mark (<see cref="BuildingConditions.StoodKey"/>); a load keeps either under a town override
     /// (<see cref="ApplyTownRuins(World, PopulationData, int)"/>). False, changing nothing, in the parallel phase, for a building
     /// <see cref="CanRuin"/> refuses and one already in that state.
@@ -135,7 +156,7 @@ public sealed partial class FixtureRegistry
     public bool SetRuined(World world, string building, bool destroyed)
     {
         if (world.Characters.Phase == TablePhase.Parallel || Ruinable(world, building) is not var (data, site, b)) return false;
-        if (IsDestroyed(b) == destroyed) return false;
+        if (destroyed ? IsDestroyed(b) : !RuinOrUnfinished(b)) return false;
 
         if (destroyed)
         {
@@ -146,7 +167,8 @@ public sealed partial class FixtureRegistry
         }
 
         SetRuin(world, data, site, b, false);
-        if (b.Destroyed) _conditions.MarkStood(building, true);   // the level file's ruin: SavedDestroyed holds it standing
+        _conditions.Set(building, 1);
+        _conditions.MarkStood(building, true);   // else a load ruins it again: a level ruin, or a ruined residents' home
         RegisterStood(world, data, site, building);
         return true;
     }
@@ -160,12 +182,6 @@ public sealed partial class FixtureRegistry
     {
         if (OwnedByHuman(world, building) || world.Players.Locked(building)) return "a human faction holds it (reclaim it first)";
         if (Ruinable(world, building) is null) return "no town building that has a ruin";
-
-        if (_properties.TryGetValue(building, out var p) && p.Construction is { } site)
-        {
-            world.Buildings.Remove(site);
-            p.Construction = null;
-        }
 
         return SetRuined(world, building, true) ? null : "it is a ruin already";
     }
@@ -221,13 +237,14 @@ public sealed partial class FixtureRegistry
     /// The ruins of a replaced town's residents (the original reads the town's zone back from the level file and houses the replacement's residents,
     /// whose ruined templates ruin their homes and whose others stand theirs up, <c>FUN_14057f1f0</c>), for its buildings that are no human faction's:
     /// in its own zone a home is a ruin as its template says, any other building as its level file has it; in other zones (which keep their state)
-    /// a home of a ruined template becomes a ruin, and one saved standing stands. A loaded save applies them again from its replacements; a ruin a
-    /// code mod made or stood up after the replacement (<see cref="SetRuined"/>) stays as the mod left it.
+    /// a home of a ruined template becomes a ruin, and one saved standing stands. A loaded save applies them again from its replacements; what
+    /// changed a building after the replacement holds (<see cref="ChangedSince"/>).
     /// </summary>
     public void ApplyTownRuins(World world, PopulationData data, int site)
     {
         var town = data.Sites[site];
-        bool Own(TownBuilding b) => b.Zone == town.Zone && !HumanOwned(data, site, b, world) && !_conditions.SetByMod(b.Key);
+        bool Own(TownBuilding b) =>
+            b.Zone == town.Zone && !HumanOwned(data, site, b, world) && !_conditions.SetByMod(b.Key) && !_keptBuildings.Contains(b.Key);
 
         HashSet<string> own = [.. town.Buildings.Where(Own).Select(b => b.Key)];
         RelayTown(world, data, site,
@@ -238,7 +255,7 @@ public sealed partial class FixtureRegistry
     /// <summary>
     /// Applies a town's resident ruins: the homes its override ruins are destroyed, the ones it no longer ruins restored. In other zones a home
     /// stands when its template stands it right after its override housed the residents (<paramref name="housed"/>), or when the save has it
-    /// standing (a level ruin the override stood up, which the level data would ruin again).
+    /// standing (a level ruin the override stood up, which the level data would ruin again). A load leaves alone what changed since the override.
     /// </summary>
     void ApplyTownRuins(World world, PopulationData data, int site, HashSet<string> reset, bool housed = false)
     {
@@ -246,13 +263,20 @@ public sealed partial class FixtureRegistry
         var homes = HomesIn(world, data, site, town.Buildings);
         foreach (var b in town.Buildings.ToList())
         {
+            if (HumanOwned(data, site, b, world) || !housed && (ChangedSince(b) || _keptBuildings.Contains(b.Key))) continue;
+
             bool home = homes.TryGetValue(b.Key, out var template);
             bool ruined = home && ResidentRuins.Ruins(data.Db, template!, b);
             if (reset.Contains(b.Key)) SetRuin(world, data, site, b, home ? ruined : b.LevelDestroyed);
-            else if (HumanOwned(data, site, b, world)) continue;
             else if (ruined || home && (housed || SavedIntact(b))) SetRuin(world, data, site, b, ruined);
         }
     }
+
+    /// <summary>
+    /// Whether the loaded save has building <paramref name="b"/> as something changed it after its town was replaced, as the replacement ends both:
+    /// a ruin a code mod made or a level ruin it stood up (<see cref="SetRuined"/>), or the rebuild site an earlier human owner left.
+    /// </summary>
+    bool ChangedSince(TownBuilding b) => _conditions.SetByMod(b.Key) || HasRebuildSite(Saved?.GetValueOrDefault(b.Key));
 
     /// <summary>
     /// Whether the loaded save has a town building standing (<c>destroyed</c> false).
@@ -262,7 +286,8 @@ public sealed partial class FixtureRegistry
     /// <summary>
     /// A loaded save's ruins of standing level buildings that are no human faction's (an override's homes outside its zone, kept by later overrides
     /// too): their saved <c>destroyed</c>; and its standing homes that housing would ruin now (<see cref="SavedStanding"/>); the condition code
-    /// mods' damage left on them (<see cref="Condition"/>) and the level-file ruins a code mod stood up, which stand. Before
+    /// mods' damage left on them (<see cref="Condition"/>) and the ruins a code mod stood up, which stand. One with a rebuild site is
+    /// listed as the site was saved, until the town makes the site again (<see cref="RegisterTownConstruction"/>). Before
     /// <see cref="ApplyTownRuins(World, PopulationData, int)"/> sets the replaced towns' own zones.
     /// </summary>
     public void RuinsFromSave(World world, PopulationData data)
@@ -272,9 +297,28 @@ public sealed partial class FixtureRegistry
         {
             foreach (var b in site.Buildings)
             {
-                if (Saved.GetValueOrDefault(b.Key) is not { } saved || HumanOwned(data, site.Index, b, world)) continue;
+                if (Saved.GetValueOrDefault(b.Key) is not { } saved) continue;
 
-                _conditions.Read(b.Key, saved);
+                _conditions.Read(b.Key, saved);   // a human faction's too: its stood-up mark holds once it is back with its city
+                if (HumanOwned(data, site.Index, b, world))
+                {
+                    StandTakenOver(data, site.Index, b, saved);
+                    continue;
+                }
+
+                if (HasRebuildSite(saved))
+                {
+                    ListRuin(b, SavedDestroyed(b));
+                    continue;
+                }
+
+                if (saved.Bools.GetValueOrDefault(KeptBuildingKey))
+                {
+                    _keptBuildings.Add(b.Key);
+                    SetRuin(world, data, site.Index, b, saved.Bools.GetValueOrDefault("destroyed"));
+                    continue;
+                }
+
                 bool ruin = !b.Destroyed && saved.Bools.GetValueOrDefault("destroyed");
                 bool levelRuin = ruin && SavedLevelRuin(b, saved);
                 if (levelRuin) _savedLevelRuins.Add(b.Key);
@@ -285,6 +329,15 @@ public sealed partial class FixtureRegistry
                     SetRuin(world, data, site.Index, b, false);
             }
         }
+    }
+
+    /// <summary>
+    /// A level ruin that was stood up and then taken over (<see cref="TakeOverBuilding"/>) is laid out standing, so it has the objects its saved
+    /// contents belong in. Not through <see cref="SetRuin"/>, which would end the rebuild site of one still half built.
+    /// </summary>
+    void StandTakenOver(PopulationData data, int site, TownBuilding b, Data.Fcs.FcsRecord saved)
+    {
+        if (b.Destroyed && SavedTakenOver(b.Key) && !saved.Bools.GetValueOrDefault("destroyed", true)) ListRuin(data.Stand(site, b), false);
     }
 
     /// <summary>
@@ -345,22 +398,31 @@ public sealed partial class FixtureRegistry
         foreach (var (key, ruin) in _ruins)
         {
             if (ruin.Gone || !states.TryGetValue(key, out var state)) continue;
-            if (ruin.Destroyed != ruin.Building.Destroyed || ruin.Destroyed != SavedDestroyed(ruin.Building) || _rebuilt.Contains(key))
+            if (ruin.Destroyed != ruin.Building.Destroyed || ruin.Destroyed != SavedDestroyed(ruin.Building) || _rebuilt.Contains(key)
+                || _keptBuildings.Contains(key))
+            {
                 state.Bools["destroyed"] = ruin.Destroyed;
+            }
             WriteLayouts(ruin.Building, state);
         }
+
+        foreach (string key in _keptBuildings)
+            if (states.TryGetValue(key, out var kept)) kept.Bools[KeptBuildingKey] = true;
+        foreach (string key in _clearedKeptBuildings)
+            if (states.TryGetValue(key, out var cleared)) cleared.Bools.Remove(KeptBuildingKey);
     }
 
     /// <summary>
     /// Sets a town building's ruin state. One laid out as a ruin that stands now is laid out standing from the layout names it has (housing
     /// furnishes it from them: docs/game/factions-squads-towns.md "Town residents"); in a registered town its fixtures and item slots come when the
     /// town registers it again (<see cref="TownReplaced"/>, <see cref="SetRuined"/>). A registered one that became a ruin loses them
-    /// (<see cref="Ruin"/>). One that stands again is whole (<see cref="Condition"/>), and the observers hear of every change
-    /// (<see cref="ITownBuildingObserver"/>).
+    /// (<see cref="Ruin"/>). The rebuild site an earlier owner left goes, also when the building already was in that state. One that stands again is
+    /// whole (<see cref="Condition"/>), and the observers hear of every change (<see cref="ITownBuildingObserver"/>).
     /// </summary>
     void SetRuin(World world, PopulationData data, int site, TownBuilding b, bool destroyed)
     {
         bool was = IsDestroyed(b);
+        DropRebuildSite(world, data, b);
         if (!destroyed) b = data.Stand(site, b);
         ListRuin(b, destroyed);
         if (was == destroyed) return;
@@ -410,13 +472,11 @@ public sealed partial class FixtureRegistry
     }
 
     /// <summary>
-    /// A building leaves the ruins list when the player takes it over: its construction site shows and keeps its state from then on (a condition
-    /// code mods' damage left goes too).
+    /// A building leaves the ruins list: its rebuild site, or its owner, shows and keeps its state from then on.
     /// </summary>
-    void DropRuin(string building)
+    void Unlist(string building)
     {
         if (_ruins.Remove(building)) RuinsRevision++;
-        _conditions.Forget(building);
     }
 
     /// <summary>
@@ -456,15 +516,144 @@ public sealed partial class FixtureRegistry
 
     /// <summary>
     /// A town that changed version and kept its people and its zone (<see cref="PopulationSystem.ApplyTownVersion(World, int, string, bool)"/>):
-    /// only the buildings of its zones never loaded so far are swapped, as those are made later, under the faction it has then.
+    /// buildings in zones never loaded so far are swapped (<paramref name="swap"/>: not in a town that is in the world), and non-human buildings,
+    /// fixtures and item slots take the new version's owner without resetting locks, interiors or contents. Human-owned buildings are untouched.
     /// </summary>
-    internal void TownKept(World world, PopulationData data, int site)
+    internal void TownKept(World world, PopulationData data, int site, bool swap = true)
     {
-        if (SwapBuildings(world, data, site, reset: false).Count == 0) return;
+        bool swapped = swap && SwapBuildings(world, data, site, reset: false).Count > 0;
+        bool transferred = TransferTownOwners(world, data, site);
+        if (!swapped && !transferred) return;
 
         OwnersRevision++;
         Bind(world);
         DropDerivedLists();
+    }
+
+    /// <summary>
+    /// Applies the current town version's building swaps, layouts, resident ruins and non-human ownership to <paramref name="site"/> even across
+    /// previously loaded zones (<see cref="PopulationSystem.ApplyTownBuildings"/>), skipping every human-owned building and every building named in
+    /// <paramref name="keepBuildings"/> for swaps, layout changes and ruins. Non-human buildings named in <paramref name="keepBuildings"/> keep their
+    /// structure and contents while taking the new version's owner.
+    /// </summary>
+    internal void ApplyKeptBuildings(World world, PopulationData data, int site, IReadOnlySet<string>? keepBuildings = null)
+    {
+        var town = data.Sites[site];
+        var protectedKeys = town.Buildings
+            .Where(b => HumanOwned(data, site, b, world) || keepBuildings?.Contains(b.Key) == true)
+            .Select(b => b.Key)
+            .ToHashSet(StringComparer.Ordinal);
+
+        SwapKeptTownBuildings(world, data, site, town, protectedKeys);
+        SyncKeptBuildingMarks(world, data, site, town, keepBuildings);
+        ApplyEligibleTownBuildings(world, data, site, town, protectedKeys);
+
+        TransferTownOwners(world, data, site);
+        OwnersRevision++;
+        Bind(world);
+        DropDerivedLists();
+    }
+
+    /// <summary>
+    /// Clears kept-building marks for every building of <paramref name="town"/> when a full replacement resets the town.
+    /// </summary>
+    void ClearKeptBuildings(TownSite town)
+    {
+        if (_keptBuildings.Count == 0) return;
+
+        foreach (var b in town.Buildings)
+        {
+            if (_keptBuildings.Remove(b.Key)) _clearedKeptBuildings.Add(b.Key);
+        }
+    }
+
+    /// <summary>
+    /// Runs the new version's building swaps for <see cref="ApplyKeptBuildings"/> across all zones while skipping <paramref name="protectedKeys"/>.
+    /// </summary>
+    void SwapKeptTownBuildings(World world, PopulationData data, int site, TownSite town, HashSet<string> protectedKeys)
+    {
+        if (data.Swaps is not { } swaps || town.SwapsTaken) return;
+
+        bool Unseen(ZoneCoordinate zone) => !world.SavedZones.Contains(zone) && !world.VisitedZones.Contains(zone);
+        town.SwapsTaken = true;
+        var was = data.StockOf(site);
+        var now = swaps.Replaced(town.ForSwaps, was, _ => true, Unseen, b => protectedKeys.Contains(b.Key),
+            buildings => HomesIn(world, data, site, buildings, protectedKeys));
+        TakeStock(world, data, site, was, now, key => !protectedKeys.Contains(key));
+    }
+
+    /// <summary>
+    /// Updates <see cref="_keptBuildings"/> for <paramref name="town"/> so kept non-human buildings survive reload without setting mod-damage flags
+    /// or locking out buildings omitted on a later update.
+    /// </summary>
+    void SyncKeptBuildingMarks(World world, PopulationData data, int site, TownSite town, IReadOnlySet<string>? keepBuildings)
+    {
+        foreach (var b in town.Buildings)
+        {
+            bool keep = keepBuildings?.Contains(b.Key) == true && !HumanOwned(data, site, b, world);
+            if (keep)
+            {
+                _keptBuildings.Add(b.Key);
+                _clearedKeptBuildings.Remove(b.Key);
+                ListRuin(b, IsDestroyed(b));
+            }
+            else if (_keptBuildings.Remove(b.Key))
+            {
+                _clearedKeptBuildings.Add(b.Key);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Relays layouts, updates ruins and rebuilds registered fixtures for eligible non-protected buildings of <paramref name="town"/>.
+    /// </summary>
+    void ApplyEligibleTownBuildings(World world, PopulationData data, int site, TownSite town, HashSet<string> protectedKeys)
+    {
+        var eligible = town.Buildings
+            .Where(b => !protectedKeys.Contains(b.Key) && !_conditions.SetByMod(b.Key))
+            .Select(b => b.Key)
+            .ToHashSet(StringComparer.Ordinal);
+        if (eligible.Count == 0) return;
+
+        var before = new Dictionary<string, (bool Destroyed, string Interior, string Exterior)>(eligible.Count, StringComparer.Ordinal);
+        foreach (var b in town.Buildings)
+        {
+            if (!eligible.Contains(b.Key)) continue;
+
+            _residentStamps.Remove(b.Key);
+            before[b.Key] = (IsDestroyed(b), b.LayoutName(exterior: false), b.LayoutName(exterior: true));
+        }
+
+        RelayTown(world, data, site, eligible, protectedKeys);
+        var homes = HomesIn(world, data, site, town.Buildings, protectedKeys);
+        int townFaction = data.FactionOfSite(site);
+        bool registered = _sites.Contains(site);
+        foreach (var b in town.Buildings.ToList())
+        {
+            if (!eligible.Contains(b.Key)) continue;
+
+            bool home = homes.TryGetValue(b.Key, out var template);
+            bool ruined = home && ResidentRuins.Ruins(data.Db, template!, b);
+            bool targetDestroyed = home ? ruined : b.LevelDestroyed;
+            SetRuin(world, data, site, b, targetDestroyed);
+            if (targetDestroyed) continue;
+
+            var prev = before[b.Key];
+            var current = town.Buildings.FirstOrDefault(x => x.Key == b.Key) ?? b;
+            bool relaid = current.LayoutName(exterior: false) != prev.Interior || current.LayoutName(exterior: true) != prev.Exterior;
+            if (!prev.Destroyed && !relaid && !home) continue;
+
+            MarkRebuilt(current.Key);
+            if (!registered) continue;
+
+            if (prev.Destroyed)
+            {
+                Unregister(world, current.Key);
+                RegisterBuilding(world, data, site, current, townFaction);
+                world.ItemSlots.PlaceBuilding(world, data, site, current);
+            }
+            else Rebuild(world, data, site, current, townFaction);
+        }
     }
 
     /// <summary>
@@ -506,6 +695,17 @@ public sealed partial class FixtureRegistry
         if (state.Bools.GetValueOrDefault(SwapsKey)) return UnswappedZones.None;
 
         return save.Camera.Record.Strings.ContainsKey(SaveLoader.SeedKey) ? UnswappedZones.All : UnswappedZones.Own;
+    }
+
+    /// <summary>
+    /// Add furnished municipal buildings through the same overlay that registers town swaps and publishes them to clients and navigation.
+    /// </summary>
+    internal void ExtendTown(World world, PopulationData data, int site, List<TownBuilding> buildings, Predicate<TownBuilding> retire)
+    {
+        var was = data.StockOf(site);
+        var now = was with { Standing = [.. was.Standing.Where(b => !retire(b)), .. buildings] };
+        TakeStock(world, data, site, was, now, static _ => false);
+        if (IsRegistered(site)) Bind(world);
     }
 
     /// <summary>
@@ -669,11 +869,13 @@ public sealed partial class FixtureRegistry
         data.Guests.ExcludedAt(site) is not null && data.ResidentAdmit(site, player) is not null;
 
     /// <summary>
-    /// Whether the player was given a town building: bought or taken over, else (its town not registered) saved as theirs.
+    /// Whether the player was given a town building: bought or taken over, else (its town not registered) saved as theirs, and in a town theirs by a
+    /// code mod's claim not only with the town.
     /// </summary>
     bool Granted(PopulationData data, int site, TownBuilding b, int player) =>
         _properties.TryGetValue(b.Key, out var p) ? p.Taken
-        : !_sites.Contains(site) && SavedHousingOwner(data, b) == player;
+        : !_sites.Contains(site) && SavedHousingOwner(data, b) == player
+            && (data.Sites[site].Claim?.Faction is null || _given.Contains(b.Key) || SavedTakenOver(b.Key));
 
     /// <summary>
     /// Housing reads the saved faction even when it matches the level owner, which <see cref="SavedOwner"/> filters out.

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Numerics;
 using Meitou.Data.Ui;
+using Meitou.Simulation.Progression;
 using Meitou.Simulation.Replication.Protocol;
 
 namespace Meitou.Game.Multiplayer;
@@ -19,12 +20,13 @@ sealed class FaithfulChatPanel(PlayerInterface player)
     /// The panel's, the lines', the typing line's, the channel tab buttons', the toggle/resize controls', and the channels popup's widget names.
     /// </summary>
     internal const string RootName = "ChatPanel", LinesBox = "ChatLines", InputBox = "ChatInput",
-        TabAll = "ChatTabAll", TabGlobal = "ChatTabGlobal", TabTrade = "ChatTabTrade", TabLocal = "ChatTabLocal", TabFaction = "ChatTabFaction",
-        TabCoalition = "ChatTabCoalition", CustomTabPrefix = "ChatTabCustom", ChannelsButton = "ChatChannelsButton",
-        MuteVoiceToggle = "ChatMuteVoice", ToggleButton = "ChatToggleButton", ResizeGrip = "ChatResizeGrip",
+        TabAll = "ChatTabAll", TabGlobal = "ChatTabGlobal", TabLocal = "ChatTabLocal", TabFaction = "ChatTabFaction",
+        TabCoalition = "ChatTabCoalition", TabWhisper = "ChatTabWhisper", CustomTabPrefix = "ChatTabCustom", ChannelsButton = "ChatChannelsButton",
+        TitlesButton = "ChatTitlesButton", MuteVoiceToggle = "ChatMuteVoice", ToggleButton = "ChatToggleButton", ResizeGrip = "ChatResizeGrip",
         SuggestionsRoot = "ChatSuggestions", SuggestionsBox = "ChatSuggestionsText",
         PopupRoot = "ChatChannelsPopup", PopupTitle = "ChatPopupTitle", PopupClose = "ChatPopupClose",
-        PopupRowPrefix = "ChatPopupRow", PopupActPrefix = "ChatPopupAct", PopupPrev = "ChatPopupPrev", PopupNext = "ChatPopupNext";
+        PopupRowPrefix = "ChatPopupRow", PopupActPrefix = "ChatPopupAct", PopupPrev = "ChatPopupPrev", PopupCreate = "ChatPopupCreate",
+        PopupNext = "ChatPopupNext";
 
     /// <summary>
     /// Maximum visible custom channel tabs and popup rows per page.
@@ -58,10 +60,10 @@ sealed class FaithfulChatPanel(PlayerInterface player)
     [
         (TabAll, null),
         (TabGlobal, ChatTopic.Global),
-        (TabTrade, ChatTopic.Trade),
         (TabLocal, ChatTopic.Local),
         (TabFaction, ChatTopic.Faction),
         (TabCoalition, ChatTopic.Coalition),
+        (TabWhisper, ChatTopic.Whisper),
     ];
 
     /// <summary>
@@ -135,7 +137,8 @@ sealed class FaithfulChatPanel(PlayerInterface player)
 
         bool collapsed = chat.Collapsed && !chat.Typing && !chat.ChannelsPopupOpen;
         bool hasContent = chat.Log.Lines.Count > 0 || chat.ViewTopic is not null || chat.Typing || chat.ChannelsPopupOpen
-            || player.Voice.ServerEnabled || chat.Roster.Channels.Count > 0 || chat.AllowGlobalOptOut;
+            || player.Voice.ServerEnabled || chat.Roster.Channels.Count > 0 || chat.AllowGlobalOptOut
+            || chat.CanCreateChannels || player.TitlesWindow.View is not null;
         if (!collapsed && !hasContent)
         {
             LastBounds = default;
@@ -150,8 +153,32 @@ sealed class FaithfulChatPanel(PlayerInterface player)
         {
             if (c.Name == RootName) LastBounds = c.Bounds;
             if (c.Name == ChannelsButton) _lastPlusRect = c.Bounds;
-            controls.Add(c with { Pickable = IsInteractive(c.Name) });
+            controls.Add(c with { Pickable = IsInteractive(c.Name) || c.Name == RootName && chat.Typing });
         }
+    }
+
+    /// <summary>
+    /// Match the painted text run to the name and badge only. Wrapped lines, escaped color tags and prior notices contribute to the offset.
+    /// </summary>
+    internal string? NameTip(UiControl control)
+    {
+        if (player.UiPainter?.ChatRunAt(control.Caption, player.Mouse) is not { } offset) return null;
+
+        foreach (var entry in player.Chat.ShownEntries)
+        {
+            int length = MyGuiTextTags.Strip(Caption(entry).Replace("\\n", "\n", StringComparison.Ordinal)).Length;
+            if (offset >= length)
+            {
+                offset -= length + 1;
+                continue;
+            }
+
+            if (entry.Topic is not { } topic) return null;
+            int start = ChatInk.Letter(topic, entry.CustomChannelName).Length + ChatInk.TimePrefix(entry).Length;
+            return offset >= start && offset < start + ChatInk.NameLabel(entry).Length ? ChatInk.NameTooltip(entry) : null;
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -267,9 +294,23 @@ sealed class FaithfulChatPanel(PlayerInterface player)
             return true;
         }
 
+        if (c.Name == TitlesButton)
+        {
+            chat.ChannelsPopupOpen = false;
+            player.TitlesWindow.Open();
+            return true;
+        }
+
         if (c.Name == PopupClose)
         {
             chat.ChannelsPopupOpen = false;
+            return true;
+        }
+
+        if (c.Name == PopupCreate)
+        {
+            chat.ChannelsPopupOpen = false;
+            PromptCreateChannel(chat);
             return true;
         }
 
@@ -305,7 +346,7 @@ sealed class FaithfulChatPanel(PlayerInterface player)
     /// Whether a popup widget name receives pointer clicks.
     /// </summary>
     internal static bool IsPopupInteractive(string name) =>
-        name is PopupRoot or PopupClose or PopupPrev or PopupNext
+        name is PopupRoot or PopupClose or PopupPrev or PopupCreate or PopupNext
         || name.StartsWith(PopupRowPrefix, StringComparison.Ordinal)
         || name.StartsWith(PopupActPrefix, StringComparison.Ordinal);
 
@@ -314,9 +355,28 @@ sealed class FaithfulChatPanel(PlayerInterface player)
     #region Layout and binding
 
     static bool IsInteractive(string name) =>
-        name is TabAll or TabGlobal or TabTrade or TabLocal or TabFaction or TabCoalition
-            or ChannelsButton or MuteVoiceToggle or ToggleButton or ResizeGrip
+        name is TabAll or TabGlobal or TabLocal or TabFaction or TabCoalition or TabWhisper
+            or ChannelsButton or TitlesButton or MuteVoiceToggle or ToggleButton or ResizeGrip
         || name.StartsWith(CustomTabPrefix, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Opens a modal text prompt to create a custom channel (public or invite-only) from the Faithful channels popup.
+    /// </summary>
+    void PromptCreateChannel(ChatBox chat)
+    {
+        if (!chat.CanCreateChannels) return;
+
+        player.PromptText(
+            Loc.Tr("Create channel"),
+            Loc.Tr("Channel name"),
+            Loc.Tr("Channel name"),
+            "",
+            HubProtocol.MaxChannelNameChars,
+            name => chat.CreateChannel(name, "", inviteOnly: false),
+            Loc.Tr("Create"),
+            Loc.Tr("Cancel"),
+            (Loc.Tr("Invite-only"), name => chat.CreateChannel(name, "", inviteOnly: true)));
+    }
 
     bool TryClickCustomTab(ChatBox chat, string name)
     {
@@ -336,10 +396,10 @@ sealed class FaithfulChatPanel(PlayerInterface player)
             && rowIdx >= 0 && rowIdx < _popupRows.Count)
         {
             var (isGlobal, ch) = _popupRows[rowIdx];
-            bool joined = isGlobal ? chat.GlobalJoined : ch!.Flags.HasFlag(ChatChannelFlags.Joined);
+            bool joined = chat.PopupJoined(isGlobal, ch);
             if (joined)
             {
-                chat.SetViewTopic(isGlobal ? ChatTopic.Global : ChatTopic.Custom(ch!.Id));
+                chat.SetViewTopic(ChatBox.PopupTopic(isGlobal, ch));
                 chat.ChannelsPopupOpen = false;
             }
 
@@ -351,8 +411,8 @@ sealed class FaithfulChatPanel(PlayerInterface player)
             && actIdx >= 0 && actIdx < _popupRows.Count)
         {
             var (isGlobal, ch) = _popupRows[actIdx];
-            bool joined = isGlobal ? chat.GlobalJoined : ch!.Flags.HasFlag(ChatChannelFlags.Joined);
-            bool locked = !isGlobal && joined && ChatBox.IsChannelLocked(ch!);
+            bool joined = chat.PopupJoined(isGlobal, ch);
+            bool locked = joined && ChatBox.PopupLocked(isGlobal, ch);
             if (!locked) chat.JoinOrLeave(isGlobal, ch);
             return true;
         }
@@ -476,6 +536,22 @@ sealed class FaithfulChatPanel(PlayerInterface player)
             rightEdge -= gap;
         }
         else b.Hidden.Add(MuteVoiceToggle);
+
+        if (player.TitlesWindow.View is { } titlesView)
+        {
+            float titlesW = Math.Clamp(tabH + 4f, 24f, 28f);
+            rightEdge -= titlesW;
+            b.LocalPositions[TitlesButton] = new UiRect(rightEdge, pad, titlesW, tabH);
+            bool hasBadge = titlesView.Badge != 0;
+            string glyph = ChatInk.Insignia(hasBadge && titlesView.Badge != ChatBadge.Custom ? titlesView.Badge : ChatBadge.Veteran).Trim();
+            b.Text[TitlesButton] = hasBadge
+                ? PlayerInterface.Tag(ChatInk.BadgeInk(ChatBadge.Style(titlesView.Badge, titlesView.Ink), titlesView.CustomColor))
+                    + MyGuiColours.Literal(glyph)
+                : MyGuiColours.Literal(glyph);
+            b.Properties[TitlesButton] = TabProperties(player.TitlesWindow.IsOpen, 0f, false);
+            rightEdge -= gap;
+        }
+        else b.Hidden.Add(TitlesButton);
 
         float plusW = Math.Clamp(tabH + 4f, 24f, 30f);
         float plusX = rightEdge - plusW;
@@ -606,7 +682,7 @@ sealed class FaithfulChatPanel(PlayerInterface player)
     }
 
     static int TotalPopupItems(ChatBox chat) =>
-        (chat.AllowGlobalOptOut || !chat.GlobalJoined ? 1 : 0) + chat.Roster.Channels.Count;
+        1 + (chat.AllowGlobalOptOut || !chat.GlobalJoined ? 1 : 0) + chat.Roster.Channels.Count;
 
     void BindPopup(UiBindings b, ChatBox chat)
     {
@@ -629,8 +705,11 @@ sealed class FaithfulChatPanel(PlayerInterface player)
         b.Text[PopupClose] = "X";
         b.Text[PopupPrev] = Loc.Tr("Prev");
         b.Text[PopupNext] = Loc.Tr("Next");
+        if (chat.CanCreateChannels) b.Text[PopupCreate] = Loc.Tr("Create");
+        else b.Hidden.Add(PopupCreate);
 
         _popupItems.Clear();
+        _popupItems.Add((false, null));
         if (chat.AllowGlobalOptOut || !chat.GlobalJoined) _popupItems.Add((true, null));
         foreach (var ch in chat.Roster.Channels) _popupItems.Add((false, ch));
 
@@ -670,9 +749,9 @@ sealed class FaithfulChatPanel(PlayerInterface player)
 
             var (isGlobal, ch) = _popupItems[idx];
             _popupRows.Add((isGlobal, ch));
-            bool joined = isGlobal ? chat.GlobalJoined : ch!.Flags.HasFlag(ChatChannelFlags.Joined);
-            bool locked = !isGlobal && ChatBox.IsChannelLocked(ch!);
-            string label = isGlobal ? ChatLog.ChannelName(ChatChannel.Global) : ChatBox.PopupLabel(ch!);
+            bool joined = chat.PopupJoined(isGlobal, ch);
+            bool locked = ChatBox.PopupLocked(isGlobal, ch);
+            string label = ChatBox.PopupName(isGlobal, ch);
             b.Text[rowName] = MyGuiColours.Literal(label);
             var rowProps = new Dictionary<string, string> { ["StateSelected"] = joined ? "true" : "false" };
             if (!joined)
@@ -687,7 +766,7 @@ sealed class FaithfulChatPanel(PlayerInterface player)
                 b.Properties[actName] = new Dictionary<string, string> { ["TextColour"] = "0.62 0.59 0.54" };
                 b.Disabled.Add(actName);
             }
-            else b.Text[actName] = joined ? (isGlobal ? Loc.Tr("Hide") : Loc.Tr("Leave")) : Loc.Tr("Join");
+            else b.Text[actName] = chat.PopupAction(isGlobal, ch);
         }
     }
 
@@ -767,8 +846,9 @@ sealed class FaithfulChatPanel(PlayerInterface player)
 
     static string TypingCaption(ChatBox chat)
     {
-        string label = chat.TopicLabel(chat.Topic);
-        string tag = PlayerInterface.Tag(ChatInk.Tag(chat.Topic)) + MyGuiColours.Literal(ChatInk.Prefix(chat.Topic, label));
+        var shownTopic = chat.ViewTopic == ChatTopic.Whisper ? ChatTopic.Whisper : chat.Topic;
+        string label = chat.TopicLabel(shownTopic);
+        string tag = PlayerInterface.Tag(ChatInk.Tag(shownTopic)) + MyGuiColours.Literal(ChatInk.Prefix(shownTopic, label));
         string draft = chat.Draft;
         if (draft.Length == 0) return tag + PlayerInterface.Tag(ChatInk.Hint) + "|" + MyGuiColours.Literal(ChatBox.Hint);
 

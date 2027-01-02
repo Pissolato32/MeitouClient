@@ -18,7 +18,11 @@ Do not clamp before HDR lighting/composite. Texture mip bias log2(render/display
 Motion uses previous camera/depth plus moving-object/grass paths; near/far depth reconstruction
 must use the corresponding projection. `sun-motion` adds clock-driven sky motion near the sun.
 Reset temporal histories after cuts, target resize or incompatible setting changes.
-DLSS (the default) where Streamline (Windows) or NGX (Linux) reports it unsupported runs FSR, then TAA. A failed DLSS call turns
+DLSS (the default) where Streamline (Windows) or NGX (Linux) reports it unsupported runs FSR, then TAA. The game takes it out of the
+setting there (`VendorUpscalers.TakeDlssOff`): once the device is made, before the world is built on it, and again after the saved
+settings, a DLSS choice becomes FSR where its library loads, else TAA, so the setting shows and saves what draws (log:
+`upscaler  DLSS cannot run on this GPU`). A choice of the command line (`--upscaler`, `--render-scale`, `--low-end`, a benchmark) stays
+and falls back while it runs. Metal has its own upscaler setting and is not concerned. A failed DLSS call turns
 DLSS off for the run and falls back to TAA. **Observed** (#2630): NGX can refuse every evaluation (0xbad00005) while
 `slEvaluateFeature` returns ok, only logging "[sl.dlss] NGX evaluate feature failed", and the unwritten output showed a stale picture
 under the interface; that log error counts as a failed call. TAA zeroes NaN/Inf
@@ -70,7 +74,7 @@ The Display page's "DLSS preset" (under Anti-aliasing/upscaling, shown only whil
 on Streamline, `FlagAutoExposure` on NGX, matching FSR's `EnableAutoExposure`). **Verified** (2026-12-10, RTX 4090, title screen, 2560×1440,
 DLSS 310 Preset K): passing Meitou's arithmetic-mean HDR exposure (`0.55 / adapted`, ~0.72 under a bright sky) under-exposed dark surfaces and
 made Preset K/J accumulate static 1-pixel white dots over 15–60 s (lower scales worsened it monotonically), while DLSS auto-exposure stayed clean
-over 60 s.
+over 60 s. **Observed** (RTX 4090, 1920×1080 DLAA, untextured smooth matte walls in `--graphics-studio cornell` / `dynamic`, both with GI on and `--faithful gi`): DLSS Preset K (and faintly Preset J) introduces an 8-pixel horizontal patch-boundary stripe pattern on low-contrast smooth gradients, while DLSS Presets L, M, E and F, TAA, FSR and native rendering show none.
 
 ## FSR 4
 
@@ -294,9 +298,10 @@ runs of one build differ. Metal: the same passes, untested. Sky/far-depth edges 
 transparent water/particles require explicit exclusion/compositing rules. The water writes no depth, so a surface below the
 water plane fades out of the occlusion over the water's last 2 units along the ray, as the water's edge does
 ([water](render-water.md) "Edges"). Passes rebuild view depth through `DepthConvention.Glsl` (`depthViewZ`, `depthIsSky`):
-reversed on Vulkan, conventional on Metal; no shader hand-writes the mapping.
+reversed on both Vulkan and Metal; no shader hand-writes the mapping.
 SSAO: radius 6 units or 3 % of the distance, fade from 1600 to 6600 units, 8, 12 or 20 taps by the ambient occlusion quality (`PostOptions.SsaoTaps`,
 the same row as GTAO's, 12 at the default; the taps are a loop over the `uSsaoTaps` uniform, so one program serves all three, on Vulkan and Metal).
+Depth-rebuilt normals in SSAO and contact shadows orient toward the eye (`dot(n, -p) < 0`), not `+Z`: a wall parallel to the view axis has `n.z == 0`, so `n.z < 0` flipped the normal across Halton jitter phases and pulsed grazing wall creases every 8 render frames.
 `layer-merge`, `fog-half`, `shafts-half`, `layers-lean` combine shafts apply, placed fog and SSAO,
 using reduced targets plus depth-aware reconstruction/mask fallback. A texel that does not fit
 must use the full-resolution path. Over water it must fit by both distances, the plane's (where the shafts end)
@@ -305,7 +310,9 @@ and that of what lies behind it (where the fog volumes end). [Fog volumes](forma
 
 **Metal** (`PostComposite`, region "Merged scene layers"): the same merge, always on, with no `layers-lean` split. `RunLightShafts` builds the atlases and
 holds the apply back; `ApplyScene` then runs the SSAO gather (half size), and with fog volumes in view `LayersHalf` (fog and the shafts' apply at half size, one
-texel per 2 x 2 pixels), then `SceneLayers` over the scene colour (upsample by depth, full size where no texel fits, times the occlusion). Without fog
+texel per 2 x 2 pixels), then `SceneLayers` over the scene colour (upsample by depth, full size where no texel fits, times the occlusion). With GTAO on and
+traced sun not kept out of the occlusion, `ApplyScene` runs the GTAO gather and blur first and merges its depth-upsampled visibility into `SceneLayersGtao`
+alongside shafts and fog volumes, avoiding a second full-resolution `RGBA16F` read-modify-write pass. Without fog
 volumes the shafts and the occlusion share the full-size pass; with neither, only the occlusion's multiply runs. The SSAO taps read `SsaoOccluders` as on Vulkan.
 Row order: the Metal passes draw with `vUv` flipped (`flipY`), so a pass that rebuilds a ray from `vUv` or a pixel's row gets clip y negated; `PostComposite.UpAxis` gives
 those passes (SSAO, the shafts' atlases, the merged layers) the negated up axis, which makes `-up * -y` the true ray. Before, the rays were mirrored about the horizontal:
@@ -339,10 +346,10 @@ halo round the character against the far ground; the rest of the picture is the 
 
 ## HDR output
 
-The Display page's `HDR output` row (the launcher and the in-game menu), `--hdr` or `hdr` in `meitou.user.json` (followed while the game runs, off by default; Vulkan only, `VK_EXT_swapchain_colorspace` always enabled where offered so toggling HDR recreates the swapchain without restarting). `HDR white brightness` and `HDR peak brightness` (`hdrPaperNits` 80 to 500, below 80 automatic and the default: the white Windows shows SDR content at on its first display with HDR on, `WindowsHdr.SdrWhiteNits`, asked once a second, 200 where it cannot say; `hdrPeakNits` 200 to 4000) are read every frame. The swapchain takes HDR10
+The Display page's `HDR output` row (the launcher and the in-game menu), `--hdr` or `hdr` in `meitou.user.json` (followed while the game runs, off by default; Vulkan HDR10 and macOS Metal EDR). On Vulkan, `VK_EXT_swapchain_colorspace` is always enabled where offered so toggling HDR recreates the swapchain without restarting. `HDR white brightness` and `HDR peak brightness` (`hdrPaperNits` 80 to 500, below 80 automatic and the default: on Windows the white Windows shows SDR content at on its first display with HDR on, `WindowsHdr.SdrWhiteNits`, asked once a second, 200 where it cannot say; on macOS `1.0` matches the system's SDR white; `hdrPeakNits` 200 to 4000) are read every frame. On Vulkan the swapchain takes HDR10
 (10-bit PQ, preferring `A2B10G10R10`) when the display lists it, else stays SDR (filtering SDR formats by `VK_COLOR_SPACE_SRGB_NONLINEAR_KHR` first). The backbuffer and LDR targets are then RGBA16F, the composite keeps the look's tone curve and lifts its highlights: the shoulder (and the game's clip) become `hdrShoulder` (the per-channel soft shoulder, matching SDR below 0.75, then rolling off to `PostOptions.HdrPeak`), ACES, Hybrid and AgX are multiplied by `hdrGain`, the HDR shoulder over the SDR one (1 below 0.75), and `UiLayer.CompositeHdr` decodes gamma 2.2, places white at
-`hdrPaperNits`, converts to BT.2020 and encodes PQ; `hdrPeakNits` (1000) sets the ceiling. With frame generation active in HDR10, `UiLayer.EncodeHdrWorld` encodes the world alone to top-down `Rgb10A2` PQ and `UiLayer.EncodeHdrUi` encodes the premultiplied interface to top-down `Rgba16F` PQ (keeping full alpha precision): AMD FSR 3 / FSR 4 presents the PQ world alone with `FFX_API_SURFACE_FORMAT_R10G10B10A2_UNORM` (17, **Verified** against SDK 1.1.4 `ffx_api_types.h`), `FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE` (`1 << 5`), `SetHdrMetadata` via `VK_EXT_hdr_metadata` where supported, and registers the `Rgba16F` PQ UI layer (`FrameInterpolationSwapChainVK` derives `FFX_BACKBUFFER_TRANSFER_FUNCTION_PQ` from `VK_COLOR_SPACE_HDR10_ST2084_EXT` and composites `Rgba16F` UI directly in swapchain space, **Verified** against SDK 1.1.4 source); DLSS-G tags the PQ world as `BufferHudlessColor`, the `Rgba16F` PQ UI as `BufferUiColorAndAlpha`, and presents `UiLayer.CompositeHdrPreencoded` so real and generated frames blend identically. Saved pictures use the SDR composite; save previews read the backbuffer directly, clamping RGBA16F values to RGBA8.
-Limits: no HDR metadata; pictures presented without the interface layer (the first loading screen) show gamma values as PQ. **Observed** (2026-11-12, AOC CQ27G2S over DisplayPort, Windows HDR on, RTX 4090): the swapchain takes `A2B10G10R10` HDR10 and the picture shows.
+`hdrPaperNits`, converts to BT.2020 and encodes PQ; `hdrPeakNits` (1000) sets the ceiling. On macOS Metal, the layer switches to `RGBA16Float` with `wantsExtendedDynamicRangeContent` and `kCGColorSpaceExtendedLinearSRGB` when the window's screen reports EDR headroom above 1.0 (`MetalDisplay.ApplyHdr`), keeping UI blended directly on the `Rgba16F` backbuffer in gamma-2.2 space while `MetalContext.PresentMsl` decodes gamma 2.2 into Extended Linear sRGB scaled by `PostOptions.EdrToneFor` ([metal-backend](metal-backend.md#hdr-output-edr)). With frame generation active in HDR10, `UiLayer.EncodeHdrWorld` encodes the world alone to top-down `Rgb10A2` PQ and `UiLayer.EncodeHdrUi` encodes the premultiplied interface to top-down `Rgba16F` PQ (keeping full alpha precision): AMD FSR 3 / FSR 4 presents the PQ world alone with `FFX_API_SURFACE_FORMAT_R10G10B10A2_UNORM` (17, **Verified** against SDK 1.1.4 `ffx_api_types.h`), `FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE` (`1 << 5`), `SetHdrMetadata` via `VK_EXT_hdr_metadata` where supported, and registers the `Rgba16F` PQ UI layer (`FrameInterpolationSwapChainVK` derives `FFX_BACKBUFFER_TRANSFER_FUNCTION_PQ` from `VK_COLOR_SPACE_HDR10_ST2084_EXT` and composites `Rgba16F` UI directly in swapchain space, **Verified** against SDK 1.1.4 source); DLSS-G tags the PQ world as `BufferHudlessColor`, the `Rgba16F` PQ UI as `BufferUiColorAndAlpha`, and presents `UiLayer.CompositeHdrPreencoded` so real and generated frames blend identically. Saved pictures use the SDR composite; save previews read the backbuffer directly, clamping RGBA16F values to RGBA8 (`FramebufferCapture.ConvertHalfRgba`).
+Limits: no Vulkan HDR metadata; Vulkan pictures presented without the interface layer (the first loading screen) show gamma values as PQ. **Observed** (2026-11-12, AOC CQ27G2S over DisplayPort, Windows HDR on, RTX 4090): the swapchain takes `A2B10G10R10` HDR10 and the picture shows.
 ### GTAO
 
 The `gtao` switch (`PostOptions.Gtao`, off by default, on from the High tier) replaces the SSAO gather while `ao` is on; with it off `Ssao` runs unchanged.
@@ -368,8 +375,8 @@ targets; the Metal panel's Ground-truth occlusion row. The Metal side of the blu
   `shark-flyby` Ultra/Extreme: `gpu_post` -0.32 to -0.33 ms; Metal compiles with `-p:MeitouMetal=true`, untested on a Mac).
 - **Characters' gathered light** (`PostOptions.CharacterOcclusion`, **on**, the GI traced on characters switch; needs the GI resolve, a probe trace this frame and the characters in the traced scene; `PostProcess.RunCharacterOcclusion`, `Gi.CharacterOcclusionPass.Apply`): rays gather the indirect light each character pixel (surface bit 19, hair excluded) takes from the scene and from the character itself, and the apply replaces the ambient light `kenshiLight` gave it by that gather, the sky's gloss included. The method, the apply and the measurements are in [render-gi](render-gi.md#characters). The apply is full size over the scene colour, with the haze's transmittance and `CharacterOcclusionStrength` 1.
 - **Same rules as SSAO**: character occluder share and mask, distance fade, air and water visibility, 1 on the sky.
-- **Blur** (`BlurGuide`, `Blur`): KenshiNative's `fx_ao_guide_ps` and `fx_gtao_blur_ps` (**Verified**, its shaders and the Pipi preset): a guide at the
-  occlusion's size holds each texel's normal (a blade's straight up) and view depth; then two separable passes of 4 taps a side, one occlusion texel
+- **Blur** (`BlurGuide`, `Blur`): KenshiNative's `fx_ao_guide_ps` and `fx_gtao_blur_ps` (**Verified**, its shaders and the Pipi preset): an `Rgba8` guide at the
+  occlusion's size holds each texel's normal (encoded in `[0, 1]`, a blade's straight up) and validity flag in alpha (view depth comes from `uAo.g`); then two separable passes of 4 taps a side, one occlusion texel
   apart (two render pixels at full size), each tap weighted by `exp2(-i^2 / 16)` and by `1 - |depth difference| / (depth x 0.056)`, refused where the
   normals' dot is below 0.866, the sky left open. The character mask is taken off in the second pass, as the SSAO's.
 - **Depth** (`Pack`): a pass at the render size writes each pixel's view depth, 0 on the sky, negative on a character's pixel (the scene's alpha), and the gather's taps read that alone: the character mask was a second, filtered lookup of the half-size mask at every tap (36 a pixel at 3 x 6). The occluder share is now by the tap's own pixel, not the mask's blur. **Observed** (desert close-up, 2560x1440, quality 2): the occlusion 0.945 -> 0.840 ms of GPU; the ground of a paused view unchanged.
@@ -621,7 +628,7 @@ and 3x3 tent ups `U_i = w_i L_i + tent(U_i+1)` into the 1/4 level. Weights for l
 0.41405, 0.21190, 0.10986, 0.10064, 0.04074, 0.12281 (sum 1; a missing level's weight goes to the
 coarsest). They are KenshiNative's fit to the eye's photopic PSF (Spencer et al. 1995) at a 45°
 fovY. The composite reads the 1/4 level through a 4-tap cubic B-spline (no square around small lights).
-R11G11B10 targets. **Observed** (Hub, 02:00, 1600x900, DLSS): a round halo centred on the lamp
+RGBA16F targets (10-bit mantissa prevents 5/6-bit R11G11B10F banding after gamma encoding and night exposure). **Observed** (Hub, 02:00, 1600x900, DLSS): a round halo centred on the lamp
 at 0.25, frame mean linear luminance within 2.5% of off; GPU 0.07 ms on the run's average.
 
 ## Camera effects order
@@ -633,8 +640,8 @@ Each writes its own target: the upscaler's output is the next frame's history. T
 
 It runs only in a whole view of a scene (`PostOptions.CameraEffectsHeld`, `ViewWindow`), in the free camera, on a camera the cinema holds, with its editor (F6) open
 or recording, or where a mod's [camera modifier](modding.md#camera-modifiers) asks for it (`PostOptions.CinematicView`, set per frame by the game), never over
-the title. "Camera effects in the strategy camera" (`CameraEffectsEverywhere`, off) adds that camera. Both backends run the depth of field, the vignette, the
-grain and photo mode's filter; the Metal loop never sets `CinematicView` (on by default), so there they run in every camera.
+the title. "Camera effects in the strategy camera" (`CameraEffectsEverywhere`, off) adds that camera. Both backends (`GameLoop`, `MetalGameLoop`) set `CinematicView`
+per frame and run the depth of field, the vignette, the grain and photo mode's filter.
 
 ## Letterbox
 

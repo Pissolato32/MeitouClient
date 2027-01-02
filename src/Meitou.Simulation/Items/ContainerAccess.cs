@@ -21,7 +21,7 @@ public sealed record CloseContainer : SimCommand;
 /// <summary>
 /// Opening a container of a building's interior (docs/game/locks.md "Containers"): a character walks up to it, its inventory shows in a window
 /// beside the character's, and items are moved with <see cref="Production.PutInMachine"/> / <see cref="Production.TakeFromMachine"/> addressed by
-/// the fixture id. <b>Engine choices</b>: the reach, a locked one refusing. Any container takes what is put in, a shop's stock one too; taking
+/// the fixture id. <b>Engine choices</b>: the reach, a locked one refusing. A shop's stock container takes what is put in as any other (<see cref="Takes"/>); taking
 /// from another faction's is stealing (<see cref="Crime.CrimeSystem.Steal"/>).
 /// </summary>
 public static class ContainerAccess
@@ -37,6 +37,12 @@ public static class ContainerAccess
     public const float ContainerFloorSlack = 20;
 
     /// <summary>
+    /// How far a container that stands on other furniture, a safe on a storage chest, may be above the floor it is worked from
+    /// (<see cref="SameFloor"/>, #4383). Engine choice: more than a chest's height.
+    /// </summary>
+    internal const float StackedHeight = 45;
+
+    /// <summary>
     /// How far (X/Z) a character may be from a container it puts into or takes from: the original's limit for an item moved out of a character's
     /// inventory (60; out of a building's, its bounds radius + 40, which a chest's is close to; docs/game/economy.md "Trading range").
     /// </summary>
@@ -44,7 +50,7 @@ public static class ContainerAccess
 
     /// <summary>
     /// An <see cref="OpenContainerOrder"/> of <paramref name="seat"/>: the nearest character who may goes to the container with an order
-    /// <paramref name="owner"/> gives.
+    /// <paramref name="owner"/> gives; to another's locked one every character who may (<see cref="PickContainerInput"/>).
     /// </summary>
     internal static void OpenContainerInput(World world, PlayerSeat seat, Items.OpenContainerOrder order, IOrderOwner owner)
     {
@@ -60,22 +66,19 @@ public static class ContainerAccess
 
         // A locked container not the player's, an unowned one too, is picked (76) with Alt (the original's FUN_1407fc6e0 tests only the player's
         // ownership, FUN_140546dd0); the rest is 26 Loot (the original's container order), or a 29 walk to it.
-        var row = locked && !own && order.Alt ? Meitou.Data.Gameplay.Ai.TaskType.PickLock : Meitou.Data.Gameplay.Ai.TaskType.LootTarget;
-        int best = Nearest(world, order, row, fixture.Position);
+        if (locked && !own)
+        {
+            PickContainerInput(world, seat, order, owner, fixture);
+            return;
+        }
+
+        var row = Meitou.Data.Gameplay.Ai.TaskType.LootTarget;
+        int best = PlayerOrders.NearestTaker(world, order, order.Characters, row, fixture.Position, NoInventory);
         if (best < 0) return;
         InventoryPause.Told(world, best);
-        var walker = world.Characters.Cold(best)!;
         if (locked)
         {
-            if (own)
-            {
-                world.Post(seat.Faction, $"{world.ShownName(walker, ShownPlace.Notice)}: It's locked.");
-                return;
-            }
-
-            // Without Alt: the hint and a walk to it.
-            if (!order.Alt) world.Post(seat.Faction, "Hold down the ALT key to pick the lock.");
-            PlayerOrders.Give(world, best, ContainerOrder(world, seat, owner, row, fixture, walkOnly: !order.Alt), order.Queued);
+            world.Post(seat.Faction, Locks.LockSystem.Line(world, world.Characters.Cold(best)!, "It's locked."));
             return;
         }
         if (fixture.Function == Meitou.Data.World.TownBuildings.ShopFunction && !order.Alt && theirs)
@@ -87,6 +90,25 @@ public static class ContainerAccess
             return;
         }
         PlayerOrders.Give(world, best, ContainerOrder(world, seat, owner, row, fixture, walkOnly: false), order.Queued);
+    }
+
+    /// <summary>
+    /// An <see cref="OpenContainerOrder"/> on another's locked container: with Alt every character who may picks its lock (76), each adding its time to
+    /// the lock's, else the hint and a walk of them all to it, as the original's dispatch gives both to the whole selection (<c>FUN_1407fc6e0</c> ->
+    /// <c>FUN_1407fa650</c> / <c>FUN_1407fa850</c> -> <c>FUN_1407f9e20</c>, <b>Verified</b>; docs/game/locks.md "Player orders on locks").
+    /// </summary>
+    static void PickContainerInput(World world, PlayerSeat seat, Items.OpenContainerOrder order, IOrderOwner owner, Locks.Fixture fixture)
+    {
+        var row = order.Alt ? Meitou.Data.Gameplay.Ai.TaskType.PickLock : Meitou.Data.Gameplay.Ai.TaskType.LootTarget;
+        var takers = PlayerOrders.Takers(world, order, order.Characters, row, NoInventory);
+        if (takers.Count == 0) return;
+
+        if (!order.Alt) world.Post(seat.Faction, "Hold down the ALT key to pick the lock.");
+        foreach (int s in takers)
+        {
+            InventoryPause.Told(world, s);
+            PlayerOrders.Give(world, s, ContainerOrder(world, seat, owner, row, fixture, walkOnly: !order.Alt), order.Queued);
+        }
     }
 
     /// <summary>
@@ -105,33 +127,11 @@ public static class ContainerAccess
         }
 
         var row = Meitou.Data.Gameplay.Ai.TaskType.LootTarget;
-        int best = Nearest(world, order, row, site.Position);
+        int best = PlayerOrders.NearestTaker(world, order, order.Characters, row, site.Position, NoInventory);
         if (best < 0) return;
 
         InventoryPause.Told(world, best);
         PlayerOrders.Give(world, best, new OrderEntry(row, owner) { Site = site.Id, Point = site.Position, Seat = seat.Id }, order.Queued);
-    }
-
-    /// <summary>
-    /// Of the order's characters (the selection when it names none) who may take row <paramref name="row"/> (awake, with an inventory, free, not
-    /// carried), the one nearest <paramref name="at"/> on the X/Z plane; -1 for none.
-    /// </summary>
-    static int Nearest(World world, Items.OpenContainerOrder order, Meitou.Data.Gameplay.Ai.TaskType row, Vector3 at)
-    {
-        var table = world.Characters;
-        int best = -1;
-        float bestDistance = float.MaxValue;
-        foreach (var id in world.Ordered(order, order.Characters))
-        {
-            if (!table.TryResolveNext(id, out int s)
-                    || table.Cold(s) is not { Medical.Incapacitated: false, Inventory: not null, IsImprisoned: false } c
-                            || !c.CarriedBy.IsNone
-                || !TaskStart.Eligible(world, c, row)) continue;
-            float d = Vector2.Distance(Flat(table.Next[s].Position), Flat(at));
-            if (d < bestDistance) (best, bestDistance) = (s, d);
-        }
-
-        return best;
     }
 
     /// <summary>
@@ -199,6 +199,12 @@ public static class ContainerAccess
             seat.OpeningContainer = null;
         else if (InReach(world, s, wanted, table.Next[s].Position, place))
         {
+            if (Factions.ClanShield.ShieldsLoot(world, s, wanted))
+            {
+                seat.OpeningContainer = null;   // the order step says why
+                return;
+            }
+
             if (table.Next[s].Task == (byte)CharacterTask.GoTo || WalkEnded(table.Cold(s)!, wanted)) Arrive(table, s, wanted);
             Open(world, seat, s, wanted);
         }
@@ -273,24 +279,41 @@ public static class ContainerAccess
 
     /// <summary>
     /// Whether the character in <paramref name="slot"/> at <paramref name="at"/> reaches container <paramref name="site"/> at <paramref name="point"/>:
-    /// within <see cref="ContainerReach"/> on its floor (of its position, or of its walk spot from inside its room: <see cref="AtWalkSpot"/>), or
-    /// where the mod that has it lets it reach (<see cref="IContainerSource.Reaches"/>); a machine where its operators reach it
+    /// on its floor, within <see cref="ContainerReach"/> of its position or in use range of its use node (<see cref="AtUseNode"/>), or where the mod
+    /// that has it lets it reach (<see cref="IContainerSource.Reaches"/>); a machine where its operators reach it
     /// (<see cref="Production.ProductionSystem.AtInventory"/>, the original's <c>isAtLocation</c> at a building).
     /// </summary>
     static bool InReach(World world, int slot, string? site, Vector3 at, Vector3 point)
     {
         if (IsMachine(world, site)) return world.SystemOf<Production.ProductionSystem>()?.AtInventory(world, world.Characters.Next[slot], site) == true;
         if (site is not null && ContainerSources.Reaches(world, slot, site)) return true;
-        if (!SameFloor(at, point)) return false;
+        if (!(GroundBags.Find(world, site) is { } box ? SameFloor(world, box, at) : Level(at, point))) return false;
 
-        return Vector2.Distance(Flat(at), Flat(point)) <= ContainerReach || AtWalkSpot(world, site, at);
+        float gap = Vector2.Distance(Flat(at), Flat(point));
+        return gap <= ContainerReach || gap <= TradingRange && AtUseNode(world, site, world.Characters.Next[slot]);
+    }
+
+    /// <summary>
+    /// Whether the character <paramref name="n"/>, in the room of container <paramref name="site"/>
+    /// (<see cref="Locks.FixtureRegistry.InStoreRoom"/>; outdoors for one outdoors), is in its use range of its use node nearest the character, or of
+    /// its position without one, doubled once it has stopped, as at a machine: the original's <c>AI::isWithinChoppingRange</c> measures to <c>getPositionMarker</c>, whatever stands on the node
+    /// (docs/game/buildings-production.md "Work distance"). A basket with other furniture over all its nodes is opened from beside that furniture
+    /// (#4406).
+    /// </summary>
+    internal static bool AtUseNode(World world, string? site, in CharacterHot n)
+    {
+        if (site is null || world.Fixtures.Find(site) is not { } box || world.SystemOf<Population.PopulationSystem>()?.Data is not { } data)
+            return false;
+        var marker = Locks.FixtureRegistry.NodeNear(data.Db, box, n.Position, static node => node) ?? box.Position;
+
+        return Construction.SiteReach.Within(n, Vector2.Distance(Flat(n.Position), Flat(marker)), MathF.Max(box.UseRange, ContainerReach))
+            && Locks.FixtureRegistry.InStoreRoom(world, box, n.Position)
+            && (world.Sight.BuildingOfFixture(world, box) is not null || world.Sight.OnFloorOf(world, box, n.Position));
     }
 
     /// <summary>
     /// Whether <paramref name="at"/> lies within <see cref="ContainerReach"/> of the container's walk spot nearest it, inside its room
-    /// (<see cref="Locks.FixtureRegistry.InStoreRoom"/>): the original's <c>AI::isWithinChoppingRange</c> measures to <c>getPositionMarker</c>, the
-    /// nearest use node (docs/game/buildings-production.md "Work distance"). A large storage's nodes lie 22 to 30 from its position, so a walk to
-    /// one never reached it (#2912).
+    /// (<see cref="Locks.FixtureRegistry.InStoreRoom"/>). A large storage's nodes lie 22 to 30 from its position (#2912).
     /// </summary>
     static bool AtWalkSpot(World world, string? site, Vector3 at) =>
         WalkSpot(world, site, at) is { } spot && world.Fixtures.Find(site!) is { } box && Locks.FixtureRegistry.InStoreRoom(world, box, at)
@@ -300,7 +323,7 @@ public static class ContainerAccess
     /// Where a walk to the container <paramref name="site"/> ends (<see cref="Locks.FixtureRegistry.WalkSpot"/>); null for a ground bag or without
     /// data.
     /// </summary>
-    static Vector3? WalkSpot(World world, string? site, Vector3 from) =>
+    internal static Vector3? WalkSpot(World world, string? site, Vector3 from) =>
         site is not null && world.SystemOf<Population.PopulationSystem>()?.Data is { } data
             ? Locks.FixtureRegistry.WalkSpot(world, data.Db, site, from)
             : null;
@@ -380,16 +403,34 @@ public static class ContainerAccess
     }
 
     /// <summary>
-    /// Whether two points are within <see cref="ContainerFloorSlack"/> of each other in height: a character at <paramref name="a"/> is on the floor
-    /// of a container at <paramref name="b"/>, for opening it and for working its lock (<c>LockSystem.AtWorkSpot</c>).
+    /// The one way to ask whether a character at <paramref name="at"/> is on the floor of container <paramref name="box"/>, for opening it and for
+    /// working its lock (<c>LockSystem.AtWorkSpot</c>); never compare the two heights directly. Within <see cref="ContainerFloorSlack"/> of its
+    /// origin, or up to <see cref="StackedHeight"/> under it in its building and on its floor number
+    /// (<see cref="Perception.SightMap.OnFloorOf"/>), so nobody reaches one on the level above, which can be as little as 38 up (#1729). The original
+    /// asks the floor number alone, whatever the height (<c>AI::isWithinChoppingRange</c> <c>FUN_14059c6d0</c>, <b>Verified</b>); the height limits
+    /// are an engine choice.
     /// </summary>
-    internal static bool SameFloor(Vector3 a, Vector3 b) => MathF.Abs(a.Y - b.Y) <= ContainerFloorSlack;
+    internal static bool SameFloor(World world, Locks.Fixture box, Vector3 at)
+    {
+        if (Level(at, box.Position)) return true;
+        if (GroundBags.IsKey(box.Id)) return false;
+
+        return box.Position.Y - at.Y is > 0 and <= StackedHeight && world.Sight.OnFloorOf(world, box, at);
+    }
+
+    /// <summary>
+    /// Whether two points are within <see cref="ContainerFloorSlack"/> of each other in height.
+    /// </summary>
+    static bool Level(Vector3 a, Vector3 b) => MathF.Abs(a.Y - b.Y) <= ContainerFloorSlack;
 
     /// <summary>
     /// The container Take/Put address by <paramref name="site"/> (a fixture id) and the character, when it is open and the character is in reach
     /// (<see cref="InTradingRange"/>, which posts why not otherwise). Null when <paramref name="site"/> is not a container. Any character with
     /// an inventory: <c>Task_Loot_Order</c>'s start queues the window for whoever runs it, with no faction test (<c>FUN_140354dc0</c> →
     /// <c>FUN_140791830</c> kind 3, <b>Verified</b>), so an NPC opener's window moves items too.
+    /// Nor is a knocked-out, imprisoned or carried one refused: the original's reach test asks for places, floors, cages and
+    /// enemies only (<c>FUN_14070d290</c>, <b>Verified</b>), so one on a friend's shoulder takes from what the friend opened,
+    /// on the friend's floor.
     /// </summary>
     internal static Locks.Fixture? ContainerFor(World world, string site, CharacterId who, out CharacterCold? cold)
     {
@@ -398,11 +439,33 @@ public static class ContainerAccess
         var table = world.Characters;
         if (!table.TryResolveNext(who, out int slot) || table.Cold(slot) is not { Inventory: not null } c)
             return f;
+        var standing = table.Next[table.TryResolveNext(c.CarriedBy, out int carrier) ? carrier : slot].Position;
+        if (f.Lock is { EffectivelyLocked: true }
+            || !GroundBags.IsKey(site) && !ContainerSources.Reaches(world, slot, site) && !SameFloor(world, f, standing))
+            return f;
         if (!InTradingRange(world, slot, site, f.Position)) return f;
 
         cold = c;
         return f;
     }
+
+    /// <summary>
+    /// The one way to ask whether a container's grid takes an item, whoever puts it in: the section's own test of the original
+    /// (<c>FUN_14074bc30</c>, <b>Verified</b>), so a town's storage for one item takes only that one, as a player's
+    /// (<see cref="Data.Gameplay.Construction.MachineData.TakesByHand(Data.GameDatabase, Data.Fcs.GameRecord, string, Data.Fcs.FcsRecordType)"/>).
+    /// Never add to a building container's grid without it. True for a container whose record the data does not have.
+    /// </summary>
+    internal static bool Takes(Data.GameDatabase? db, Locks.Fixture container, ItemInstance item) =>
+        InventoryCommands.KeptIn(container.RecordId, item)
+        && (db?.Find(container.RecordId) is not { } record || Data.Gameplay.Construction.MachineData.TakesByHand(db, record, item.Record, item.Type));
+
+    /// <summary>
+    /// <see cref="Takes(Data.GameDatabase, Locks.Fixture, ItemInstance)"/> for the container the player names by <paramref name="site"/>: true for
+    /// one a mod has, whose own rule decides (<see cref="IContainerSource.Refuses"/>) but for where a mod keeps an item
+    /// (<see cref="InventoryCommands.KeptIn"/>).
+    /// </summary>
+    internal static bool Takes(World world, Data.GameDatabase? db, string site, Locks.Fixture container, ItemInstance item) =>
+        ContainerSources.Find(world, site) is not null ? InventoryCommands.KeptIn(container.RecordId, item) : Takes(db, container, item);
 
     /// <summary>
     /// Whether the character in <paramref name="slot"/> moves items in and out of container <paramref name="site"/> at <paramref name="point"/> from
@@ -417,6 +480,11 @@ public static class ContainerAccess
         world.PostAbout(world.Characters.Cold(slot), "Out of trading range.");
         return false;
     }
+
+    /// <summary>
+    /// Whether <paramref name="c"/> has no inventory to take things into, so it is not sent to a container.
+    /// </summary>
+    static bool NoInventory(CharacterCold c) => c.Inventory is null;
 
     /// <summary>
     /// A point on the ground plane (X, Z).

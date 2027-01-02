@@ -10,6 +10,7 @@ using Meitou.Game.Rendering.Ui;
 using Meitou.Game.Ui.Kit;
 using Meitou.Simulation;
 using Meitou.Simulation.Combat;
+using Meitou.Simulation.Crime;
 using Meitou.Simulation.Trading;
 
 namespace Meitou.Game.Ui;
@@ -119,7 +120,8 @@ sealed class TooltipRuntime(PlayerInterface player)
         UiRect? hovered = hud.HoveredRect is { Width: > 0, Height: > 0 } rect ? rect : null;
         if (hud.HoveredItem is { } item)
         {
-            ShowItemTooltip(controls, ItemTip.Of(item), TooltipKind.Floating, hovered, NativeObstacles(controls, hud, top, hovered));
+            ShowItemTooltip(controls, ItemTip.Of(item), TooltipKind.Floating, hovered, NativeObstacles(controls, hud, top, hovered),
+                hud.HoveredItemIcon);
             return;
         }
 
@@ -183,15 +185,17 @@ sealed class TooltipRuntime(PlayerInterface player)
     }
 
     /// <summary>
-    /// The hovered item's tooltip, and with Item comparison the matching worn item beside it and the number-row differences.
+    /// The hovered item's tooltip, and with Item comparison (or Shift held) the matching worn item beside it and the number-row differences.
     /// </summary>
-    void ShowItemTooltip(List<UiControl> controls, ItemTip item, TooltipKind kind, UiRect? panel, IReadOnlyList<UiRect>? avoidRects)
+    void ShowItemTooltip(List<UiControl> controls, ItemTip item, TooltipKind kind, UiRect? panel, IReadOnlyList<UiRect>? avoidRects,
+        bool showIcon = false)
     {
         ItemTip? wornTip = ItemComparison.Match(player, this, item) is { } match ? ItemTip.Of(match.Worn) : null;
         var lines = ItemLines(item);
+        var icon = showIcon ? player.ItemCells.TryResolveIcon(item.Record, item.Material, item.Colour) : null;
         if (wornTip is null)
         {
-            PlaceTooltip(controls, lines, kind, panel, avoidRects: avoidRects);
+            PlaceTooltip(controls, lines, kind, panel, avoidRects: avoidRects, icon: icon);
             return;
         }
 
@@ -203,9 +207,22 @@ sealed class TooltipRuntime(PlayerInterface player)
             ItemComparison.AddDeltas(lines, wornLines, prices);
         }
 
-        var first = PlaceTooltip(controls, lines, kind, panel, avoidRects: avoidRects);
+        var hovered = PrepareTooltip(lines, kind, panel, avoidRects: null, icon: icon);
+        if (hovered is null) return;
+
         wornLines.Insert(0, ItemComparison.EquippedHeading());
-        PlaceTooltip(controls, wornLines, TooltipKind.Inventory, first, "tooltip-compare");
+        var wornIcon = showIcon ? player.ItemCells.TryResolveIcon(wornTip.Record, wornTip.Material, wornTip.Colour) : null;
+        var worn = PrepareTooltip(wornLines, TooltipKind.Inventory, null, icon: wornIcon);
+        if (worn is null) return;
+
+        // Both panels stay in the same order, hovered on the left and equipped on the right, whichever side of the window the pair takes.
+        float gap = MathF.Round(8f * (player.Height / 1080f * player.InterfaceScale));
+        UiRect? anchor = kind == TooltipKind.Fixed ? HudTooltipAnchor() : panel;
+        float maxHeight = MathF.Max(hovered.Layout.Panel.Height, worn.Layout.Panel.Height);
+        var (x, top) = UiTooltips.PlacePair(kind, anchor, player.Mouse, hovered.Layout.Panel.Width, worn.Layout.Panel.Width, maxHeight,
+            player.Width, player.Height, gap, avoidRects);
+        AddPreparedTooltip(controls, "tooltip", hovered with { Layout = hovered.Layout.MovedTo(x, top) }, null);
+        AddPreparedTooltip(controls, "tooltip-compare", worn with { Layout = worn.Layout.MovedTo(x + hovered.Layout.Panel.Width, top) }, null);
     }
 
     /// <summary>
@@ -253,6 +270,11 @@ sealed class TooltipRuntime(PlayerInterface player)
         for (int i = controls.Count - 1; i >= from; i--)
         {
             var c = controls[i];
+
+            // Chat text deliberately passes clicks through (NeedMouse=false). Only its painted name runs respond to hover.
+            if (c.Name == Multiplayer.FaithfulChatPanel.LinesBox && c.Bounds.Contains(player.Mouse.X, player.Mouse.Y)
+                && c.Clip?.Contains(player.Mouse.X, player.Mouse.Y) != false && player.ChatPanel.NameTip(c) is { } tip)
+                return c with { Properties = Merged(c.Properties, UiTooltips.TextProperties(tip)) };
 
             if (CarriesTooltip(c) && MyGuiPresentation.Under(c, player.Mouse.X, player.Mouse.Y)) return c;
         }
@@ -379,12 +401,31 @@ sealed class TooltipRuntime(PlayerInterface player)
     };
 
     /// <summary>
-    /// Lays the tooltip out with the painter's measuring and adds its panel and text to <paramref name="controls"/>.
+    /// Lays the tooltip out with the painter's measuring and adds its panel, optional header icon, and text to <paramref name="controls"/>.
     /// </summary>
     internal UiRect PlaceTooltip(List<UiControl> controls, IReadOnlyList<TooltipLine> lines, TooltipKind kind, UiRect? given,
-        string prefix = "tooltip", Vector2? point = null, IReadOnlyList<string?>? valueColours = null, IReadOnlyList<UiRect>? avoidRects = null)
+        string prefix = "tooltip", Vector2? point = null, IReadOnlyList<string?>? valueColours = null, IReadOnlyList<UiRect>? avoidRects = null,
+        (Dictionary<string, string> Image, int Width, int Height)? icon = null)
     {
-        if (!player.CanMeasureUiText) return default;
+        if (PrepareTooltip(lines, kind, given, point, avoidRects, icon) is not { } prepared) return default;
+
+        AddPreparedTooltip(controls, prefix, prepared, valueColours);
+        return prepared.Layout.Panel;
+    }
+
+    /// <summary>
+    /// A tooltip translated and laid out for the frame, ready to be added or moved as part of a comparison pair.
+    /// </summary>
+    sealed record PreparedTooltip(IReadOnlyList<TooltipLine> Lines, TooltipLayout Layout, bool Meitou, float Minimum, TooltipKind Kind,
+        (Dictionary<string, string> Image, int Width, int Height)? Icon);
+
+    /// <summary>
+    /// Translates and lays out a tooltip at its default position; null when text cannot be measured.
+    /// </summary>
+    PreparedTooltip? PrepareTooltip(IReadOnlyList<TooltipLine> lines, TooltipKind kind, UiRect? given, Vector2? point = null,
+        IReadOnlyList<UiRect>? avoidRects = null, (Dictionary<string, string> Image, int Width, int Height)? icon = null)
+    {
+        if (!player.CanMeasureUiText) return null;
 
         float minimum = player.TitleOpen ? 0 : player.StandardPixels;
 
@@ -402,14 +443,32 @@ sealed class TooltipRuntime(PlayerInterface player)
             lines = [.. lines.Select(Translate)];
 
         bool meitou = kind != TooltipKind.Static && player.UiMode == UiMode.Meitou && TooltipPlateReady();
+        var iconSize = icon is { Width: > 0, Height: > 0 } resolved ? new Vector2(resolved.Width, resolved.Height) : default;
         var layout = UiTooltips.Arrange(lines, kind, player.Width, player.Height, point ?? player.Mouse, anchor, Measure, player.InterfaceScale,
-            compact: meitou, avoidRects: avoidRects);
-        var panel = layout.Panel;
-        float scale = player.UiScale;
+            compact: meitou, avoidRects: avoidRects, iconSize: iconSize);
 
-        AddTooltipPanel(controls, kind, meitou, panel, prefix, scale);
-        AddTooltipRows(controls, lines, layout, prefix, meitou, minimum, valueColours);
-        return panel;
+        return new(lines, layout, meitou, minimum, kind, icon);
+    }
+
+    /// <summary>
+    /// Adds a prepared tooltip's panel, optional header icon and rows to <paramref name="controls"/>.
+    /// </summary>
+    void AddPreparedTooltip(List<UiControl> controls, string prefix, PreparedTooltip tip, IReadOnlyList<string?>? valueColours)
+    {
+        AddTooltipPanel(controls, tip.Kind, tip.Meitou, tip.Layout.Panel, prefix, player.UiScale);
+        if (tip.Icon is { } tipIcon && tip.Layout.IconArea is { Width: > 0f, Height: > 0f } iconArea)
+            AddTooltipIcon(controls, prefix, iconArea, tipIcon);
+
+        AddTooltipRows(controls, tip.Lines, tip.Layout, prefix, tip.Meitou, tip.Minimum, valueColours);
+    }
+
+    /// <summary>
+    /// Adds the tooltip's header item icon aspect-fitted and centred inside <paramref name="area"/>.
+    /// </summary>
+    static void AddTooltipIcon(List<UiControl> controls, string prefix, UiRect area, (Dictionary<string, string> Image, int Width, int Height) icon)
+    {
+        var box = Hud.MeitouPanelHelpers.FitAspect(area, icon.Width, icon.Height);
+        controls.Add(new($"{prefix}-icon", "ImageBox", box, "", "", "", true, icon.Image, Vector4.Zero, Pickable: false));
     }
 
     /// <summary>
@@ -598,7 +657,7 @@ sealed class TooltipRuntime(PlayerInterface player)
     /// </summary>
     UiRect HudTooltipAnchor() =>
         player.FaithfulHud.Find("TooltipPanel") is { } panel
-            ? panel.Position.RelativeTo(new(0, 0, player.Width, player.Height), true)
+            ? player.HudPanelRect(panel)
             : new(0.319792f * player.Width, 0.712963f * player.Height, 0.208333f * player.Width, 0.0666667f * player.Height);
 
     #endregion
@@ -758,17 +817,23 @@ sealed class TooltipRuntime(PlayerInterface player)
     /// or a rule, the turn-in line and the local faction's expiry. <paramref name="everyExpiry"/> (Meitou UI): each faction's expiry under its own
     /// rows instead, none for a prisoner.
     /// </summary>
-    List<(string Key, string Value)> BountyRows(IReadOnlyList<Simulation.Crime.BountyLine> bounties, PrisonView? prison, bool everyExpiry)
+    List<(string Key, string Value)> BountyRows(IReadOnlyList<BountyLine> bounties, PrisonView? prison, bool everyExpiry, bool claimsOnly)
     {
         var rows = new List<(string, string)>();
 
         foreach (var bounty in bounties)
         {
-            // The null key's entry has no row (the loop skips a null key); it counts only for the largest and the local bounty.
-            if (bounty.FactionIndex == Simulation.Crime.BountyLedger.NoFaction) continue;
+            if (claimsOnly && bounty.Claim == BountyClaim.None) continue;
 
-            string tone = bounty.Local ? MainTag : GreyTag, wanted = bounty.Local ? "" : GreyTag;
+            // The null key's entry has no row (the loop skips a null key); it counts only for the largest and the local bounty.
+            if (bounty.FactionIndex == BountyLedger.NoFaction) continue;
+
+            string tone = bounty.Local ? MainTag : GreyTag;
             rows.Add((tone + player.ShownFactionName(bounty.Faction), tone + Loc.Tr("c.{1,num}", bounty.Amount)));
+            if (bounty.Claim != BountyClaim.None) rows.Add((MainTag + ClaimNotice(bounty.Claim), ""));
+            if (claimsOnly) continue;
+
+            string wanted = bounty.Local ? "" : GreyTag;
             var crimes = bounty.Crimes.Split(", ", StringSplitOptions.RemoveEmptyEntries);
             if (crimes.Length > 0)
                 rows.Add((wanted + Loc.Tr("-Wanted For:") + " ", wanted + string.Join(", ", crimes.Take(4))));
@@ -776,8 +841,10 @@ sealed class TooltipRuntime(PlayerInterface player)
 
             // No expiry for a prisoner (#1064): the original's panel prints none then, and the lifetime's sweep is skipped in a cage
             // (FUN_1405cbb80), so a prisoner's hours left run below zero and read like a sentence that is over.
-            if (everyExpiry && prison is null) rows.Add((Expiry(bounty), ""));
+            if (everyExpiry && prison is null) rows.Add((BountyExpiry(bounty), ""));
         }
+
+        if (claimsOnly) return rows;
 
         if (prison is { } p)
         {
@@ -788,29 +855,49 @@ sealed class TooltipRuntime(PlayerInterface player)
             return rows;
         }
 
+        AddBountyFooter(rows, bounties, everyExpiry);
+        return rows;
+    }
+
+    /// <summary>
+    /// Keep wanted and expiry information even after a payout, without promising another reward.
+    /// </summary>
+    static void AddBountyFooter(List<(string, string)> rows, IReadOnlyList<BountyLine> bounties, bool everyExpiry)
+    {
         rows.Add(("-------------------------", ""));
-        rows.Add((Loc.Tr("This character is wanted by the authorities. Turn them in for a reward."), ""));
+        if (bounties.All(b => b.Claim == BountyClaim.None))
+            rows.Add((Loc.Tr("This character is wanted by the authorities. Turn them in for a reward."), ""));
 
         // The original appends the expiry to the turn-in line after a line break; a row of its own here, so its colour tag leads it.
         if (bounties.FirstOrDefault(v => v.Local) is { Amount: > 0 } local)
         {
             // The Meitou UI's per-faction expiry has no row for the null key, so a local null-key bounty takes it here.
-            if (!everyExpiry || local.FactionIndex == Simulation.Crime.BountyLedger.NoFaction) rows.Add((Expiry(local), ""));
+            if (!everyExpiry || local.FactionIndex == BountyLedger.NoFaction) rows.Add((BountyExpiry(local), ""));
         }
         else rows.Add((MainTag + Loc.Tr("This character is not wanted by the local faction"), ""));
-
-        return rows;
-
-        // FUN_1405d1110: int(lifetime - elapsed) hours, "Notorious" in Title above 9999 (the lifetime is then 9999999).
-        static string Expiry(Simulation.Crime.BountyLine bounty)
-        {
-            if (double.IsPositiveInfinity(bounty.HoursLeft))
-                return TitleTag + Loc.Tr("Notorious: The bounty will never expire.");
-
-            int hours = (int)bounty.HoursLeft;
-            return MainTag + Loc.Tr(hours == 1 ? "The bounty will expire in {1,num} hr" : "The bounty will expire in {1,num} hrs", hours);
-        }
     }
+
+    /// <summary>
+    /// FUN_1405d1110: int(lifetime - elapsed) hours, "Notorious" in Title above 9999 (the lifetime is then 9999999).
+    /// </summary>
+    static string BountyExpiry(BountyLine bounty)
+    {
+        if (double.IsPositiveInfinity(bounty.HoursLeft))
+            return TitleTag + Loc.Tr("Notorious: The bounty will never expire.");
+
+        int hours = (int)bounty.HoursLeft;
+        return MainTag + Loc.Tr(hours == 1 ? "The bounty will expire in {1,num} hr" : "The bounty will expire in {1,num} hrs", hours);
+    }
+
+    /// <summary>
+    /// The payout goes to the whole faction. A save without the recipient cannot distinguish who collected it.
+    /// </summary>
+    static string ClaimNotice(BountyClaim claim) => claim switch
+    {
+        BountyClaim.OtherFaction => Loc.Tr("Another player has already claimed this bounty."),
+        BountyClaim.OwnFaction => Loc.Tr("Your faction has already claimed this bounty."),
+        _ => Loc.Tr("This bounty has already been claimed.")
+    };
 
     /// <summary>
     /// Whether the bounty panel shows for the one selected character (<c>MainBarGUI</c> <c>FUN_1407211b0</c>, <b>Verified</b>): a bounty, a slave
@@ -823,11 +910,19 @@ sealed class TooltipRuntime(PlayerInterface player)
     /// The bounty panel's own text (the other output of <c>FUN_1405d2da0</c>): wanted by the local faction, Title <c>Bounty:</c> and its amount in
     /// Main; else both Greyed with the largest bounty (<c>FUN_140853740</c>).
     /// </summary>
-    internal static PlayerInterface.HudLine BountyLine(IReadOnlyList<Simulation.Crime.BountyLine> bounties) =>
-        bounties.FirstOrDefault(v => v.Local) is { Amount: > 0 } local
-            ? new(Loc.Tr("Bounty:"), Loc.Tr("c.{1,num}", local.Amount), PlayerInterface.TitleColour, PlayerInterface.MainColour)
-            : new(Loc.Tr("Bounty:"), Loc.Tr("c.{1,num}", bounties.Count == 0 ? 0 : bounties.Max(v => v.Amount)), PlayerInterface.GreyColour,
-                PlayerInterface.GreyColour);
+    internal static PlayerInterface.HudLine BountyLine(IReadOnlyList<BountyLine> bounties)
+    {
+        var shown = bounties.FirstOrDefault(v => v.Local);
+        if (shown.Amount <= 0 && bounties.Count > 0) shown = bounties.MaxBy(v => v.Amount);
+
+        bool claimed = shown.Claim != BountyClaim.None;
+        string label = claimed ? Loc.Tr("Claimed") : Loc.Tr("Bounty:");
+        string amount = Loc.Tr("c.{1,num}", shown.Amount);
+        string labelColour = shown.Local ? PlayerInterface.TitleColour : PlayerInterface.GreyColour;
+        string valueColour = shown.Local && !claimed ? PlayerInterface.MainColour : PlayerInterface.GreyColour;
+
+        return new(label, amount, labelColour, valueColour) { StrikeValue = claimed };
+    }
 
     /// <summary>
     /// The status lines of a slave (<c>FUN_1405d4260</c>, <b>Observed</b>; docs/game/ui-screens.md section 4): a title, "Slave" (state 1), "Escaped
@@ -993,10 +1088,11 @@ sealed class TooltipRuntime(PlayerInterface player)
 
         var rows = wanted.Status is { } status ? StatusRows(status) : wanted.Slave is { } slave ? SlaveRows(slave, wanted.IsPlayer) : [];
 
-        // The leader, kidnapped and diplomat entries list no bounty rows (FUN_1405d4260, Verified: docs/game/ui-screens.md section 4).
+        // The original leader, kidnapped and diplomat entries list no bounty rows (FUN_1405d4260, Verified: docs/game/ui-screens.md section 4).
+        // Multiplayer still needs the notice for a paid reward alongside those statuses.
         var bare = wanted.Status is { Kind: StatusKind.Leader or StatusKind.WarLeader or StatusKind.Kidnapped or StatusKind.Diplomatic };
-        if (wanted.Bounties.Count > 0 && !bare)
-            rows.AddRange(BountyRows(wanted.Bounties, wanted.Prison, player.UiMode == UiMode.Meitou));
+        if (wanted.Bounties.Count > 0)
+            rows.AddRange(BountyRows(wanted.Bounties, wanted.Prison, player.UiMode == UiMode.Meitou, bare));
 
         if (player.ModStatusValues(wanted) is { Count: > 0 } modValues)
             rows.AddRange(CharacterPanelHooks.ValueRows(modValues));
@@ -1134,6 +1230,11 @@ sealed class TooltipRuntime(PlayerInterface player)
         public string Section { get; init; } = "";
 
         /// <summary>
+        /// The item's <c>color sid</c> (<see cref="InventoryItemView.Colour"/>; "" none).
+        /// </summary>
+        public string Colour { get; init; } = "";
+
+        /// <summary>
         /// A tooltip of the name only (<see cref="Brief"/>).
         /// </summary>
         public static ItemTip NameOnly(string record, string material, string name, int quantity) =>
@@ -1161,6 +1262,7 @@ sealed class TooltipRuntime(PlayerInterface player)
                 Height = v.Height,
                 Rotated = v.Rotated,
                 Section = v.Section,
+                Colour = v.Colour,
             };
 
         /// <summary>
@@ -1209,7 +1311,7 @@ sealed class TooltipRuntime(PlayerInterface player)
     {
         int grade = ArmourTooltip.GradeOf(level);
         yield return new(Loc.Tr("{1} Grade", Loc.Tr(ArmourTooltip.GradeNames[grade])), "", GradeTone(grade));
-        float t = Math.Clamp(level * 0.01f, 0, 1);
+        float t = level * 0.01f;
         float hp = MathF.Floor(limb.Hp(t));
         yield return new TooltipLine("-Max HP", Number(hp), TooltipTone.Title, TooltipTone.Ink) { Amount = TooltipAmount.One(hp, 0) };
         yield return new("-----STATS-----", "", TooltipTone.Grey);

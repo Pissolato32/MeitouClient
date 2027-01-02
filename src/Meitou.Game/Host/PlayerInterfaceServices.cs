@@ -34,6 +34,7 @@ sealed class PlayerInterfaceServices(GameHost host)
         ConnectVoice(ui);
         ConnectChatChannels(ui);
         ui.ChristmasNotice = new ChristmasNotice(host.Config);
+        ui.OpenReplays = () => host.ReplaysDialog.Open();
         ui.InventoryWindows.SplitStacks = host.Config.SplitStacks;
 
         // The region (BIOME_GROUP) under a point, for the biome banner.
@@ -43,6 +44,7 @@ sealed class PlayerInterfaceServices(GameHost host)
         ui.ModExtensions = () => host.Modding.WorldExtensions;
         ui.GameDb = () => host.Scene.Database;
         ui.Furniture.Rocks = () => host.PopData?.ResourceNodes;
+        ui.Prospecting.MapData = () => host.PopData;
         ui.Frontend.RequestStartPreview = (record, kit, seed, yaw, w, h) => host.CustomStartPreview.Request(record, kit, seed, yaw, w, h);
         ui.Frontend.DiagFaultWarningPending = Rendering.Gpu.Core.DeviceFault.Tracking && InteractiveStartupDialog();
 
@@ -184,8 +186,19 @@ sealed class PlayerInterfaceServices(GameHost host)
         ui.Chat.Log.SetRememberedIgnore = (remote, name, ignored) => SetServerList(host.Config.Multiplayer?.IgnoredPlayers, remote, name, ignored);
         ui.Chat.Collapsed = host.Config.ChatCollapsed;
         ui.Chat.SetCollapsed = KeepChatCollapsed;
+        ui.Chat.WhisperTabEnabled = host.Config.ChatWhisperTab;
+        ui.Chat.SetWhisperTabEnabled = KeepWhisperTabEnabled;
         ui.ChatPanel.SavedSize = () => (host.Config.FaithfulChatWidth, host.Config.FaithfulChatHeight);
         ui.ChatPanel.SaveSize = KeepFaithfulChatSize;
+    }
+
+    /// <summary>
+    /// Saves the private-message tab's visibility through the same config as the other chat preferences.
+    /// </summary>
+    void KeepWhisperTabEnabled(bool enabled)
+    {
+        host.Config.ChatWhisperTab = enabled;
+        host.Config.Save();
     }
 
     /// <summary>
@@ -208,19 +221,81 @@ sealed class PlayerInterfaceServices(GameHost host)
     }
 
     /// <summary>
-    /// Reads a per-server string list from <paramref name="map"/> (case-insensitive server address key).
+    /// Reads a per-server string list from <paramref name="map"/> (case-insensitive server address key, merging any legacy gateway or IP aliases).
     /// </summary>
-    static IReadOnlyList<string> GetServerList(Dictionary<string, List<string>>? map, string remote)
+    IReadOnlyList<string> GetServerList(Dictionary<string, List<string>>? map, string remote)
     {
         if (map is null) return [];
 
-        string key = remote.Trim().ToLowerInvariant();
+        var keys = ServerKeys(remote);
+        List<string>? merged = null;
+        HashSet<string>? seen = null;
         foreach (var (k, list) in map)
         {
-            if (string.Equals(k, key, StringComparison.OrdinalIgnoreCase) && list is not null) return list;
+            if (list is null || !keys.Contains(k)) continue;
+
+            if (merged is null)
+            {
+                merged = [.. list];
+                seen = new(merged, StringComparer.OrdinalIgnoreCase);
+                continue;
+            }
+
+            foreach (string item in list)
+            {
+                if (seen!.Add(item)) merged.Add(item);
+            }
         }
 
-        return [];
+        return merged ?? [];
+    }
+
+    /// <summary>
+    /// The canonical key of the per-server lists for <paramref name="remote"/> (<c>udp://host:port</c>): its stable listed address when joined
+    /// through a gateway or verified IP (<see cref="Multiplayer.MultiplayerSettings.Gateways"/>), else <paramref name="remote"/>, lower-cased.
+    /// </summary>
+    string ListedAddress(string remote)
+    {
+        string address = remote.Trim().ToLowerInvariant();
+        int scheme = address.IndexOf("://", StringComparison.Ordinal);
+        string prefix = scheme < 0 ? "" : address[..(scheme + 3)];
+        string hostPort = address[prefix.Length..];
+
+        if (host.Config.Multiplayer?.Gateways is { } gateways)
+        {
+            foreach (var (gateway, listed) in gateways)
+            {
+                if (string.Equals(gateway, hostPort, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(listed))
+                    return prefix + listed.Trim().ToLowerInvariant();
+            }
+        }
+
+        return address;
+    }
+
+    /// <summary>
+    /// The canonical key for <paramref name="remote"/> together with any raw or gateway/IP aliases that map to it, so entries saved before a
+    /// server gained a DNS name or gateway mapping stay readable and removable.
+    /// </summary>
+    HashSet<string> ServerKeys(string remote)
+    {
+        string address = remote.Trim().ToLowerInvariant();
+        string key = ListedAddress(remote);
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { key, address };
+        int scheme = key.IndexOf("://", StringComparison.Ordinal);
+        string prefix = scheme < 0 ? "" : key[..(scheme + 3)];
+        string listedHostPort = key[prefix.Length..];
+
+        if (host.Config.Multiplayer?.Gateways is { } gateways)
+        {
+            foreach (var (gateway, listed) in gateways)
+            {
+                if (string.Equals(listed, listedHostPort, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(gateway))
+                    keys.Add(prefix + gateway.Trim().ToLowerInvariant());
+            }
+        }
+
+        return keys;
     }
 
     /// <summary>
@@ -230,21 +305,32 @@ sealed class PlayerInterfaceServices(GameHost host)
     {
         if (map is null) return;
 
-        string key = remote.Trim().ToLowerInvariant();
+        string key = ListedAddress(remote);
+        if (!include)
+        {
+            var keys = ServerKeys(remote);
+            foreach (string existing in map.Keys.Where(keys.Contains).ToList())
+            {
+                if (map[existing] is not { } aliasList) continue;
+
+                aliasList.RemoveAll(n => n.Equals(value, StringComparison.OrdinalIgnoreCase));
+                if (aliasList.Count == 0) map.Remove(existing);
+            }
+
+            host.Config.Save();
+            return;
+        }
+
         string? existingKey = map.Keys.FirstOrDefault(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase));
         List<string>? list = existingKey is not null ? map[existingKey] : null;
         if (list is null)
         {
-            if (!include) return;
-
             list = [];
             map[existingKey ?? key] = list;
         }
 
         list.RemoveAll(n => n.Equals(value, StringComparison.OrdinalIgnoreCase));
-        if (include) list.Add(value);
-        else if (list.Count == 0) map.Remove(existingKey ?? key);
-
+        list.Add(value);
         host.Config.Save();
     }
 
@@ -536,7 +622,7 @@ sealed class PlayerInterfaceServices(GameHost host)
     /// </summary>
     void ConnectWorldMap(PlayerInterface ui)
     {
-        ui.WorldMap.MapTowns = () => host.PopData?.Sites ?? [];
+        ui.WorldMap.MapTowns = host.BuildingSync.ShownTowns;
         ui.WorldMap.MapRoads = () => host.PopData?.Roads ?? host.Nav?.Walkability.Roads;
         ui.WorldMap.MapWeather = () => host.ActiveWeather?.World;
         ui.WorldMap.MapFactionOf = MapFactionOf;

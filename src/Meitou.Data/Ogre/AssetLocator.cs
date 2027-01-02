@@ -39,6 +39,21 @@ public sealed class AssetLocator
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, string?> _rebound = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// Sidecar texture lookups cached by <c>(diffuseName, suffix)</c>; null means no valid sidecar exists.
+    /// </summary>
+    readonly System.Collections.Concurrent.ConcurrentDictionary<(string Diffuse, string Suffix), string?> _sidecars = new();
+
+    /// <summary>
+    /// Common diffuse suffixes stripped as a fallback stem when looking up PBR sidecars (<c>_orm</c>, <c>_emissive</c>).
+    /// </summary>
+    static readonly string[] DiffuseSuffixes = ["_diffuse", "_basecolor", "_albedo", "_diff", "_dif", "_d"];
+
+    /// <summary>
+    /// Texture extensions tried for PBR sidecar files, in preference order.
+    /// </summary>
+    static readonly string[] SidecarExtensions = [".dds", ".png", ".tga"];
+
+    /// <summary>
     /// A locator for <paramref name="install"/>; the indexes are made on first use.
     /// </summary>
     public AssetLocator(GameInstall install)
@@ -178,4 +193,133 @@ public sealed class AssetLocator
     public string? FindMesh(string fcsPath) => Configured.Find(Path.GetFileName(fcsPath.Replace('\\', '/'))) is { } configured
         ? Rebound(configured)
         : Find(fcsPath);
+
+    /// <summary>
+    /// Unambiguous packed PBR sidecar suffixes paired with their canonical layout preset name (checked in order; never collide with vanilla Kenshi).
+    /// </summary>
+    static readonly (string Suffix, string Preset)[] PackedSidecars =
+    [
+        ("_orm", "orm"),
+        ("_arm", "orm"),
+        ("_rma", "rma"),
+        ("_rmao", "rma"),
+        ("_mra", "mra"),
+        ("_mrao", "mra"),
+        ("_mewa", "mewa"),
+    ];
+
+    /// <summary>
+    /// Finds a PBR sidecar texture (<paramref name="suffix"/>, e.g. <c>"_orm"</c> or <c>"_emissive"</c>) paired with <paramref name="diffuseName"/>:
+    /// checks <see cref="Configured"/> (requiring <c>sidecarRank &gt;= diffuseRank</c> so an earlier mod's sidecar never attaches to a later mod's
+    /// vanilla override, and honouring <see cref="ReKenshiRebinds"/> via <see cref="Find(string)"/>), or a sibling file on disk for rooted paths
+    /// outside <see cref="Configured"/>.
+    /// </summary>
+    public string? FindSidecar(string? diffuseName, string suffix)
+    {
+        if (string.IsNullOrWhiteSpace(diffuseName)) return null;
+        return _sidecars.GetOrAdd((diffuseName, suffix), key => ResolveSidecar(key.Diffuse, key.Suffix));
+    }
+
+    /// <summary>
+    /// Auto-detects any zero-config PBR sidecar set for <paramref name="diffuseName"/>: first packed sidecars (<c>_orm</c>, <c>_arm</c>,
+    /// <c>_rma</c>, <c>_rmao</c>, <c>_mra</c>, <c>_mrao</c>, <c>_mewa</c>), else separate unpacked PBR maps (<c>_ao</c>/<c>_occlusion</c>,
+    /// <c>_roughness</c>/<c>_gloss</c>, <c>_metallic</c>, plus <c>_metalness</c> only when paired with another PBR map so vanilla Kenshi's
+    /// standalone <c>*_metalness</c> files never trigger PBR), plus optional <c>_emissive</c>.
+    /// </summary>
+    public PbrSidecarSet? FindPbrSidecars(string? diffuseName) => FindPbrSidecars(diffuseName, null);
+
+    /// <summary>
+    /// Finds a sidecar compatible with a specified preset, or any preset if no layout was requested. Separate maps always pack to ORM.
+    /// </summary>
+    public PbrSidecarSet? FindPbrSidecars(string? diffuseName, string? requestedPreset)
+    {
+        if (string.IsNullOrWhiteSpace(diffuseName)) return null;
+
+        foreach (var (suffix, preset) in PackedSidecars)
+        {
+            if (requestedPreset is not null && requestedPreset != preset) continue;
+            if (FindSidecar(diffuseName, suffix) is { } packed)
+                return new PbrSidecarSet(packed, preset, null, null, false, null, FindSidecar(diffuseName, "_emissive"));
+        }
+
+        if (requestedPreset is not (null or "orm")) return null;
+
+        string? ao = FindSidecar(diffuseName, "_ao") ?? FindSidecar(diffuseName, "_occlusion");
+        string? rough = FindSidecar(diffuseName, "_roughness");
+        bool roughIsGloss = false;
+        if (rough is null && FindSidecar(diffuseName, "_gloss") is { } gloss)
+        {
+            rough = gloss;
+            roughIsGloss = true;
+        }
+        string? metal = FindSidecar(diffuseName, "_metallic");
+        if (ao is null && rough is null && metal is null) return null;
+
+        metal ??= FindSidecar(diffuseName, "_metalness");
+        return new PbrSidecarSet(null, "orm", ao, rough, roughIsGloss, metal, FindSidecar(diffuseName, "_emissive"));
+    }
+
+    /// <summary>
+    /// Resolves <see cref="FindSidecar"/> for one <paramref name="diffuseName"/> and <paramref name="suffix"/>.
+    /// </summary>
+    string? ResolveSidecar(string diffuseName, string suffix)
+    {
+        string normalized = diffuseName.Trim().Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+        string bare = Path.GetFileName(normalized);
+        string stem = Path.GetFileNameWithoutExtension(bare);
+        if (stem.Length == 0) return null;
+
+        int diffuseRank = Configured.RankOf(bare);
+        string? siblingDir = diffuseRank < 0 && Path.IsPathRooted(normalized) ? Path.GetDirectoryName(normalized) : null;
+
+        if (TrySidecarStem(stem, suffix, diffuseRank, siblingDir) is { } exact) return exact;
+
+        foreach (var strip in DiffuseSuffixes)
+        {
+            if (stem.Length > strip.Length && stem.EndsWith(strip, StringComparison.OrdinalIgnoreCase))
+            {
+                if (TrySidecarStem(stem[..^strip.Length], suffix, diffuseRank, siblingDir) is { } stripped) return stripped;
+                break;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Tries <paramref name="stem"/> + <paramref name="suffix"/> across <see cref="SidecarExtensions"/>.
+    /// </summary>
+    string? TrySidecarStem(string stem, string suffix, int diffuseRank, string? siblingDir)
+    {
+        foreach (var ext in SidecarExtensions)
+        {
+            string file = stem + suffix + ext;
+            if (diffuseRank >= 0)
+            {
+                int sidecarRank = Configured.RankOf(file);
+                if (sidecarRank >= diffuseRank && Find(file) is { } resolved) return resolved;
+            }
+            else if (siblingDir is not null)
+            {
+                string candidate = Path.Combine(siblingDir, file);
+                if (GameFiles.Exists(candidate)) return Path.GetFullPath(GameFiles.Resolve(candidate));
+            }
+        }
+
+        return null;
+    }
 }
+
+/// <summary>
+/// Auto-detected PBR sidecar textures for one diffuse map (<see cref="AssetLocator.FindPbrSidecars"/>): either a single <see cref="PackedPath"/>
+/// with its <see cref="Preset"/> (<c>orm</c>, <c>rma</c>, <c>mra</c>, <c>mewa</c>), or separate <see cref="AoPath"/> / <see cref="RoughPath"/> /
+/// <see cref="MetalPath"/> textures to be packed into ORM on load, plus an optional RGB <see cref="EmissivePath"/>.
+/// </summary>
+public sealed record PbrSidecarSet(
+    string? PackedPath,
+    string Preset,
+    string? AoPath,
+    string? RoughPath,
+    bool RoughIsGloss,
+    string? MetalPath,
+    string? EmissivePath);

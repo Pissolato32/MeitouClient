@@ -31,6 +31,11 @@ public enum RaidScaling
 public sealed record ServerScaling
 {
     /// <summary>
+    /// Optional Clans progression rules.
+    /// </summary>
+    public Progression.ProgressionRules Progression { get; init; } = new();
+
+    /// <summary>
     /// Suspend offline factions and protect their characters and buildings.
     /// </summary>
     public bool FreezeOffline { get; init; }
@@ -38,7 +43,22 @@ public sealed record ServerScaling
     /// <summary>
     /// Prevent hostile campaigns against offline factions.
     /// </summary>
-    public bool NoOfflineRaids { get; init; }
+    public bool NoOfflineRaids { get; init; } = true;
+
+    /// <summary>
+    /// Allow wild patrols to spawn closer to characters when the usual clearance is unavailable. Camera clearance stays fixed.
+    /// </summary>
+    public bool AdaptivePatrolSpawns { get; init; } = true;
+
+    /// <summary>
+    /// Encourage wild patrols to stay within two sectors of their spawn when many players keep adjacent zones loaded.
+    /// </summary>
+    public bool LocalPatrols { get; init; } = true;
+
+    /// <summary>
+    /// Maximum concurrent hostile campaigns against players across all factions. Zero holds new raids in the queue.
+    /// </summary>
+    public int RaidBudget { get; init; } = 20;
 
     /// <summary>
     /// Prevent NPCs from bashing doors, gates or walls, or picking/cutting locks, to break into an offline faction's buildings or outposts
@@ -128,10 +148,41 @@ public sealed record ServerScaling
     public bool LearnInPlace { get; init; }
 
     /// <summary>
-    /// A town shop whose vendor has been dead, held captive or out of its squad for a game day gets a new one, and the old one trades no more
-    /// (<c>--vendor-respawn</c>; docs/simulation.md "Vendor respawn").
+    /// Maximum shop guard pursuit distance in metres.
     /// </summary>
-    public bool VendorRespawn { get; init; }
+    public const float MaxVendorLeash = 500;
+
+    /// <summary>
+    /// Shop guard radius in metres when Clans uses the server default.
+    /// </summary>
+    public const int DefaultVendorLeash = 30;
+
+    /// <summary>
+    /// Explicit shop guard radius in metres. Zero disables the shop limits for the whole squad.
+    /// </summary>
+    public float? VendorLeash { get; init; }
+
+    /// <summary>
+    /// Shop guard radius in metres. Co-op keeps unrestricted pursuit unless explicitly enabled.
+    /// </summary>
+    public float VendorLeashFor(Player.PlayerMode mode) =>
+        VendorLeash ?? (mode == Player.PlayerMode.FreeClans ? DefaultVendorLeash : 0);
+
+    /// <summary>
+    /// Whether vendor respawn is enabled (<see cref="VendorRespawnHours"/> greater than 0). Setting <c>true</c> uses
+    /// <see cref="Population.ShopVendorRespawn.GoneHours"/>.
+    /// </summary>
+    public bool VendorRespawn
+    {
+        get => VendorRespawnHours > 0;
+        init => VendorRespawnHours = value ? (float)Population.ShopVendorRespawn.GoneHours : 0;
+    }
+
+    /// <summary>
+    /// A town shop whose vendor has been dead, held captive or out of its squad for this many game hours gets a new one, and the old one trades no
+    /// more (<c>--vendor-respawn</c>; docs/simulation.md "Vendor respawn"). From 0 (off) to <see cref="MaxRespawnHours"/>.
+    /// </summary>
+    public float VendorRespawnHours { get; init; }
 
     /// <summary>
     /// NPC traders restock at midnight and the trader window shows the time left (<c>--daily-restock</c>; docs/simulation.md "Daily restock").
@@ -314,6 +365,21 @@ public sealed record ServerScaling
     public bool PerPlayerVendorCats { get; init; }
 
     /// <summary>
+    /// Lowest multiplier accepted by <see cref="VendorStockMult"/>.
+    /// </summary>
+    public const float MinVendorStockMult = 0.1f;
+
+    /// <summary>
+    /// Highest multiplier accepted by <see cref="VendorStockMult"/>.
+    /// </summary>
+    public const float MaxVendorStockMult = 10;
+
+    /// <summary>
+    /// Multiplier on the item count rolled when stocking or restocking NPC vendor shops (<c>--vendor-stock-mult</c>; default 1, as in the game).
+    /// </summary>
+    public float VendorStockMult { get; init; } = 1;
+
+    /// <summary>
     /// Explicit simultaneous melee attackers per NPC boss, or null to follow the server mode. Zero uses the game's normal attack slots.
     /// </summary>
     internal int? BossAttackSlotsOverride { get; init; }
@@ -409,6 +475,12 @@ public sealed record ServerScaling
     /// 0 to <see cref="MaxRespawnHours"/>.
     /// </summary>
     public float LootRespawnHours { get; init; }
+
+    /// <summary>
+    /// Tie guarded lab container refills to restoring missing non-unique spider defenders once all players leave the site
+    /// (<c>--guard-lab-loot</c>; docs/simulation.md "Loot respawn"). Off by default; inactive when <see cref="LootRespawnHours"/> is 0.
+    /// </summary>
+    public bool GuardLabLoot { get; init; }
 
     /// <summary>
     /// A town's artifacts and its homes' special items gone from its containers are put back after this many game hours
@@ -822,6 +894,13 @@ public sealed record ServerScaling
     public bool NpcRelationsChange { get; init; }
 
     /// <summary>
+    /// Resident NPCs (such as Shinobi Thieves) defend allied players against the host town's guards, as in the original
+    /// (<c>--npc-ally-town-fights</c>; docs/simulation.md "Fixed NPC relations"). Off by default on a Clans server so one player's crime in a city
+    /// does not pull resident NPCs and town guards into a prolonged brawl.
+    /// </summary>
+    public bool NpcAllyTownFights { get; init; }
+
+    /// <summary>
     /// No boss is knocked out from behind or kidnapped in its sleep (<c>--no-boss-assassination</c>; docs/simulation.md "No boss assassination"):
     /// the chance against a unique character no player plays is 0, and the pointer says why.
     /// </summary>
@@ -864,6 +943,11 @@ public sealed record ServerScaling
     /// Additional starting towns offered at character creation, by comma-separated name or record id.
     /// </summary>
     public string? SpawnTowns { get; init; }
+
+    /// <summary>
+    /// The stats of the players' start characters, one level or a range (<c>--start-stats</c>); null keeps the game start's own.
+    /// </summary>
+    public Population.StartStats? StartStats { get; init; }
 
     /// <summary>
     /// No landlords (<c>--no-landlords</c>; docs/simulation.md "Eminent domain"): no house of an outpost is a property of its own (sold, given or
@@ -1015,7 +1099,8 @@ public sealed record ServerScaling
 
     /// <summary>
     /// The zones whose navmesh the server builds or loads in the background from boot, behind the zones the players need (<c>--nav-prebake</c>;
-    /// <see cref="NavPrebakeSet"/>). The pre-bake ends where the loaded zones reach the low-water mark of <see cref="NavZoneBudget"/>.
+    /// <see cref="NavPrebakeSet"/>). The pre-bake ends where the loaded zones reach the low-water mark of <see cref="NavZoneBudget"/>. A server
+    /// the Host game window started is given <see cref="NavPrebakeSet.None"/> unless the option says otherwise.
     /// </summary>
     public NavPrebakeSet NavPrebake { get; init; } = NavPrebakeSet.Towns;
 
@@ -1096,14 +1181,13 @@ public sealed record ServerScaling
     public const int ReservedCores = 2;
 
     /// <summary>
-    /// The simulation threads, or null (the default) to take the hybrid P-core count when core pinning is active, else all cores but
+    /// The simulation threads, or null (the default) to take the P-core count on pinned hybrid CPUs, else all cores but
     /// <see cref="ReservedCores"/>, at most <see cref="MaxAutoThreads"/>.
     /// </summary>
     public int? Threads { get; init; }
 
     /// <summary>
-    /// Pins the tick thread to a dedicated P-core, simulation workers and send threads to the remaining P-cores and background threads to E-cores on
-    /// Linux hybrid CPUs (default true on dedicated servers).
+    /// Reserves a tick core on Linux AMD and hybrid CPUs (default true on dedicated servers). Hybrid CPUs also separate background work onto E-cores.
     /// </summary>
     public bool PinCores { get; init; } = true;
 
@@ -1115,7 +1199,7 @@ public sealed record ServerScaling
 
     /// <summary>
     /// The simulation threads of a server on <paramref name="cores"/> cores (<see cref="Threads"/>, else <see cref="Platform.LinuxAffinity.RecommendedSimThreads"/>
-    /// when pinning is active, else all but <see cref="ReservedCores"/>), at least 1.
+    /// on pinned hybrid CPUs, else all but <see cref="ReservedCores"/>), at least 1.
     /// </summary>
     public int ThreadsFor(int cores) =>
         Math.Max(1, Threads ?? Platform.LinuxAffinity.RecommendedSimThreads ?? Math.Min(cores - ReservedCores, MaxAutoThreads));
@@ -1159,7 +1243,12 @@ public sealed record ServerScaling
     public int SendRate { get; init; } = DefaultSendRate;
 
     /// <summary>
-    /// Below 15 actual ticks per second, allow two replication sends per three simulation ticks.
+    /// Keep a dedicated server at 15 ticks per game second independently of measured work.
+    /// </summary>
+    internal bool FixedSlowshift { get; init; }
+
+    /// <summary>
+    /// Under pressure on the 15 TPS budget, allow two replication sends per three simulation ticks.
     /// </summary>
     public bool AdaptiveSendRate { get; init; } = true;
 
@@ -1191,12 +1280,13 @@ public sealed record ServerScaling
     public const int DefaultCoopMaxFactionSize = 30;
 
     /// <summary>
-    /// Default squad member limit in Co-op mode (<see cref="CoopMaxSquadSize"/>), matching Kenshi's base <c>max squad size</c>.
+    /// Default squad member limit on a server in both Clans and Co-op modes (<see cref="CoopMaxSquadSize"/>), matching Kenshi's base
+    /// <c>max squad size</c>.
     /// </summary>
     public const int DefaultCoopMaxSquadSize = 20;
 
     /// <summary>
-    /// Default squad count limit in Co-op mode (<see cref="CoopMaxSquads"/>), matching Kenshi's base <c>max squads</c>.
+    /// Default squad count limit on a server in both Clans and Co-op modes (<see cref="CoopMaxSquads"/>), matching Kenshi's base <c>max squads</c>.
     /// </summary>
     public const int DefaultCoopMaxSquads = 10;
 
@@ -1211,12 +1301,14 @@ public sealed record ServerScaling
     public int CoopMaxFactionSize { get; init; } = DefaultCoopMaxFactionSize;
 
     /// <summary>
-    /// Maximum members in one squad in Co-op mode (<c>--coop-squad-size</c>; default 20).
+    /// Maximum members in one squad on a server in both Clans and Co-op modes (<c>--coop-squad-size</c>; default 20); the name is kept for API and
+    /// protocol compatibility.
     /// </summary>
     public int CoopMaxSquadSize { get; init; } = DefaultCoopMaxSquadSize;
 
     /// <summary>
-    /// Maximum squads the shared faction may create in Co-op mode (<c>--coop-max-squads</c>; default 10).
+    /// Maximum squads a human faction may create on a server in both Clans and Co-op modes (<c>--coop-max-squads</c>; default 10); the name is kept
+    /// for API and protocol compatibility.
     /// </summary>
     public int CoopMaxSquads { get; init; } = DefaultCoopMaxSquads;
 
@@ -1243,6 +1335,17 @@ public sealed record ServerScaling
     /// connected (<see cref="Population.OfflineDepartures"/>); characters out of combat and not threatened leave at once.
     /// </summary>
     public float LogoutSeconds { get; init; } = 60;
+
+    /// <summary>
+    /// How long, in game seconds, an enemy that only stands near keeps such a character in the world (<c>--logout-near-enemies</c>), from when the
+    /// character was left free to leave or was last fought or aimed at; 0 (default) means as long as the enemy is near.
+    /// </summary>
+    public float LogoutNearEnemySeconds { get; init; }
+
+    /// <summary>
+    /// The most <see cref="LogoutNearEnemySeconds"/> may be (engine choice: an hour).
+    /// </summary>
+    public const float MaxLogoutNearEnemySeconds = 3600;
 
     /// <summary>
     /// Maximum number of factions permitted in a single temporary coalition (<c>--max-coalition-factions</c>); 0 (default) means unlimited.
@@ -1280,6 +1383,36 @@ public sealed record ServerScaling
     /// Multiplier on combat XP gained while sparring (<c>--sparring-xp</c>; default 0.5; 0 disables sparring XP, 1 matches normal combat XP).
     /// </summary>
     public float SparringXp { get; init; } = DefaultSparringXp;
+
+    /// <summary>
+    /// Default knock-out timer cap in minutes at 1x speed in Clans mode (<see cref="MaxKoMinutes"/>).
+    /// </summary>
+    public const float DefaultMaxKoMinutes = 15;
+
+    /// <summary>
+    /// Highest allowed value for <see cref="MaxKoMinutes"/> (24 hours at 1x speed).
+    /// </summary>
+    public const float MaxKoMinutesLimit = 1440;
+
+    /// <summary>
+    /// Explicit knock-out timer cap in minutes at 1x speed, or null to follow the server mode.
+    /// </summary>
+    internal float? MaxKoMinutesOverride { get; init; }
+
+    /// <summary>
+    /// Maximum knock-out timer in minutes at 1x speed (<c>--max-ko-minutes</c>; default 15 in Clans, 0 in Co-op, 0 disables).
+    /// </summary>
+    public float MaxKoMinutes
+    {
+        get => MaxKoMinutesOverride ?? DefaultMaxKoMinutes;
+        init => MaxKoMinutesOverride = value;
+    }
+
+    /// <summary>
+    /// Knock-out timer cap in minutes at 1x speed for <paramref name="mode"/> (0 by default in Co-op, <see cref="DefaultMaxKoMinutes"/> in Clans).
+    /// </summary>
+    public float MaxKoMinutesFor(Player.PlayerMode mode) =>
+        MaxKoMinutesOverride ?? (mode == Player.PlayerMode.FreeClans ? DefaultMaxKoMinutes : 0);
 
     /// <summary>
     /// Allows new faction and building names in any script.

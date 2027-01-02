@@ -1,3 +1,4 @@
+using System.Buffers;
 using Meitou.Data.World;
 using Meitou.Simulation.Factions;
 using Meitou.Simulation.Player;
@@ -244,9 +245,9 @@ public sealed class ReplicationParts
     List<CharacterSnapshot>? _humans;
 
     /// <summary>
-    /// What <see cref="CountFactions"/> counted, by faction (null: not asked; <see cref="FactionOf"/> counts the one faction it makes).
+    /// What <see cref="CountFactions"/> counted, by faction. An empty set until the first request.
     /// </summary>
-    Dictionary<PlayerFaction, FactionCensus>? _censuses;
+    Dictionary<PlayerFaction, FactionCensus> _censuses = [];
 
     /// <summary>
     /// The shopkeepers by the faction their shop is open to, made on first use (<see cref="ShopKeepers"/>).
@@ -262,11 +263,6 @@ public sealed class ReplicationParts
     /// The sleepers by the faction that owns a building round them, made on first use (<see cref="SleepersIn"/>).
     /// </summary>
     Dictionary<int, List<CharacterSnapshot>>? _sleepersIn;
-
-    /// <summary>
-    /// The unconscious and sleeping NPCs of the publish with the owners of the buildings round them, made on first use.
-    /// </summary>
-    List<(CharacterSnapshot Character, List<int> Owners)>? _downed;
 
     /// <summary>
     /// The NPCs fighting a human faction's character by that faction's index, made on first use (<see cref="Fighters"/>).
@@ -290,47 +286,71 @@ public sealed class ReplicationParts
     }
 
     /// <summary>
-    /// Counts the squads and characters of <paramref name="factions"/> in one pass each, for the parts <see cref="PrepareFactions"/> and
-    /// <see cref="FactionOf"/> make next.
+    /// Counts the squads and characters of <paramref name="factions"/> for the next faction parts and groups player slots on the same pass.
     /// </summary>
-    public void CountFactions(IEnumerable<PlayerFaction> factions) => _censuses = FactionCensus.Of(_world, factions);
+    public void CountFactions(IEnumerable<PlayerFaction> factions) => _censuses = _world.FactionParts.Census.Recount(_world, factions);
 
     /// <summary>
-    /// Makes the parts of <paramref name="factions"/> that are not made yet, one per <see cref="PlayerFaction.Index"/>: each faction's views whose
-    /// makers keep caches one after the other, in order, as one batch (<see cref="StartFactions"/>), then what the factions' other members are made
-    /// from alike (<see cref="MakeShared"/>), then each faction's views that only read, its characters and its friendly machines
+    /// Makes the missing parts of <paramref name="factions"/>, already distinct by <see cref="PlayerFaction.Index"/> in
+    /// <see cref="ReplicationCapture.Take"/>. Runs the views whose makers keep caches as one parallel batch (<see cref="StartFactions"/>),
+    /// then the shared inputs (<see cref="MakeShared"/>), then each faction's views that only read, its characters and its friendly machines
     /// (<see cref="FinishFaction"/>) on the world's workers, a faction's by one worker, while the calling thread waits (fewer than
     /// <see cref="World.ParallelFromJobs"/> factions: on the calling thread, in order). A worker reads the tick's state and writes its faction's
     /// pending part alone, and the parts are put together here in the order given, so the result is the same whatever the thread count. A faction's
     /// machines are the list it was handed at the publish before while they are the same views (<see cref="FactionPartCache"/>). Called on the
     /// thread that ticks the world, between ticks.
     /// </summary>
-    internal void PrepareFactions(IReadOnlyCollection<PlayerFaction> factions)
+    internal void PrepareFactions(PlayerFaction[] factions)
     {
-        var pending = StartFactions(factions);
-        if (pending.Length == 0) return;
+        var wanted = _factions.Count == 0 ? factions : factions.Where(f => !_factions.ContainsKey(f.Index)).ToArray();
+        if (wanted.Length == 0) return;
 
-        var production = MakeShared();
+        // A direct FactionOf request may ask for a faction outside the send's census.
+        foreach (var faction in wanted)
+        {
+            if (_censuses.ContainsKey(faction)) continue;
 
-        _world.ParallelFor(pending.Length, World.ParallelFromJobs, i => FinishFaction(pending[i], production));
+            CountFactions(wanted);
+            break;
+        }
 
-        var kept = _world.FactionParts;
-        _factions.EnsureCapacity(_factions.Count + pending.Length);
+        var pending = ArrayPool<PendingFaction>.Shared.Rent(wanted.Length);
+        try
+        {
+            StartFactions(wanted, pending);
+            var production = MakeShared();
 
-        foreach (var made in pending) _factions[made.Faction.Index] = made.Finish(kept.KeepMachines(made.Faction.Index, made.Machines));
+            _world.ParallelFor(wanted.Length, World.ParallelFromJobs, i => FinishFaction(ref pending[i], production));
+            KeepFactions(pending.AsSpan(0, wanted.Length));
+        }
+        finally
+        {
+            ArrayPool<PendingFaction>.Shared.Return(pending, clearArray: true);
+        }
     }
 
     /// <summary>
-    /// The parts of the factions of <paramref name="factions"/> that have none yet, up to their views and relation rows
+    /// Publishes the finished views in request order. No worker or sender retains a reference to the staging array.
+    /// </summary>
+    void KeepFactions(ReadOnlySpan<PendingFaction> pending)
+    {
+        var kept = _world.FactionParts;
+        _factions.EnsureCapacity(_factions.Count + pending.Length);
+
+        foreach (ref readonly var made in pending)
+        {
+            int index = made.Faction.Index;
+            _factions[index] = made.Finish(kept.KeepMachines(index, made.Machines));
+        }
+    }
+
+    /// <summary>
+    /// The parts of the factions of <paramref name="wanted"/> that have none yet, up to their views and relation rows
     /// (<see cref="World.CachedFactionViewsOf"/>). Shared batch inputs (standing crafting stations, market settlements, research benches, plot
     /// outposts) are prepared once on the tick thread, then each faction's views run in parallel on the world's workers.
     /// </summary>
-    PendingFaction[] StartFactions(IReadOnlyCollection<PlayerFaction> factions)
+    void StartFactions(PlayerFaction[] wanted, PendingFaction[] pending)
     {
-        var wanted = factions.Where(f => !_factions.ContainsKey(f.Index)).DistinctBy(static f => f.Index).ToArray();
-        var pending = new PendingFaction[wanted.Length];
-        if (wanted.Length == 0) return pending;
-
         _world.ViewBatch.Open();
         try
         {
@@ -341,8 +361,6 @@ public sealed class ReplicationParts
         {
             _world.ViewBatch.Close();
         }
-
-        return pending;
     }
 
     /// <summary>
@@ -350,7 +368,7 @@ public sealed class ReplicationParts
     /// </summary>
     PendingFaction StartFaction(PlayerFaction faction)
     {
-        var census = _censuses is not null && _censuses.TryGetValue(faction, out var counted) ? counted : FactionCensus.Of(_world, [faction])[faction];
+        var census = _censuses[faction];
         var views = _world.CachedFactionViewsOf(faction, census);
         var relations = _facts.Population?.Relations;
         bool hostileToAll = relations is null || faction.Index < 0;
@@ -358,12 +376,6 @@ public sealed class ReplicationParts
 
         return new PendingFaction(faction, census, views, hostileToAll, hostileRow);
     }
-
-    /// <summary>
-    /// Living player character slots grouped by faction index, built once per capture in <see cref="MakeShared"/> so faction scans do not rescan
-    /// all player characters per faction.
-    /// </summary>
-    Dictionary<int, List<int>>? _playerSlotsByFaction;
 
     /// <summary>
     /// Makes every part made on first use that <see cref="FinishFaction"/> reads (the public machines, their owners and public-use marks, the
@@ -376,7 +388,6 @@ public sealed class ReplicationParts
 
         FindMachineOwners(production);
         _world.FactionParts.NoteMachines(PublicMachines, _machineOwners);
-        _ = PlayerSlotsByFaction();
         _ = ShopKeepers();
         _ = SleepersIn();
         _ = Fighters();
@@ -387,90 +398,73 @@ public sealed class ReplicationParts
     }
 
     /// <summary>
-    /// Groups living player character slots by faction index in a single pass over <see cref="ColdColumn.Player"/>.
-    /// </summary>
-    Dictionary<int, List<int>> PlayerSlotsByFaction()
-    {
-        if (_playerSlotsByFaction is not null) return _playerSlotsByFaction;
-
-        var table = _world.Characters;
-        var prev = table.Previous;
-        var next = table.Next;
-        var roster = _world.Players;
-        var byFaction = new Dictionary<int, List<int>>(roster.Factions.Count);
-        int fallbackFaction = roster.Factions[0].Index;
-        foreach (int slot in table.Slots(ColdColumn.Player))
-        {
-            if ((!prev[slot].Alive && !next[slot].Alive) || table.Cold(slot) is not { IsPlayer: true } cold) continue;
-
-            int faction = roster.Of(cold.Faction)?.Index ?? fallbackFaction;
-            if (!byFaction.TryGetValue(faction, out var list)) byFaction[faction] = list = [];
-            list.Add(slot);
-        }
-
-        return _playerSlotsByFaction = byFaction;
-    }
-
-    /// <summary>
     /// Makes the views of <paramref name="pending"/>'s faction that only read (<see cref="World.ScanFaction"/>, with a tutorial scratch of its own)
     /// and puts them in its views, fills the characters it singles out and picks its friendly machines; run by one worker for a faction, beside
     /// the other factions'. It reads the tick's state as the publish's own fills do (<see cref="World.ForFaction"/>), the publish's characters,
     /// the relations, the faction's census and what <see cref="MakeShared"/> made, and writes <paramref name="pending"/> alone: no cache, no
     /// shared list, no mod, no <see cref="World.ParallelFor(int, System.Action{int})"/> (the pool is not reentrant).
     /// </summary>
-    void FinishFaction(PendingFaction pending, ProductionSystem? production)
+    void FinishFaction(ref PendingFaction pending, ProductionSystem? production)
     {
-        var scan = _world.ScanFaction(pending.Faction, pending.Census, s_tutorialScratch ??= new World.TutorialScratch(), _playerSlotsByFaction);
-        pending.Views = World.WithScan(pending.Views, in scan);
-        pending.Characters = SingledOutByFaction(pending);
+        var scratch = s_tutorialScratch ??= new World.TutorialScratch();
+        var scan = _world.ScanFaction(pending.Faction, pending.Census, scratch, _world.FactionParts.Census.Slots);
+
+        pending.Scan = scan;
+        pending.Characters = SingledOutByFaction(in pending);
         pending.Machines = FriendlyMachines(pending.Faction, production);
     }
 
     /// <summary>
     /// A faction's part while its views that only read are made, its characters filled and its machines picked.
     /// </summary>
-    sealed class PendingFaction(PlayerFaction faction, FactionCensus census, WorldSnapshot views, bool hostileToAll, IReadOnlyList<bool> hostileRow)
+    struct PendingFaction(PlayerFaction faction, FactionCensus census, World.CachedFactionViews cached, bool hostileToAll,
+        IReadOnlyList<bool> hostileRow)
     {
         /// <summary>
         /// The faction.
         /// </summary>
-        public PlayerFaction Faction { get; } = faction;
+        public readonly PlayerFaction Faction = faction;
 
         /// <summary>
         /// The faction's squads and heads as the send counted them.
         /// </summary>
-        public FactionCensus Census { get; } = census;
+        public readonly FactionCensus Census = census;
 
         /// <summary>
-        /// The faction's views: those whose makers keep caches (<see cref="World.CachedFactionViewsOf"/>), then with those that only read put in
-        /// (<see cref="FinishFaction"/>).
+        /// The fields of the first pass, held inline until the second completes.
         /// </summary>
-        public WorldSnapshot Views { get; set; } = views;
+        public readonly World.CachedFactionViews Cached = cached;
+
+        /// <summary>
+        /// Fields computed in the parallel scan.
+        /// </summary>
+        public World.FactionScan Scan;
 
         /// <summary>
         /// <see cref="FactionPart.HostileToAll"/>.
         /// </summary>
-        public bool HostileToAll { get; } = hostileToAll;
+        public readonly bool HostileToAll = hostileToAll;
 
         /// <summary>
         /// <see cref="FactionPart.HostileRow"/>.
         /// </summary>
-        public IReadOnlyList<bool> HostileRow { get; } = hostileRow;
+        public readonly IReadOnlyList<bool> HostileRow = hostileRow;
 
         /// <summary>
         /// The characters the faction singles out, filled for it, in slot order.
         /// </summary>
-        public IReadOnlyList<CharacterSnapshot> Characters { get; set; } = [];
+        public FactionCharacters Characters;
 
         /// <summary>
         /// The faction's friendly machines as this publish finds them (reusing the cached list reference when unchanged).
         /// </summary>
-        public IReadOnlyList<MachineSnapshot> Machines { get; set; } = [];
+        public IReadOnlyList<MachineSnapshot> Machines = [];
 
         /// <summary>
         /// The part, with the fills made and <paramref name="machines"/> for its friendly machines.
         /// </summary>
-        public FactionPart Finish(IReadOnlyList<MachineSnapshot> machines) => new(Faction, Views, Characters, HostileToAll, HostileRow, machines);
+        public readonly FactionPart Finish(IReadOnlyList<MachineSnapshot> machines) =>
+            new(Faction, Cached with { Scan = Scan }, Characters, HostileToAll, HostileRow, machines);
     }
 
     /// <summary>
@@ -483,36 +477,44 @@ public sealed class ReplicationParts
     /// The characters whose faction members differ from neutral for <paramref name="pending"/>'s faction, filled for it, in slot order: its
     /// shopkeepers, the sleepers in its buildings, NPCs fighting its characters and wearers with cosmetic overrides, each once.
     /// </summary>
-    IReadOnlyList<CharacterSnapshot> SingledOutByFaction(PendingFaction pending)
+    FactionCharacters SingledOutByFaction(in PendingFaction pending)
     {
         var (sources, apart, singled) = s_singled ??= ([], [], []);
-        FindSources(pending.Faction, sources);
+        FindSources(in pending, sources, apart);
         singled.Clear();
 
-        if (_wearers is not { } wearers)
+        int additions = 0;
+        foreach (var source in sources)
         {
-            foreach (var source in sources) singled.Add(SeenBy(pending.Faction, source));
-            return singled.ToArray();
+            var view = SeenBy(pending.Faction, source);
+            var shared = _wearers?.SharedAt(source.Id.Slot);
+            if (ReferenceEquals(shared, view)) continue;
+
+            if (shared is null) additions++;
+            singled.Add(view);
         }
 
-        wearers.PlacesApart(pending.Faction, pending.HostileToAll, pending.HostileRow, apart);
-        if (sources.Count == 0 && apart.Count == 0) return wearers.ToStrangers;
-
-        bool asStranger = AddWithWearers(pending.Faction, sources, wearers, apart, singled);
-        return asStranger ? wearers.ToStrangers : singled.ToArray();
+        return new FactionCharacters(singled.ToArray(), _wearers?.ToStrangers, additions);
     }
 
     /// <summary>
-    /// Fills <paramref name="sources"/> with the public characters <paramref name="faction"/> singles out besides the wearers, in slot order, each
-    /// once.
+    /// Only the characters that may differ from the common list need a live faction read. Include wearers once even if several rules apply.
     /// </summary>
-    void FindSources(PlayerFaction faction, List<CharacterSnapshot> sources)
+    void FindSources(in PendingFaction pending, List<CharacterSnapshot> sources, List<int> apart)
     {
+        var faction = pending.Faction;
         sources.Clear();
         AddSources(sources, ShopKeepers(), faction);
         AddSources(sources, SleepersIn(), faction);
         AddSources(sources, Fighters(), faction);
         AddSources(sources, OwnLooks(), faction);
+
+        if (_wearers is { } wearers)
+        {
+            wearers.PlacesApart(faction, pending.HostileToAll, pending.HostileRow, apart);
+            foreach (int place in apart) sources.Add(wearers.Sources[place]);
+        }
+
         if (sources.Count < 2) return;
 
         sources.Sort(static (a, b) => a.Id.Slot.CompareTo(b.Id.Slot));
@@ -524,41 +526,6 @@ public sealed class ReplicationParts
         }
 
         sources.RemoveRange(kept, sources.Count - kept);
-    }
-
-    /// <summary>
-    /// Merges <paramref name="sources"/> and every one of <paramref name="wearers"/> into <paramref name="singled"/> by slot, filled for
-    /// <paramref name="faction"/>: the sources and the wearers in the places <paramref name="apart"/> asked one by one, the others as strangers see
-    /// them. Returns whether that is the strangers' list again.
-    /// </summary>
-    bool AddWithWearers(PlayerFaction faction, List<CharacterSnapshot> sources, CosmeticWearers wearers, List<int> apart,
-        List<CharacterSnapshot> singled)
-    {
-        int next = 0, asked = 0;
-        bool asStranger = true;
-        for (int place = 0; place < wearers.Sources.Count; place++)
-        {
-            var wearer = wearers.Sources[place];
-            for (; next < sources.Count && sources[next].Id.Slot < wearer.Id.Slot; next++) AddOther(sources[next]);
-            while (asked < apart.Count && apart[asked] < place) asked++;
-
-            bool isSource = next < sources.Count && sources[next].Id.Slot == wearer.Id.Slot;
-            if (isSource) next++;
-
-            bool ask = isSource || asked < apart.Count && apart[asked] == place;
-            var view = ask ? SeenBy(faction, wearer) : wearers.ToStrangers[place];
-            asStranger &= ReferenceEquals(view, wearers.ToStrangers[place]);
-            singled.Add(view);
-        }
-
-        for (; next < sources.Count; next++) AddOther(sources[next]);
-        return asStranger;
-
-        void AddOther(CharacterSnapshot source)
-        {
-            singled.Add(SeenBy(faction, source));
-            asStranger = false;
-        }
     }
 
     /// <summary>
@@ -664,21 +631,20 @@ public sealed class ReplicationParts
         if (_sleepersIn is not null) return _sleepersIn;
 
         var sleepers = new Dictionary<int, List<CharacterSnapshot>>();
-        foreach (var (sleeper, owners) in Downed())
+        var owners = new List<int>();
+        for (int slot = 0; slot < _bySlot.Length; slot++)
         {
-            for (int i = 0; i < owners.Count; i++)
+            if (!_world.MayBeDowned(slot) || Character(slot) is not { } sleeper || !_world.IsDownedNpc(slot)) continue;
+
+            // Each sleeper is visited once, so duplicate owners can only repeat the last slot of a faction's list.
+            owners.Clear();
+            _world.BuildingOwnersAt(sleeper.Position, owners);
+            foreach (int owner in owners)
             {
-                int owner = owners[i];
                 if (owner == sleeper.Faction) continue;
-
-                bool seen = false;
-                for (int j = 0; j < i; j++)
-                    if (owners[j] == owner) { seen = true; break; }
-                if (seen) continue;
-
                 if (!sleepers.TryGetValue(owner, out var list)) sleepers[owner] = list = [];
 
-                list.Add(sleeper);
+                if (list.Count == 0 || list[^1] != sleeper) list.Add(sleeper);
             }
         }
 
@@ -720,31 +686,15 @@ public sealed class ReplicationParts
         return _humans = humans;
     }
 
-    /// <summary>
-    /// The unconscious and sleeping NPCs, each with the owners of the complete buildings with doors round it (found in one pass over the buildings
-    /// for every faction at once).
-    /// </summary>
-    List<(CharacterSnapshot Character, List<int> Owners)> Downed()
-    {
-        if (_downed is not null) return _downed;
-
-        var downed = new List<(CharacterSnapshot, List<int>)>();
-        var scratch = new List<int>();
-        for (int slot = 0; slot < _bySlot.Length; slot++)
-        {
-            if (!_world.MayBeDowned(slot) || Character(slot) is not { } c || !_world.IsDownedNpc(slot)) continue;
-
-            scratch.Clear();
-            _world.BuildingOwnersAt(c.Position, scratch);
-            if (scratch.Count > 0) downed.Add((c, [.. scratch]));
-        }
-
-        return _downed = downed;
-    }
-
     #endregion
 
     #region Seat parts
+
+    /// <summary>
+    /// The current seat's candidate slots. No private snapshots are retained between fills.
+    /// </summary>
+    [ThreadStatic]
+    static List<int>? s_requestedSlots;
 
     /// <summary>
     /// The seat parts made so far, by <see cref="PlayerSeat.Id"/>.
@@ -769,12 +719,12 @@ public sealed class ReplicationParts
     /// whichever seat's copy this is. What a send puts in the faction's overlay once, for all its seats (docs/replication.md "Zone chunks and overlays").
     /// </summary>
     public IReadOnlyList<CharacterSnapshot> DetailsOf(PlayerFaction faction) =>
-        CollectDetails(_seats.Values.Where(p => p.Seat.Faction.Index == faction.Index));
+        CollectDetails(_seats.Values.Where(p => p.FactionIndex == faction.Index));
 
     /// <summary>
     /// Capture membership while seats are stable. Preserve insertion order including parts made earlier in this publish.
     /// </summary>
-    internal ILookup<int, SeatPart> DetailSeats() => _seats.Values.ToLookup(static p => p.Seat.Faction.Index);
+    internal SeatPart[] DetailSeats() => [.. _seats.Values];
 
     /// <summary>
     /// Merge only the frozen character lists. The encoding worker must never dereference a live player seat.
@@ -801,15 +751,32 @@ public sealed class ReplicationParts
         }
 
         if (bySlot is not null) return bySlot.Count == 0 ? [] : [.. bySlot.Values];
-        if (first is null) return [];
+        return first is null ? [] : DetailsOf(first);
+    }
 
-        List<CharacterSnapshot>? list = null;
-        foreach (var c in first.Characters)
+    /// <summary>
+    /// A solo player usually asks for details of every singled-out character. Their frozen array is already in slot order.
+    /// </summary>
+    internal static IReadOnlyList<CharacterSnapshot> DetailsOf(SeatPart seat)
+    {
+        var characters = seat.Sources;
+        int count = 0;
+        foreach (var c in characters)
         {
-            if (c.Selected || c.Inspected) (list ??= []).Add(c);
+            if (c.Selected || c.Inspected) count++;
         }
 
-        return list is null ? [] : list;
+        if (count == characters.Length) return characters;
+        if (count == 0) return [];
+
+        var selected = new CharacterSnapshot[count];
+        int i = 0;
+        foreach (var c in characters)
+        {
+            if (c.Selected || c.Inspected) selected[i++] = c;
+        }
+
+        return selected;
     }
 
     /// <summary>
@@ -831,14 +798,34 @@ public sealed class ReplicationParts
     /// </summary>
     public void PrepareSeats(IReadOnlyCollection<PlayerSeat> seats)
     {
-        var wanted = seats.Where(s => !_seats.ContainsKey(s.Id)).DistinctBy(static s => s.Id).ToArray();
-        if (wanted.Length == 0) return;
+        var wanted = seats.Where(s => !_seats.ContainsKey(s.Id))
+            .DistinctBy(static s => s.Id)
+            .ToArray();
 
-        var pending = new PendingSeat[wanted.Length];
+        PrepareNewSeats(wanted);
+    }
+
+    /// <summary>
+    /// Capture walks the roster once, so the first batch already contains distinct seats. Earlier requests may have populated some parts.
+    /// </summary>
+    internal void PrepareRoster(IReadOnlyList<PlayerSeat> seats)
+    {
+        if (_seats.Count == 0) PrepareNewSeats(seats);
+        else PrepareSeats(seats);
+    }
+
+    /// <summary>
+    /// Build a unique batch and publish it only after every character has been filled.
+    /// </summary>
+    void PrepareNewSeats(IReadOnlyList<PlayerSeat> wanted)
+    {
+        if (wanted.Count == 0) return;
+
+        var pending = new SeatPart[wanted.Count];
         _world.PrepareSeatViewBatch(_censuses);
         try
         {
-            _world.ParallelFor(wanted.Length, World.ParallelFromJobs, i => pending[i] = StartSeat(wanted[i]));
+            _world.ParallelFor(wanted.Count, World.ParallelFromJobs, i => pending[i] = StartSeat(wanted[i]));
         }
         finally
         {
@@ -848,97 +835,92 @@ public sealed class ReplicationParts
         FillSingled(pending);
 
         _seats.EnsureCapacity(_seats.Count + pending.Length);
-        foreach (var made in pending) _seats[made.Seat.Id] = made.Finish();
+        foreach (var made in pending) _seats[made.Seat.Id] = made;
     }
 
     /// <summary>
     /// A seat's part up to its characters' fills: what its viewer reads of the world, its views and the characters it singles out.
     /// </summary>
-    PendingSeat StartSeat(PlayerSeat seat)
+    SeatPart StartSeat(PlayerSeat seat)
     {
         var viewer = _world.Players.ViewOf(seat);
         var vf = _world.ViewerFactsOf(viewer, _world.TradeOf(seat));
-        var machines = _world.ShownMachines(PublicMachines, viewer.ShownMachines);
+        var machines = _world.ShownMachines(PublicMachines, viewer.ShownMachines, viewer.Faction);
         var views = _world.SeatViewsOf(in vf, machines, _facts.Combat);
         var koAttacker = vf.KoSlot >= 0 ? _world.Characters.IdOf(vf.KoSlot) : CharacterId.None;
 
-        return new PendingSeat(seat, vf, views, SingledOutBy(in vf), [.. viewer.ShownMachines], koAttacker);
+        return new SeatPart(seat, in views, SingledOutBy(in vf), [.. viewer.ShownMachines], koAttacker, in vf);
     }
 
     /// <summary>
     /// Fills the singled-out characters of <paramref name="pending"/> for their seats, a slot's characters for all the seats that single it out
     /// together on one worker (<see cref="World.ForViewers"/>: what the seats of a faction who look at it alike have in common is filled once).
     /// </summary>
-    void FillSingled(PendingSeat[] pending)
+    void FillSingled(SeatPart[] pending)
     {
-        var bySlot = new Dictionary<int, List<(PendingSeat Seat, int Place)>>(pending.Sum(static s => s.Sources.Length));
-
-        foreach (var seat in pending)
+        var groups = _world.SeatFills;
+        groups.Begin(_bySlot.Length);
+        for (int i = 0; i < pending.Length; i++)
         {
-            for (int k = 0; k < seat.Sources.Length; k++)
-            {
-                int slot = seat.Sources[k].Id.Slot;
-                if (!bySlot.TryGetValue(slot, out var list)) bySlot[slot] = list = [];
-
-                list.Add((seat, k));
-            }
+            var characters = pending[i].Sources;
+            for (int k = 0; k < characters.Length; k++) groups.Add(characters[k].Id.Slot, i, k);
         }
 
-        var groups = bySlot.Values.ToArray();
-        _world.ParallelFor(groups.Length, World.ParallelFromJobs, g => FillSlot(groups[g]));
+        if (groups.Count == 0) return;
+
+        var destinations = groups.Destinations(PublishSerial);
+        _world.ParallelFor(groups.Count, World.ParallelFromJobs, g => FillSlot(pending, groups[g], destinations));
     }
 
     /// <summary>
-    /// Fills one slot's character for each of the seats of <paramref name="asked"/> (each a seat and the place of the character in its sources).
+    /// Replaces each public source with its viewer's copy. One job owns every destination for this slot.
     /// </summary>
-    void FillSlot(List<(PendingSeat Seat, int Place)> asked)
+    void FillSlot(SeatPart[] pending, List<(int Seat, int Place)> asked, SeatSnapshotBuffer destinations)
     {
-        var source = asked[0].Seat.Sources[asked[0].Place];
-        if (asked.Count == 1)
+        var (first, place) = asked[0];
+        var source = pending[first].Sources[place];
+
+        // For just two different factions, skip grouping even if the talk views might match.
+        bool separatePair = asked.Count == 2 && pending[first].Facts.Viewer.Faction != pending[asked[1].Seat].Facts.Viewer.Faction;
+        if (asked.Count == 1 || separatePair)
         {
-            var (seat, place) = asked[0];
-            seat.Filled[place] = _world.ForViewer(source, _facts, in seat.Facts);
+            foreach (var (index, destination) in asked)
+            {
+                var seat = pending[index];
+                seat.Sources[destination] = _world.ForViewer(source, _facts, in seat.Facts, destinations);
+            }
             return;
         }
 
-        var viewers = asked.Select(static a => a.Seat.Facts).ToArray();
-        var filled = new CharacterSnapshot[asked.Count];
-
-        _world.ForViewers(source, _facts, viewers, filled);
-
-        for (int k = 0; k < asked.Count; k++) asked[k].Seat.Filled[asked[k].Place] = filled[k];
+        _world.ForViewers(source, _facts, new SlotViewers(pending, asked), destinations);
     }
 
     /// <summary>
-    /// A seat's part while its characters are being filled.
+    /// One worker owns these destinations until it finishes the slot. Read the original facts and fill the seat arrays directly.
     /// </summary>
-    sealed class PendingSeat(PlayerSeat seat, World.ViewerFacts facts, WorldSnapshot views, CharacterSnapshot[] sources, string[] shownMachines,
-        CharacterId koAttacker)
+    readonly struct SlotViewers(SeatPart[] pending, List<(int Seat, int Place)> asked) : World.IViewerGroup
     {
         /// <summary>
-        /// The seat.
+        /// Number of seats asking for this character.
         /// </summary>
-        public PlayerSeat Seat { get; } = seat;
+        public int Count => asked.Count;
 
         /// <summary>
-        /// What the seat's viewer read of the world.
+        /// The viewer's facts from the parallel seat pass.
         /// </summary>
-        public readonly World.ViewerFacts Facts = facts;
+        public ref readonly World.ViewerFacts Facts(int index) => ref pending[asked[index].Seat].Facts;
 
         /// <summary>
-        /// The public characters the seat singles out, in slot order.
+        /// The seat's place for the character, initially its public source.
         /// </summary>
-        public CharacterSnapshot[] Sources { get; } = sources;
-
-        /// <summary>
-        /// The characters of <see cref="Sources"/> filled for the seat, by place.
-        /// </summary>
-        public CharacterSnapshot[] Filled { get; } = new CharacterSnapshot[sources.Length];
-
-        /// <summary>
-        /// The part, with the fills made.
-        /// </summary>
-        public SeatPart Finish() => new(Seat, views, Filled, shownMachines, koAttacker) { Facts = Facts };
+        public ref CharacterSnapshot this[int index]
+        {
+            get
+            {
+                var (seat, place) = asked[index];
+                return ref pending[seat].Sources[place];
+            }
+        }
     }
 
     /// <summary>
@@ -947,20 +929,31 @@ public sealed class ReplicationParts
     CharacterSnapshot[] SingledOutBy(in World.ViewerFacts vf)
     {
         var viewer = vf.Viewer;
-        var ids = new List<CharacterId>(viewer.Selection) { viewer.Inspected, vf.Pointed, viewer.OpenLoot };
-        ids.AddRange(viewer.InventoryShown);
-        ids.AddRange(vf.Talk.Characters);   // with the NPCs the held Highlight key outlines, whose talk facts the outline colours read
-        if (vf.Trade is { HoldsCustomer: true } trade) ids.Add(trade.Customer);
+        var slots = s_requestedSlots ??= [];
+        slots.Clear();
 
-        var slots = new SortedDictionary<int, CharacterSnapshot>();
-        foreach (var id in ids)
+        foreach (var id in viewer.Selection) Take(id);
+        Take(viewer.Inspected);
+        Take(vf.Pointed);
+        Take(viewer.OpenLoot);
+        foreach (var id in viewer.InventoryShown) Take(id);
+
+        // Includes the NPCs the held Highlight key outlines, whose talk facts the outline colours read.
+        foreach (var fact in vf.Talk.Facts) Take(fact.Character);
+        if (vf.Trade is { HoldsCustomer: true } trade) Take(trade.Customer);
+
+        if (slots.Count == 0) return [];
+
+        SortedIndices.SortUnique(slots);
+        var characters = new CharacterSnapshot[slots.Count];
+        for (int i = 0; i < slots.Count; i++) characters[i] = _bySlot[slots[i]]!;
+
+        return characters;
+
+        void Take(CharacterId id)
         {
-            if (id.IsNone || Character(id.Slot) is not { } c || c.Id != id) continue;
-
-            slots[id.Slot] = c;
+            if (!id.IsNone && Character(id.Slot)?.Id == id) slots.Add(id.Slot);
         }
-
-        return [.. slots.Values];
     }
 
     #endregion
@@ -980,7 +973,7 @@ public sealed class ReplicationParts
 
         foreach (var c in Characters) characters.Add(_world.ForViewer(c, _facts, in facts));
 
-        return Snapshot.WithViewer(faction.Views, part.Views) with { Characters = characters };
+        return Snapshot.WithViewer(in faction.Fields, in part.Fields) with { Characters = characters };
     }
 
     /// <summary>
@@ -1006,7 +999,7 @@ public sealed class ReplicationParts
             characters.Add(rebuilt);
         }
 
-        return Snapshot.WithViewer(faction.Views, part.Views) with { Characters = characters };
+        return Snapshot.WithViewer(in faction.Fields, in part.Fields) with { Characters = characters };
     }
 
     /// <summary>

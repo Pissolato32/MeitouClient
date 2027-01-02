@@ -33,9 +33,9 @@ static partial class WorldFrame
     #region Scene loading
 
     /// <summary>
-    /// Heightmap step of the whole-world height grid behind the loaded region (2049² samples, 144 units apart).
+    /// Heightmap step of the whole-world height grid behind the loaded region (4097² samples, 72 units apart).
     /// </summary>
-    public const int CoarseStep = 8;
+    public const int CoarseStep = 4;
 
     /// <summary>
     /// How long <see cref="WorldGpu.Areas"/> holds its highest count before it may fall.
@@ -47,7 +47,13 @@ static partial class WorldFrame
     /// objects. The game data is <paramref name="preloaded"/>, else read by <paramref name="loadData"/> (the game's, with the code mods' data phase),
     /// else read here. Null when no town matches.
     /// </summary>
-    public static WorldScene? Load(GameInstall install, WorldOptions o, GameDatabase? preloaded = null, Func<GameDatabase>? loadData = null)
+    public static WorldScene? Load(GameInstall install, WorldOptions o, GameDatabase? preloaded = null, Func<GameDatabase>? loadData = null) =>
+        Load(install, o, preloaded, loadData, null);
+
+    /// <summary>
+    /// A new game already read the levels to locate its starting town. Hand them to the object loader once, before any placement edits.
+    /// </summary>
+    internal static WorldScene? Load(GameInstall install, WorldOptions o, GameDatabase? preloaded, Func<GameDatabase>? loadData, WorldLevelData? levels)
     {
         var watch = Stopwatch.StartNew();
         var map = TerrainHeightmap.Open(install);
@@ -55,6 +61,7 @@ static partial class WorldFrame
         if (o.Town is not null || !o.NoTextures || !o.NoObjects)
         {
             db = preloaded ?? loadData?.Invoke() ?? GameDatabase.Load(LoadOrder.FromInstall(install));
+            PbrMaterialMode.Configure(install, db);
             Console.WriteLine($"game data {db.Records.Count} records ({watch.ElapsedMilliseconds} ms)");
             LogIssues("game data", db.Issues);
             Title.DataLoadErrors.Log(db, install);
@@ -92,7 +99,7 @@ static partial class WorldFrame
             Database = db,
         };
         if (db is not null) scene.Clock = SkyClock.FromDatabase(db);
-        if (!o.NoObjects && db is not null) scene.Objects = WorldObjects.Load(install, db, map, x0, z0, x1, z1);
+        if (!o.NoObjects && db is not null) scene.Objects = WorldObjects.Load(install, db, levels);
         Console.WriteLine($"loaded in {watch.ElapsedMilliseconds} ms");
         return scene;
     }
@@ -498,6 +505,7 @@ static partial class WorldFrame
     /// </summary>
     public const string
         LandmarkDistanceSlider = "Landmark distance (Meitou)",
+        SkylinkSlider = "Skylink from afar",
         DistantTownsSlider = "Distant towns (zones)",
         CharacterDistanceSlider = "Character draw distance",
         ObjectLodSlider = "Object LOD distance x",
@@ -506,6 +514,11 @@ static partial class WorldFrame
         LargeFoliageRangeSlider = "Large foliage range (F6 Meitou)",
         ImpostorDistanceSlider = "Impostor distance (F7 Meitou)",
         LargeImpostorDistanceSlider = "Large impostor distance (F7 Meitou)",
+        ImpostorVegetationSwitch = "Impostor vegetation",
+        ImpostorRocksSwitch = "Impostor rocks",
+        ImpostorRuinsSwitch = "Impostor ruins",
+        ImpostorDebrisSwitch = "Impostor debris",
+        ImpostorResourcesSwitch = "Impostor resources",
         MediumFoliageRangeSlider = "Medium foliage range",
         SmallFoliageRangeSlider = "Small foliage range",
         GrassDistanceSlider = "Grass draw distance x",
@@ -531,11 +544,20 @@ static partial class WorldFrame
         HighCloudDensitySlider = "Altocumulus density",
         HighCirrusAmountSlider = "Cirrus amount",
         HighCirrusDensitySlider = "Cirrus density",
+        SunStrengthSlider = "Sun light strength (1 = game)",
         AmbientStrengthSlider = "Ambient light strength (1 = game)",
         NightAmbientStrengthSlider = "Night ambient light strength (1 = 1.2x game)",
+        ExposureSlider = "Exposure (1 = game)",
         ToneMapSlider = "Tone map (0 = game)",
         ToneMixSlider = "Hybrid tone map: ACES share",
+        ToneToeSlider = "Custom curve: shadows (toe)",
+        ToneSlopeSlider = "Custom curve: midtones (slope)",
+        ToneShoulderSlider = "Custom curve: highlights (shoulder)",
         GradingSlider = "Grading (0 = game)",
+        GradeSaturationSlider = "Grading: saturation",
+        GradeContrastSlider = "Grading: contrast",
+        GradeShadowsSlider = "Grading: shadows",
+        GradeHighlightsSlider = "Grading: highlights",
         HeatHazeStrengthSlider = "Heat haze strength (1 = game)",
         BloomStrengthSlider = "Bloom strength (0 = game)",
         DofApertureSlider = "Depth of field aperture (f-number)",
@@ -663,6 +685,7 @@ static partial class WorldFrame
                 {
                     if (MathF.Abs(ob.ObjectDistance - o.ObjectDistanceFor(was)) < 1) ob.ObjectDistance = o.ObjectDistanceFor(v);
                     if (MathF.Abs(ob.LandmarkDistance - o.LandmarkDistanceFor(was)) < 1) ob.LandmarkDistance = o.LandmarkDistanceFor(v);
+                    ob.MeitouReach = v;   // whatever the landmark slider says: Faithful hides it (#4287)
                 }
                 if (gpu()?.Objects is { } sortObjects) sortObjects.SortNearestFirst = v;
                 if (render() is { } r && MathF.Abs(r.TerrainPixelError - o.TerrainErrorFor(was)) < 1e-3f) r.TerrainPixelError = o.TerrainErrorFor(v);
@@ -718,7 +741,7 @@ static partial class WorldFrame
         var samplers = g.Sky.Gpu.Samplers;
         sliders.Add(new Slider(FilteringSlider, 0, 4, () => MathF.Log2(samplers.MaxAnisotropy),
             v => samplers.MaxAnisotropy = 1 << (int)MathF.Round(v), "0",
-            Text: v => (1 << (int)MathF.Round(v)) + "x" + (MathF.Round(v) >= 3 ? " (as the game)" : "")));
+            Text: v => (1 << (int)MathF.Round(v)) + "x" + (MathF.Round(v) >= 3 ? Loc.Tr(" (as the game)") : "")));
 
         var toggles = SettingsToggles(g, switches);
         RayTracingAvailable = g.Sky.Gpu.HasRayQuery;
@@ -913,6 +936,8 @@ static partial class WorldFrame
             sliders.Add(new Slider(LandmarkDistanceSlider, 1000, 400000, () => objects.LandmarkDistance,
                     v => objects.LandmarkDistance = MathF.Round(v / 100) * 100,
                 "0", Logarithmic: true, Faithful: 0, Meitou: Enhancements.MeitouLandmarkDistance));
+            sliders.Add(new Slider(SkylinkSlider, 0, 1, () => objects.SkylinkFar ? 1 : 0, v => objects.SkylinkFar = v >= 0.5f,
+                Text: v => v >= 0.5f ? "on" : "off"));
         }
 
         sliders.Add(new Slider(DistantTownsSlider, 0, ObjectRanges.MaxDistantTownRangeZones * 10,
@@ -1173,6 +1198,8 @@ static partial class WorldFrame
         sliders.Add(new Slider(CloudHeightSlider, VolumetricClouds.MinBottom, VolumetricClouds.MaxBottom, () => sky.CloudHeight,
             v => sky.CloudHeight = MathF.Round(v / 100) * 100, "0", Logarithmic: true));
         AddHighCloudSliders(sliders);
+        // Ours: the sun's direct light, a multiple of the game's.
+        sliders.Add(new Slider(SunStrengthSlider, 0, 5, () => sky.SunStrength, v => sky.SunStrength = Round20(v), "0.00", Faithful: 1));
         // Ours: the sky's ambient light (shade, nights, interiors), a multiple of the game's.
         sliders.Add(new Slider(AmbientStrengthSlider, 0, 3, () => sky.AmbientStrength, v => sky.AmbientStrength = MathF.Round(v * 20) / 20, "0.00"));
 
@@ -1201,7 +1228,7 @@ static partial class WorldFrame
         sliders.Add(new Slider(UpscalerSliders[1], 0.33f, 1, () => up.EffectiveScale, v => up.Scale = MathF.Round(v * 100) / 100, "0.00", Text: v =>
         {
             string scale = v.ToString("0.00", CultureInfo.InvariantCulture);
-            return up.Kind == UpscalerKind.Off && v < 1 ? scale + " (no upscaler: plain scaling)" : scale;
+            return up.Kind == UpscalerKind.Off && v < 1 ? scale + Loc.Tr(" (no upscaler: plain scaling)") : scale;
         }));
         sliders.Add(new Slider(UpscalerSliders[2], 0, 1, () => up.Sharpness, v => up.Sharpness = v, "0.00"));
         sliders.Add(DlssPresetSliderFor(up));
@@ -1284,22 +1311,36 @@ static partial class WorldFrame
     static float Round20(float v) => MathF.Round(v * 20) / 20;
 
     /// <summary>
-    /// The tone map, its ACES share, the grading and the heat haze.
+    /// <paramref name="v"/> in hundredths, for fine tone-curve and grading rows.
+    /// </summary>
+    static float Round100(float v) => MathF.Round(v * 100) / 100;
+
+    /// <summary>
+    /// The exposure, tone map, custom tone curve, grading sliders and heat haze.
     /// </summary>
     internal static void AddToneSliders(List<Slider> sliders, PostOptions options)
     {
-        sliders.Add(new Slider(ToneMapSlider, 1, 4, () => (int)options.ToneMap, v => options.ToneMap = (ToneMapOperator)(int)MathF.Round(v), "0",
+        sliders.Add(new Slider(ExposureSlider, 0.25f, 4, () => options.Exposure, v => options.Exposure = Round20(v), "0.00", Faithful: 1));
+        sliders.Add(new Slider(ToneMapSlider, 1, 5, () => (int)options.ToneMap, v => options.ToneMap = (ToneMapOperator)(int)MathF.Round(v), "0",
             Text: v => (ToneMapOperator)(int)MathF.Round(v) switch
             {
                 ToneMapOperator.Shoulder => "shoulder",
                 ToneMapOperator.Aces => "ACES",
                 ToneMapOperator.Hybrid => "hybrid (clamp + ACES)",
                 ToneMapOperator.AgX => "AgX (KenshiNative)",
+                ToneMapOperator.Custom => "custom curve",
                 _ => "clamp (as the game)",
             }));
         sliders.Add(new Slider(ToneMixSlider, 0, 1, () => options.ToneMix, v => options.ToneMix = Round20(v), "0.00"));
+        sliders.Add(new Slider(ToneToeSlider, 0, 1, () => options.ToneToe, v => options.ToneToe = Round100(v), "0.00"));
+        sliders.Add(new Slider(ToneSlopeSlider, 0.5f, 2, () => options.ToneSlope, v => options.ToneSlope = Round100(v), "0.00"));
+        sliders.Add(new Slider(ToneShoulderSlider, 0, 1, () => options.ToneShoulder, v => options.ToneShoulder = Round100(v), "0.00"));
         sliders.Add(new Slider(GradingSlider, 0, 1, () => options.Grade ? 1 : 0, v => options.Grade = v >= 0.5f,
-            Text: v => v >= 0.5f ? $"saturation {PostOptions.Saturation:0.00}, contrast {PostOptions.Contrast:0.00}" : "off (as the game)"));
+            Text: v => v >= 0.5f ? "on" : "off (as the game)"));
+        sliders.Add(new Slider(GradeSaturationSlider, 0, 2, () => options.GradeSaturation, v => options.GradeSaturation = Round100(v), "0.00"));
+        sliders.Add(new Slider(GradeContrastSlider, 0.5f, 2, () => options.GradeContrast, v => options.GradeContrast = Round100(v), "0.00"));
+        sliders.Add(new Slider(GradeShadowsSlider, -0.5f, 0.5f, () => options.GradeShadows, v => options.GradeShadows = Round100(v), "0.00"));
+        sliders.Add(new Slider(GradeHighlightsSlider, -0.5f, 0.5f, () => options.GradeHighlights, v => options.GradeHighlights = Round100(v), "0.00"));
 
         sliders.Add(new Slider(HeatHazeStrengthSlider, 0, 3, () => options.HeatHazeStrength, v => options.HeatHazeStrength = Round20(v), "0.00",
             Faithful: 1, Meitou: Enhancements.MeitouHeatHazeStrength));
@@ -1385,6 +1426,7 @@ static partial class WorldFrame
         {
             toggles.Add(GrassCover(farGrass));
             toggles.Add(NearTreeFade(farGrass));
+            AddImpostorGroupToggles(toggles, farGrass);
         }
         if (g.Surfaces is { } wetWorld)
         {
@@ -1458,6 +1500,24 @@ static partial class WorldFrame
 
         // The traced sun shadows' grass, a plain on / off row; it acts while the sun is traced.
         toggles.Add(new Toggle(TracedGrassSwitch, () => post.Options.TracedGrass, v => post.Options.TracedGrass = v));
+    }
+
+    /// <summary>
+    /// Per-group impostor toggles (<see cref="Impostors.ImpostorGroup"/>), plain on / off rows; they act while Far impostors is on.
+    /// </summary>
+    internal static void AddImpostorGroupToggles(List<Toggle> toggles, FoliageRenderer foliage)
+    {
+        var groups = foliage.ImpostorGroups;
+        var rows = new[]
+        {
+            (ImpostorVegetationSwitch, Impostors.ImpostorGroup.Vegetation),
+            (ImpostorRocksSwitch, Impostors.ImpostorGroup.Rocks),
+            (ImpostorRuinsSwitch, Impostors.ImpostorGroup.Ruins),
+            (ImpostorDebrisSwitch, Impostors.ImpostorGroup.Debris),
+            (ImpostorResourcesSwitch, Impostors.ImpostorGroup.Resources),
+        };
+        foreach (var (label, group) in rows)
+            toggles.Add(new Toggle(label, () => groups.Enabled(group), v => groups.SetEnabled(group, v)));
     }
 
     /// <summary>

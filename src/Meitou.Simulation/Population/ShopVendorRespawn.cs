@@ -26,9 +26,9 @@ internal sealed class ShopVendorRespawn(PopulationSystem population, PopulationD
     #region Watch
 
     /// <summary>
-    /// How long, in game hours, a shop goes without its vendor before a new one comes: one game day.
+    /// Default game hours a shop goes without its vendor before a new one comes when enabled without an explicit interval.
     /// </summary>
-    public const double GoneHours = 24;
+    public const double GoneHours = 12;
 
     /// <summary>
     /// Next town site to check for missing shop squads, wrapping at the end of the site list.
@@ -45,6 +45,7 @@ internal sealed class ShopVendorRespawn(PopulationSystem population, PopulationD
     {
         if (!world.VendorRespawn || world.SystemOf<Dialogue.DialogueSystem>() is not { } talk) return;
 
+        double goneHours = world.VendorRespawnHours;
         foreach (var squad in world.Squads.All.ToArray())
         {
             if (squad.Shop is not { } shop || !Watched(world, squad)) continue;
@@ -54,7 +55,7 @@ internal sealed class ShopVendorRespawn(PopulationSystem population, PopulationD
 
             if (OnDuty(world, squad, posts)) shop.ClearVendorWait();
             else if (!shop.VendorAway) StartWait(world, squad, shop, posts);
-            else if (world.GameHours - shop.VendorGoneHours >= GoneHours) Respawn(world, squad, shop, posts);
+            else if (world.GameHours - shop.VendorGoneHours >= goneHours) Respawn(world, squad, shop, posts);
         }
 
         StepMissingShops(world, talk);
@@ -108,7 +109,7 @@ internal sealed class ShopVendorRespawn(PopulationSystem population, PopulationD
             return;
         }
 
-        if (world.GameHours - pools.MissingShopSince < GoneHours) return;
+        if (world.GameHours - pools.MissingShopSince < world.VendorRespawnHours) return;
 
         foreach (var (home, template) in missing ?? []) Restore(world, site, home, template);
         foreach (var (squad, posts) in vacant) Respawn(world, squad, null, posts);
@@ -117,22 +118,33 @@ internal sealed class ShopVendorRespawn(PopulationSystem population, PopulationD
     }
 
     /// <summary>
-    /// The watched squads of <paramref name="site"/> with no shop (a slave shop's, which sells no goods) that have someone alive but nobody at their
-    /// posts (<see cref="WatchedPosts"/>), whose vendor can be made. One with nobody alive is a missing squad
-    /// (<see cref="MissingShop"/>).
+    /// The watched squads of <paramref name="site"/> with no shop (a slave shop's, which sells no goods) whose service post is absent, plus stocked
+    /// shop squads missing an additional service post (such as a Shinobi Thieves boss or guild plastic surgeon), when someone is alive and the post
+    /// can be made. One with nobody alive is a missing squad (<see cref="MissingShop"/>).
     /// </summary>
     List<(Squad Squad, IReadOnlyList<VendorPost> Posts)> Vacant(World world, Dialogue.DialogueSystem talk, TownSite site)
     {
         var vacant = new List<(Squad Squad, IReadOnlyList<VendorPost> Posts)>();
         foreach (var squad in world.Squads.All)
         {
-            if (squad.Town != site.Index || squad.Shop is not null || !Watched(world, squad)) continue;
+            if (squad.Town != site.Index || !Watched(world, squad) || PopulationSystem.AllDead(world, squad)) continue;
 
-            var posts = WatchedPosts(talk, squad.TemplateId);
-            if (posts.Count == 0 || OnDuty(world, squad, posts) || PopulationSystem.AllDead(world, squad)) continue;
-            if (posts.Any(p => world.Uniques.IsClaimed(p.Record))) continue;
+            if (squad.Shop is null)
+            {
+                var posts = WatchedPosts(talk, squad.TemplateId);
+                if (posts.Count == 0 || OnDuty(world, squad, posts) || posts.Any(p => world.Uniques.IsClaimed(p.Record))) continue;
 
-            vacant.Add((squad, posts));
+                vacant.Add((squad, posts));
+                continue;
+            }
+
+            foreach (var post in ExtraServicePosts(talk, squad.TemplateId))
+            {
+                if (world.Uniques.IsClaimed(post.Record)) continue;
+
+                VendorPost[] single = [post];
+                if (!OnDuty(world, squad, single)) vacant.Add((squad, single));
+            }
         }
 
         return vacant;
@@ -146,19 +158,42 @@ internal sealed class ShopVendorRespawn(PopulationSystem population, PopulationD
         squad is { Town: >= 0, HomeBuilding: not null, Dead: false, ShopOwner: null, Faction: >= 0 } && !data.IsPlayerFaction(world, squad.Faction);
 
     /// <summary>
+    /// Reuse the resident vendor posts even when replacement is disabled. A service offered incidentally at a non-shop does not bind its squad.
+    /// </summary>
+    internal void RegisterShops(World world)
+    {
+        float radius = (world.Settings.Server?.VendorLeashFor(world.Players.Mode) ?? 0) * 10;
+        if (radius <= 0 || world.SystemOf<Dialogue.DialogueSystem>() is not { } talk) return;
+
+        foreach (var squad in world.Squads.All)
+        {
+            if (squad.MovedOut || !Watched(world, squad)) continue;
+
+            bool shop = squad.Shop is not null || squad.HomeBuilding is { IsShop: true } or { IsBar: true };
+            var posts = LeashedPosts(talk, squad.TemplateId, stockedOnly: !shop);
+            if (posts.Count > 0) world.ResidentLeash.RegisterShop(squad, radius, posts);
+        }
+    }
+
+    /// <summary>
     /// Whether a member of the squad stands at a vendor post (<see cref="IsVendor"/>) and is there: alive, not held in a cage and not carried off by
     /// a stranger (<see cref="PopulationSystem.CarriedAway"/>). Knocked out at home is on duty.
     /// </summary>
-    bool OnDuty(World world, Squad squad, IReadOnlyList<VendorPost> posts)
+    bool OnDuty(World world, Squad squad, IReadOnlyList<VendorPost> posts) => !VendorOnDuty(world, squad, posts).IsNone;
+
+    /// <summary>
+    /// The first available vendor, also the point where a travelling animal seller receives new stock.
+    /// </summary>
+    internal CharacterId VendorOnDuty(World world, Squad squad, IReadOnlyList<VendorPost> posts)
     {
         var table = world.Characters;
         foreach (var id in squad.Members)
         {
             if (!table.TryResolveNext(id, out int slot) || table.Cold(slot) is not { } cold) continue;
-            if (IsVendor(cold, posts) && Present(world, cold)) return true;
+            if (IsVendor(cold, posts) && Present(world, cold)) return id;
         }
 
-        return false;
+        return CharacterId.None;
     }
 
     /// <summary>
@@ -170,7 +205,7 @@ internal sealed class ShopVendorRespawn(PopulationSystem population, PopulationD
     /// <summary>
     /// Whether a character is one of the squad's vendors: an NPC of a vendor post's record that was not replaced.
     /// </summary>
-    static bool IsVendor(CharacterCold cold, IReadOnlyList<VendorPost> posts)
+    internal static bool IsVendor(CharacterCold cold, IReadOnlyList<VendorPost> posts)
     {
         if (cold.IsPlayer || cold.FormerVendor) return false;
 
@@ -238,25 +273,75 @@ internal sealed class ShopVendorRespawn(PopulationSystem population, PopulationD
     readonly Dictionary<string, IReadOnlyList<VendorPost>> _posts = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// The posts watched of each squad template, as <see cref="WatchedPosts"/> found them.
+    /// The posts watched of each squad template, as <see cref="WatchedPosts"/> found them, together with any additional service posts alongside a
+    /// stocked shop (<see cref="ExtraServicePosts"/>).
     /// </summary>
-    readonly Dictionary<string, IReadOnlyList<VendorPost>> _watched = new(StringComparer.Ordinal);
+    readonly Dictionary<string, (bool Stocked, IReadOnlyList<VendorPost> Posts, IReadOnlyList<VendorPost> Extra, IReadOnlyList<VendorPost> All)> _watched =
+        new(StringComparer.Ordinal);
 
     /// <summary>
     /// The posts the respawn keeps filled for a squad template: its vendors (<see cref="PostsOf"/>) when it keeps a shop
-    /// (<see cref="SquadTemplate.HasShop"/>), else whoever sells or buys slaves, sells animals or changes looks
+    /// (<see cref="SquadTemplate.HasShop"/>), else whoever sells or buys slaves, sells animals, changes looks or grants faction membership
     /// (<see cref="Dialogue.DialogueSystem.WouldServe"/>), which needs no stock. Empty for a template with neither (a bank).
     /// </summary>
-    IReadOnlyList<VendorPost> WatchedPosts(Dialogue.DialogueSystem talk, string templateId)
+    IReadOnlyList<VendorPost> WatchedPosts(Dialogue.DialogueSystem talk, string templateId, bool stockedOnly = false)
+    {
+        var known = TemplatePosts(talk, templateId);
+        return stockedOnly && !known.Stocked ? [] : known.Posts;
+    }
+
+    /// <summary>
+    /// Additional non-trading service posts in a stocked shop squad (such as a Shinobi Thieves boss or guild plastic surgeon) that
+    /// <see cref="Vacant"/> watches independently of the shop's trader post.
+    /// </summary>
+    IReadOnlyList<VendorPost> ExtraServicePosts(Dialogue.DialogueSystem talk, string templateId) => TemplatePosts(talk, templateId).Extra;
+
+    /// <summary>
+    /// All vendor and service posts of <paramref name="templateId"/> for shop pursuit limits (<see cref="RegisterShops"/>).
+    /// </summary>
+    IReadOnlyList<VendorPost> LeashedPosts(Dialogue.DialogueSystem talk, string templateId, bool stockedOnly)
+    {
+        var known = TemplatePosts(talk, templateId);
+        return stockedOnly && !known.Stocked ? [] : known.All;
+    }
+
+    /// <summary>
+    /// Resolves and caches <see cref="WatchedPosts"/>, <see cref="ExtraServicePosts"/> and their union for <paramref name="templateId"/>.
+    /// </summary>
+    (bool Stocked, IReadOnlyList<VendorPost> Posts, IReadOnlyList<VendorPost> Extra, IReadOnlyList<VendorPost> All) TemplatePosts(
+        Dialogue.DialogueSystem talk, string templateId)
     {
         if (_watched.TryGetValue(templateId, out var known)) return known;
 
         var template = TradeSystem.TemplateRecord(data, templateId);
-        var posts = template is { HasShop: true } ? PostsOf(talk, templateId) : [];
-        if (posts.Count == 0 && template is not null) posts = PlannedPosts(template, talk.WouldServe);
+        bool stocked = template is { HasShop: true };
+        var posts = stocked ? PostsOf(talk, templateId) : [];
+        IReadOnlyList<VendorPost> extra = [];
+        IReadOnlyList<VendorPost> all = posts;
+        if (template is not null)
+        {
+            var served = PlannedPosts(template, talk.WouldServe);
+            if (posts.Count == 0)
+            {
+                posts = served;
+                all = posts;
+            }
+            else if (served.Count > 0)
+            {
+                var additional = new List<VendorPost>();
+                foreach (var post in served)
+                    if (!posts.Any(p => p.Record == post.Record)) additional.Add(post);
 
-        _watched[templateId] = posts;
-        return posts;
+                if (additional.Count > 0)
+                {
+                    extra = additional;
+                    all = [.. posts, .. additional];
+                }
+            }
+        }
+
+        _watched[templateId] = known = (stocked, posts, extra, all);
+        return known;
     }
 
     /// <summary>
@@ -279,7 +364,7 @@ internal sealed class ShopVendorRespawn(PopulationSystem population, PopulationD
     /// else as squad members, its <c>squad</c> and <c>squad2</c>) that passes <paramref name="test"/> (record, template, whether it leads), each
     /// record once, in that order.
     /// </summary>
-    List<VendorPost> PlannedPosts(SquadTemplate template, Func<string, string, bool, bool> test)
+    internal List<VendorPost> PlannedPosts(SquadTemplate template, Func<string, string, bool, bool> test)
     {
         var posts = new List<VendorPost>();
         if (template.Leader is { } leader) AddPost(test, template.Id, posts, leader.Id, SquadRole.Leader);
@@ -305,6 +390,20 @@ internal sealed class ShopVendorRespawn(PopulationSystem population, PopulationD
         if (world.SystemOf<Dialogue.DialogueSystem>() is not { } talk) return false;
 
         foreach (var post in PostsOf(talk, templateId))
+            if (post.Record == recordId) return true;
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="recordId"/> is an extra service post watched by vendor respawn alongside a stocked shop
+    /// (<see cref="ExtraServicePosts"/>).
+    /// </summary>
+    internal bool IsServicePost(World world, string templateId, string recordId)
+    {
+        if (world.SystemOf<Dialogue.DialogueSystem>() is not { } talk) return false;
+
+        foreach (var post in ExtraServicePosts(talk, templateId))
             if (post.Record == recordId) return true;
 
         return false;
@@ -359,7 +458,7 @@ internal sealed class ShopVendorRespawn(PopulationSystem population, PopulationD
     /// </summary>
     internal bool Holds(World world, Platoon p) =>
         p.Regenerate && world.VendorRespawn && population.KeptShop(world, p) is { VendorAway: true } shop
-        && world.GameHours - shop.VendorGoneHours < GoneHours;
+        && world.GameHours - shop.VendorGoneHours < world.VendorRespawnHours;
 
     #endregion
 
@@ -403,7 +502,7 @@ internal sealed class ShopVendorRespawn(PopulationSystem population, PopulationD
             if (posts.Count == 0 || OnDuty(world, squad, posts)) continue;
 
             if (!shop.VendorAway) StartWait(world, squad, shop, posts);
-            shop.VendorGoneHours = world.GameHours - GoneHours;
+            shop.VendorGoneHours = world.GameHours - world.VendorRespawnHours;
             Respawn(world, squad, shop, posts);
             hastened.Add((squad.TemplateId, !shop.VendorAway, false));
         }
@@ -422,7 +521,7 @@ internal sealed class ShopVendorRespawn(PopulationSystem population, PopulationD
         {
             if (p.Origin != site || p.State != PlatoonState.Unloaded || !Holds(world, p)) continue;
 
-            population.KeptShop(world, p)!.VendorGoneHours = world.GameHours - GoneHours;
+            population.KeptShop(world, p)!.VendorGoneHours = world.GameHours - world.VendorRespawnHours;
             hastened.Add((p.TemplateId, false, false));
         }
     }
@@ -616,7 +715,7 @@ internal sealed class ShopVendorRespawn(PopulationSystem population, PopulationD
     /// <summary>
     /// Retires the replaced vendors: each vendor still in the squad (none is on duty: dead, caged or carried off), a living one split off into a
     /// squad of its own where it is (<see cref="PopulationSystem.SplitOffMember"/>); and the vendor that went (<see cref="Shop.MissingVendor"/>) wherever
-    /// it is (<see cref="RetireElsewhere"/>). A squad with no shop noted nobody: every vendor split off it is retired (<see cref="RetireSplit"/>).
+    /// it is (<see cref="RetireElsewhere"/>). A squad with no shop noted nobody: every vendor split off it is retired (<see cref="RetireAway"/>).
     /// </summary>
     void Retire(World world, Squad squad, Shop? shop, IReadOnlyList<VendorPost> posts)
     {
@@ -629,12 +728,18 @@ internal sealed class ShopVendorRespawn(PopulationSystem population, PopulationD
             if (cold.DiedTick < 0 && cold.Medical is not { Dead: true }) population.SplitOffMember(world, squad, id);
         }
 
-        if (shop is null)
-        {
-            foreach (var p in world.Platoons.All)
-                if (SplitFrom(world, p, squad)) RetireSplit(world, p, posts);
-        }
+        if (shop is null) RetireAway(world, squad, posts);
         else if (!shop.MissingVendor.IsNone) RetireElsewhere(world, shop.MissingVendor);
+    }
+
+    /// <summary>
+    /// Retires every vendor of <paramref name="posts"/> in the squads split off <paramref name="squad"/> (<see cref="RetireSplit"/>), a police chief
+    /// the town recovery replaces too (<see cref="TownReplenishment"/>).
+    /// </summary>
+    internal static void RetireAway(World world, Squad squad, IReadOnlyList<VendorPost> posts)
+    {
+        foreach (var p in world.Platoons.All)
+            if (SplitFrom(world, p, squad)) RetireSplit(world, p, posts);
     }
 
     /// <summary>

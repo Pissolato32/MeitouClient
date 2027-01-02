@@ -1,5 +1,6 @@
-# Weekly upstream sync attempt. Clean merge -> PR; conflict -> issue listing
-# the conflicting files. Free on a public repository; publishes nothing.
+# Weekly upstream sync attempt. Clean or known-conflict merge -> PR; unknown
+# conflict -> issue listing the conflicting files. Free on a public
+# repository; publishes nothing.
 # Note: PRs opened with GITHUB_TOKEN do not trigger other workflows, so close
 # and reopen the sync PR (or push an empty commit) to run CI before merging.
 name: Fork upstream sync
@@ -23,15 +24,18 @@ jobs:
     if: github.repository == 'Pissolato32/MeitouClient'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: main
           fetch-depth: 0
 
-      - name: Try merging upstream/master
+      - name: Merge upstream/master, resolving known conflicts
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -42,21 +46,32 @@ jobs:
             echo "Already up to date with upstream/master."
             exit 0
           fi
-          branch="sync/upstream-$(date -u +%F)"
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
-            echo "Branch $branch already exists; nothing to do."
-            exit 0
+          if [[ "$GITHUB_REF_NAME" == sync/* ]]; then
+            branch="$GITHUB_REF_NAME"
+          else
+            branch="sync/upstream-$(date -u +%F)"
+            if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+              echo "Branch $branch already exists; dispatch this workflow from it to continue."
+              exit 0
+            fi
+            git checkout -b "$branch"
           fi
-          git checkout -b "$branch"
           if git merge --no-edit upstream/master; then
-            git push origin "$branch"
-            gh pr create --base main --head "$branch" \
-              --title "Sync upstream/master ($(date -u +%F))" \
-              --body "Automated weekly sync attempt. Close and reopen this PR (or push an empty commit) to trigger CI, review the FORK.md patch table, and run isolated homologation before deploying."
+            echo "Clean merge."
+          elif python3 infra-vzn/scripts/resolve-sync-conflicts.py; then
+            git commit --no-edit
+            echo "Merge completed with known-conflict resolution."
           else
             conflicts="$(git diff --name-only --diff-filter=U)"
             git merge --abort
             gh issue create \
               --title "Upstream sync conflict ($(date -u +%F))" \
-              --body "Merging upstream/master into main conflicted in:"$'\n\n'"\`\`\`"$'\n'"$conflicts"$'\n'"\`\`\`"$'\n\n'"Resolve locally on a sync branch; do not force-push main."
+              --body "Merging upstream/master conflicted in:"$'\n\n'"\`\`\`"$'\n'"$conflicts"$'\n'"\`\`\`"$'\n\n'"Resolve locally on a sync branch; do not force-push main."
+            exit 1
+          fi
+          git push origin "$branch"
+          if [ -z "$(gh pr list --base main --head "$branch" --json number --jq '.[].number')" ]; then
+            gh pr create --base main --head "$branch" \
+              --title "Sync upstream/master ($(date -u +%F))" \
+              --body "Automated sync of upstream/master into this fork. Fork customizations (infra-vzn/, FORK.md, fork workflows, Dependabot, bossTownRecovery) are preserved; known conflicts are resolved by union in infra-vzn/scripts/resolve-sync-conflicts.py. Close and reopen this PR (or push an empty commit) to trigger CI, review the FORK.md patch table, and run isolated homologation before deploying. Do not merge without green CI."
           fi

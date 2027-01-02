@@ -142,20 +142,10 @@ public sealed class PickUps : ITaskHandler, IOrderOwner
     {
         if (world.Players.SeatOf(order) is not { } seat || world.GroundItems.Find(order.Item) is not { } item) return;
         if (Trading.BlueprintReading.Refuses(world, item.Item, seat.Faction)) return;
-        var table = world.Characters;
         bool walkOnly = !order.Alt && item.OwnedBy >= 0 && item.OwnedBy != seat.Faction.Index;
         if (walkOnly) world.Post(order, "Hold down the ALT key to steal items");
-        int best = -1;
-        float bestDistance = float.MaxValue;
-        foreach (var id in world.Ordered(order, order.Characters))
-        {
-            if (!table.TryResolveNext(id, out int s)
-                    || table.Cold(s) is not { Medical.Incapacitated: false, Inventory: not null, IsImprisoned: false } c
-                            || !c.CarriedBy.IsNone
-                || !TaskStart.Eligible(world, c, Meitou.Data.Gameplay.Ai.TaskType.Pickup) || !MayPickUp(c, item.Item)) continue;
-            float d = Vector2.Distance(Flat(table.Next[s].Position), Flat(item.Position));
-            if (d < bestDistance) (best, bestDistance) = (s, d);
-        }
+        int best = PlayerOrders.NearestTaker(world, order, order.Characters, Meitou.Data.Gameplay.Ai.TaskType.Pickup, item.Position,
+            c => c.Inventory is null || !MayPickUp(c, item.Item));
         if (best < 0) return;
         if (walkOnly && world.SystemOf<MovementSystem>() is { } movement)
         {
@@ -307,7 +297,7 @@ public sealed class PickUps : ITaskHandler, IOrderOwner
 
                 // The notice is for the player's own characters (engine choice): an NPC or animal whose goal keeps trying an item it has no
                 // room for (ground food, a weapon while unarmed) would post it at every try (#683).
-                if (c.IsPlayer) world.PostAbout(c, $"{world.ShownName(c, ShownPlace.Notice)}: Not enough room in my inventory");
+                if (c.IsPlayer) Locks.LockSystem.Say(world, c, Loc.Mark("Not enough room in my inventory"));
             }
         }
     }
@@ -320,7 +310,7 @@ public sealed class PickUps : ITaskHandler, IOrderOwner
     static bool Stow(World world, Items.Inventory inventory, Items.ItemInstance item, CharacterCold c, bool fetch)
     {
         // A container holding items never goes into the bag (InventoryCommands.FitsInBag).
-        var bag = Items.InventoryCommands.FitsInBag(item) ? inventory.Backpack?.Contents : null;
+        var bag = Items.InventoryCommands.FitsInBag(item, inventory.Backpack) ? inventory.Backpack?.Contents : null;
 
         // Food fetched to eat (259 Picking up food) goes in even with no bag: a bagless dog eats meat dropped beside it in the original.
         if (Items.InventoryCommands.MainClosed(c))

@@ -126,7 +126,13 @@ public sealed record SavedShopPrice(string Item, int Price)
 /// <param name="Count">How many are still wanted.</param>
 /// <param name="Grade">The quality grade asked for (0 to 5); -1 for any.</param>
 /// <param name="Exact">Whether only that grade counts, not a better one.</param>
-public sealed record SavedShopOrder(string Item, int Price, int Count, sbyte Grade, bool Exact);
+public sealed record SavedShopOrder(string Item, int Price, int Count, sbyte Grade, bool Exact)
+{
+    /// <summary>
+    /// Whether this buy order stays open continuously without decrementing its count (defaults to <see langword="false"/>).
+    /// </summary>
+    public bool Permanent { get; init; }
+}
 
 /// <summary>
 /// Persisted dedicated-server daily property upkeep billing state (<see cref="SaveGame.PropertyUpkeep"/>).
@@ -301,6 +307,7 @@ static class HouseMarketFile
         }
 
         game.PropertyUpkeep = ReadUpkeep(root);
+        if (root.TryGetProperty("projects", out var projects)) game.ClanProjects = projects.GetRawText();
     }
 
     /// <summary>
@@ -435,12 +442,14 @@ static class HouseMarketFile
         var orders = new List<SavedShopOrder>();
         foreach (var entry in Items(item, "orders"))
         {
-            if (Text(entry, "item") is not { Length: > 0 } record || Positive(entry, "price") is not { } price
-                || Positive(entry, "count") is not { } count)
-                continue;
+            bool permanent = Flag(entry, "permanent");
+            if (Text(entry, "item") is not { Length: > 0 } record || Positive(entry, "price") is not { } price) continue;
+
+            int count = Positive(entry, "count") ?? (permanent ? 1 : 0);
+            if (count <= 0) continue;
 
             sbyte grade = Number(entry, "grade") is { } asked ? asked.GetSByte() : (sbyte)-1;
-            orders.Add(new(record, price, count, grade, Flag(entry, "exact")));
+            orders.Add(new(record, price, count, grade, Flag(entry, "exact")) { Permanent = permanent });
         }
 
         return new SavedShopCounter(site, owner, Flag(item, "open"), prices, orders)
@@ -545,7 +554,7 @@ static class HouseMarketFile
     public static bool IsEmpty(SaveGame game) =>
         game.HouseListings.Count == 0 && game.HouseDeeds.Count == 0 && game.HouseReclaims.Count == 0 && game.HousePlots.Count == 0
         && game.HouseLeases.Count == 0 && game.InnRates.Count == 0 && game.InnLinks.Count == 0 && game.InnLeases.Count == 0
-        && game.ShopCounters.Count == 0 && game.PropertyUpkeep is null;
+        && game.ShopCounters.Count == 0 && game.PropertyUpkeep is null && game.ClanProjects is null;
 
     /// <summary>
     /// The sidecar's bytes for <paramref name="game"/>.
@@ -566,6 +575,12 @@ static class HouseMarketFile
             if (game.InnLinks.Count > 0) WriteInnLinks(w, game.InnLinks);
             if (game.InnLeases.Count > 0) WriteInnLeases(w, game.InnLeases);
             if (game.ShopCounters.Count > 0) WriteCounters(w, game.ShopCounters);
+            if (game.ClanProjects is { } projects)
+            {
+                w.WritePropertyName("projects");
+                w.WriteRawValue(projects);
+            }
+
             if (game.PropertyUpkeep is { } upkeep) WriteUpkeep(w, upkeep);
             w.WriteEndObject();
         }
@@ -786,6 +801,7 @@ static class HouseMarketFile
             w.WriteNumber("count", order.Count);
             if (order.Grade >= 0) w.WriteNumber("grade", order.Grade);
             if (order.Exact) w.WriteBoolean("exact", true);
+            if (order.Permanent) w.WriteBoolean("permanent", true);
             w.WriteEndObject();
         }
 

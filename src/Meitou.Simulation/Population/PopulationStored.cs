@@ -58,7 +58,7 @@ public sealed partial class PopulationSystem
         WithheldResidents.Store(squad, stored);
         stored.SquadId = squad.Id;
         stored.Anchor = at;
-        stored.StoredTick = world.Tick;
+        stored.StoredTick = world.ClockTick;
         stored.StoredHours = world.GameHours;
         return at;
     }
@@ -109,8 +109,6 @@ public sealed partial class PopulationSystem
         c.CarriedBy = CharacterId.None;
         c.CarryTarget = CharacterId.None;
         c.LiftTime = -1;
-        c.KnockoutExtra = 0;
-        c.KnockoutMissed = false;
         Crime.CrimeSystem.DropPending(world, slot, c);
         c.Ai = null;
         c.PickingLock = null;

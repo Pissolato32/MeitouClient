@@ -256,12 +256,7 @@ public sealed unsafe partial class ShadowPass
     /// How far (radians) the sun may turn before a cascade is redrawn: a caster 150 units tall shifts its shadow by half a texel; at most 2°, at
     /// least 0.25°.
     /// </summary>
-    static float SunTolerance(ShadowCascade c) => SunTolerance((float)c.Texel);
-
-    /// <summary>
-    /// How far (radians) the sun may turn before a map of <paramref name="texel"/> world units is drawn again in its new direction (see the overload).
-    /// </summary>
-    static float SunTolerance(float texel) => (float)Math.Clamp(0.5 * texel / 150, 0.25 * Math.PI / 180, 2 * Math.PI / 180);
+    static float SunTolerance(ShadowCascade c) => (float)Math.Clamp(0.5 * c.Texel / 150, 0.25 * Math.PI / 180, 2 * Math.PI / 180);
 
     /// <summary>
     /// How many far cascades (1 and up, 1.1 to 1.8 ms each on the swamp) one frame may draw; the other redraws wait, the longest first, and are
@@ -988,6 +983,29 @@ public sealed unsafe partial class ShadowPass
     public const float SunMapRayLength = 28000;
 
     /// <summary>
+    /// The traced sun's depth map: how far (degrees) the sun may turn before each layer is traced in its new direction. Finer than a cascade's
+    /// (<see cref="SunTolerance"/>), which held the light shafts still for seconds and then moved them all at once: they show the shadows of crowns
+    /// hundreds of units up the ray. The widest layer's stays coarser: every turn moves its grid of texels, and distant crowns flicker with it.
+    /// </summary>
+    static readonly float[] SunMapTolerance = [0.05f, 0.05f, 0.2f];
+
+    /// <summary>
+    /// How soon (milliseconds of real time) a layer may turn again, so a fast game speed does not multiply the turns: each traces the whole layer
+    /// anew, which its kept rays otherwise spare.
+    /// </summary>
+    static readonly long[] SunMapTurnEvery = [500, 1000, 4000];
+
+    /// <summary>
+    /// How far (degrees) the sun must have turned for a layer to turn at once, whatever the others do (a skipped hour).
+    /// </summary>
+    const float SunMapLeap = 3;
+
+    /// <summary>
+    /// When each layer last turned (<see cref="Environment.TickCount64"/>).
+    /// </summary>
+    readonly long[] _sunMapTurnedAt = new long[SunMapLayers];
+
+    /// <summary>
     /// The traced sun's depth map, made on the first traced frame.
     /// </summary>
     GpuTexture? _volume;
@@ -1015,8 +1033,29 @@ public sealed unsafe partial class ShadowPass
     long _sunMapFrame;
 
     /// <summary>
-    /// The traced sun's depth map while the sun is traced (a layer per square, R32F: the distance from the plane to the first caster); null
-    /// otherwise.
+    /// The sun map's texture, origin/layer count, per-layer texel sizes, and 3 tile matrices, for compute passes (<see cref="Gi.GiCache"/>)
+    /// that reuse <see cref="TracedVolume"/> in place of secondary sun shadow rays.
+    /// </summary>
+    internal readonly record struct SunMapLookup(
+        GpuTexture Texture, Vector4 Origin, Vector4 Texels, Matrix4x4 Tile0, Matrix4x4 Tile1, Matrix4x4 Tile2);
+
+    /// <summary>
+    /// The last published sun-map lookup parameters, or null when the sun is not traced.
+    /// </summary>
+    SunMapLookup? _sunMapLookup;
+
+    /// <summary>
+    /// Scratch array of this frame's 3 sun-map tile matrices.
+    /// </summary>
+    readonly Matrix4x4[] _sunMapTiles = new Matrix4x4[SunMapLayers];
+
+    /// <summary>
+    /// The traced sun's map and its lookup matrices when active and published this frame, else null.
+    /// </summary>
+    internal SunMapLookup? TracedSunMap => TracedCascades > 0 && _volume is not null && _volumePublished ? _sunMapLookup : null;
+
+    /// <summary>
+    /// The traced sun's depth map (<see cref="RenderTraced"/>), null when not traced.
     /// </summary>
     public GpuTexture? TracedVolume => TracedCascades > 0 ? _volume : null;
 
@@ -1048,7 +1087,7 @@ public sealed unsafe partial class ShadowPass
 
     /// <summary>
     /// Per layer of <see cref="SunMap"/> the basis it is traced in: a layer keeps the one it was last traced in until the sun has turned past its
-    /// texel's tolerance (<see cref="SunTolerance(float)"/>), as a cascade does.
+    /// tolerance (<see cref="SunMapTolerance"/>).
     /// </summary>
     internal (Vector3 Right, Vector3 Up, Vector3 ToSun)[] SunMapBases { get; } = new (Vector3, Vector3, Vector3)[SunMapLayers];
 
@@ -1119,6 +1158,7 @@ public sealed unsafe partial class ShadowPass
         SunMapCache = null;
         _volumeSampled = default;
         _volumePublished = false;
+        _sunMapLookup = null;
         Array.Clear(_sunMapTraced);
     }
 
@@ -1157,6 +1197,8 @@ public sealed unsafe partial class ShadowPass
         Put(ms, slice, new Vector4(SunMapLayers, 0, 0, 1));
         Put(ms, slice + 4, new Vector4(toward, far));
         Put(ms, slice + 8, texels);
+        _sunMapLookup = new SunMapLookup(_volume!, new Vector4(VolumeEye, SunMapLayers), texels,
+            _sunMapTiles[0], _sunMapTiles[1], _sunMapTiles[2]);
         _volumePublished = true;
     }
 
@@ -1169,7 +1211,8 @@ public sealed unsafe partial class ShadowPass
     {
         var forward = Vector3.Normalize(view.Forward);
         uint mask = 0;
-        long frame = _sunMapFrame++;
+        long frame = _sunMapFrame++, now = Environment.TickCount64;
+        bool anyTurned = false;
         for (int l = 0; l < SunMapLayers; l++)
         {
             float half = l == 0 ? 256 : l == 1 ? 1536 : Math.Max(far * 0.6f, 4096);
@@ -1180,10 +1223,12 @@ public sealed unsafe partial class ShadowPass
             bool trace = !SunMapSpread || !kept.Valid || kept.Half != half || l == 0 || (l == 1 ? (frame & 1) == 1 : (frame & 3) == 0);
             if (trace)
             {
-                // Traced again in the basis it was last traced in while the sun has turned less than its texel allows: its texels are snapped along
-                // world axes that turn with the sun, so far from the world's origin a basis turned every frame slid the whole grid (about 2 units a
-                // frame at 50000 units at the game's sun speed) and its rays caught a distant tree's crown at other points every frame.
-                bool turned = !kept.Valid || kept.Half != half || Vector3.Dot(kept.Toward, toward) < MathF.Cos(SunTolerance(texel));
+                // Traced again in the basis it was last traced in while the sun has turned less than the layer's tolerance (as the unit vectors'
+                // distance: a float's cosine cannot tell angles this small): its texels are snapped along world axes that turn with the sun, so far
+                // from the world's origin a basis turned every frame slid the whole grid (about 2 units a frame at 50000 units at the game's sun
+                // speed) and its rays caught a distant tree's crown at other points every frame.
+                bool turned = !kept.Valid || kept.Half != half || Turns(l, Vector3.Distance(kept.Toward, toward) * 180 / MathF.PI, now, anyTurned);
+                if (turned) (_sunMapTurnedAt[l], anyTurned) = (now, true);
                 var (right, up, along) = turned ? (mapRight, mapUp, toward) : (kept.Right, kept.Up, kept.Toward);
                 var centre = view.Eye + forward * half * 0.5f;
                 float alongRight = MathF.Round(Vector3.Dot(centre, right) / texel) * texel;
@@ -1203,11 +1248,20 @@ public sealed unsafe partial class ShadowPass
                 kept.Right.Y / (2 * half), kept.Up.Y / (2 * half), -kept.Toward.Y, 0,
                 kept.Right.Z / (2 * half), kept.Up.Z / (2 * half), -kept.Toward.Z, 0,
                 0.5f - x / (2 * half), 0.5f - y / (2 * half), kept.Plane - Vector3.Dot(view.Eye, kept.Toward), 1);
+            _sunMapTiles[l] = tile;
             Put(data, 16 * (SunMapSlot + l), tile);
         }
 
         return mask;
     }
+
+    /// <summary>
+    /// Whether layer <paramref name="layer"/> turns to a sun <paramref name="degrees"/> away from its own: past its tolerance, once its time since the
+    /// last turn is up and no other layer turned this frame (<paramref name="anyTurned"/>), so two whole layers are never traced in one; at once past
+    /// <see cref="SunMapLeap"/>.
+    /// </summary>
+    bool Turns(int layer, float degrees, long now, bool anyTurned) => degrees > SunMapLeap
+        || (degrees > SunMapTolerance[layer] && !anyTurned && now - _sunMapTurnedAt[layer] >= SunMapTurnEvery[layer]);
 
     /// <summary>
     /// Fills the rest of the traced frame's receiver and Meitou blocks and uploads them.

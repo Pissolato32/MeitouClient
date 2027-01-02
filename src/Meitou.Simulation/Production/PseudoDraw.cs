@@ -32,3 +32,50 @@ sealed record PseudoDraw(string Key, float Demand, bool GetsBattery) : IPowerDra
     /// </summary>
     public float Granted { get; set; }
 }
+
+/// <summary>
+/// Rebuilds one grid's draw list in registration order. Unchanged consumers keep their object, local to this grid across sharing passes.
+/// </summary>
+ref struct PseudoDrawWriter(List<PseudoDraw> draws)
+{
+    /// <summary>
+    /// The next slot to fill.
+    /// </summary>
+    int _count;
+
+    /// <summary>
+    /// Whether a draw was added or replaced while gathering this frame.
+    /// </summary>
+    bool _changed;
+
+    /// <summary>
+    /// Keeps the draw and its grant when its inputs match. ShareOut overwrites every grant when the frame changes.
+    /// </summary>
+    internal void Add(string key, float demand, bool battery)
+    {
+        int index = _count++;
+        if (index == draws.Count)
+        {
+            _changed = true;
+            draws.Add(new PseudoDraw(key, demand, battery));
+            return;
+        }
+
+        var old = draws[index];
+        if (old.Key == key && old.Demand == demand && old.GetsBattery == battery) return;
+
+        _changed = true;
+        draws[index] = new PseudoDraw(key, demand, battery);
+    }
+
+    /// <summary>
+    /// Drops vanished consumers and reports any difference from the previous frame.
+    /// </summary>
+    internal readonly bool Finish()
+    {
+        if (_count == draws.Count) return _changed;
+
+        draws.RemoveRange(_count, draws.Count - _count);
+        return true;
+    }
+}

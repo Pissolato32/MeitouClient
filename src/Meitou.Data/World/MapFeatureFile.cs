@@ -81,6 +81,16 @@ public sealed class MapFeatureFile
     public IReadOnlyList<MapFeature> In(ZoneCoordinate zone) => zone.IsInsideGrid && Zones.Count > 0 ? Zones[IndexOf(zone)] : [];
 
     /// <summary>
+    /// The unedited base features of <paramref name="zone"/> before any session or save overrides (used by the level editor's REVERT).
+    /// </summary>
+    public IReadOnlyList<MapFeature> OriginalIn(ZoneCoordinate zone)
+    {
+        if (!zone.IsInsideGrid || Zones.Count == 0) return [];
+
+        lock (_before) return _before.TryGetValue(zone, out var original) ? original : Zones[IndexOf(zone)];
+    }
+
+    /// <summary>
     /// Gives <paramref name="zone"/> another list of features (the level editor's edit). A list handed out before stays as it was, so a worker
     /// reading it is not disturbed.
     /// </summary>
@@ -114,6 +124,19 @@ public sealed class MapFeatureFile
     }
 
     /// <summary>
+    /// The file on disk was written since it was read, as <paramref name="saved"/> (<see cref="Write()"/>): an edit taken back gives its zone what
+    /// the file has now.
+    /// </summary>
+    public void Rebase(byte[] saved)
+    {
+        var read = Read(saved);
+        lock (_before)
+        {
+            foreach (var zone in _before.Keys.ToList()) _before[zone] = [.. read.In(zone)];
+        }
+    }
+
+    /// <summary>
     /// Whether a zone was edited.
     /// </summary>
     public bool Edited
@@ -125,6 +148,33 @@ public sealed class MapFeatureFile
     /// The whole file with the edits, as the game reads and writes it (<c>FUN_14039b740</c>).
     /// </summary>
     public byte[] Write() => Write(_ => true);
+
+    /// <summary>
+    /// The edits over another file of the same form, <paramref name="earlier"/> (null: none): what a mod has beside them, in an edited zone too,
+    /// stays there. The whole file with the edits (<see cref="Write()"/>) when there is no other or it cannot be read.
+    /// </summary>
+    public byte[] WriteOver(byte[]? earlier)
+    {
+        if (earlier is null || Read(earlier) is not { Zones.Count: > 0 } file) return Write();
+
+        lock (_before)
+        {
+            foreach (var (zone, original) in _before) file.Set(zone, Merge(original, Zones[IndexOf(zone)], [.. file.In(zone)]));
+        }
+
+        return file.Write();
+    }
+
+    /// <summary>
+    /// A zone's features of another file (<paramref name="earlier"/>) with the change from <paramref name="original"/> to <paramref name="edited"/>:
+    /// without those taken away, with those that came.
+    /// </summary>
+    static IEnumerable<MapFeature> Merge(List<MapFeature> original, List<MapFeature> edited, List<MapFeature> earlier)
+    {
+        var kept = earlier.Where(f => !original.Contains(f) || edited.Contains(f));
+        var came = edited.Where(f => !original.Contains(f) && !earlier.Contains(f));
+        return kept.Concat(came);
+    }
 
     /// <summary>
     /// The edited zones alone in the file's own form (the other zones have no block): what a game save holds (<see cref="Apply"/> reads it).
@@ -151,6 +201,111 @@ public sealed class MapFeatureFile
         }
 
         return zones;
+    }
+
+    /// <summary>
+    /// Synchronizes this file's edited zones to match <paramref name="edits"/> (restoring any previously edited zone absent from
+    /// <paramref name="edits"/> and applying any zone whose list differs). Returns only the zones whose contents actually changed.
+    /// </summary>
+    public IReadOnlyList<ZoneCoordinate> SyncEdits(IReadOnlyList<MapFeatureZoneEdit> edits)
+    {
+        var desired = new Dictionary<ZoneCoordinate, IReadOnlyList<MapFeature>>(edits.Count);
+        foreach (var edit in edits)
+            if (edit.Zone.IsInsideGrid) desired[edit.Zone] = edit.Features;
+
+        var changed = new List<ZoneCoordinate>();
+        lock (_before)
+        {
+            var removed = new List<ZoneCoordinate>();
+            foreach (var (zone, original) in _before)
+            {
+                if (desired.ContainsKey(zone)) continue;
+
+                int index = IndexOf(zone);
+                if (!ListEqual(Zones[index], original)) changed.Add(zone);
+                Zones[index] = original;
+                removed.Add(zone);
+            }
+
+            foreach (var zone in removed) _before.Remove(zone);
+
+            foreach (var (zone, features) in desired)
+            {
+                while (Zones.Count < WorldLayout.ZoneCount * WorldLayout.ZoneCount) Zones.Add([]);
+
+                int index = IndexOf(zone);
+                _before.TryAdd(zone, Zones[index]);
+                if (ListEqual(Zones[index], features)) continue;
+
+                Zones[index] = [.. features];
+                changed.Add(zone);
+            }
+        }
+
+        return changed;
+    }
+
+    /// <summary>
+    /// Whether two feature lists hold the same placements in the same order.
+    /// </summary>
+    static bool ListEqual(IReadOnlyList<MapFeature> a, IReadOnlyList<MapFeature> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+            if (a[i] != b[i]) return false;
+
+        return true;
+    }
+
+    /// <summary>
+    /// Writes only <paramref name="zones"/> in the file's own <c>MF01</c> binary form (all other zones have no block): what a game save holds
+    /// (<see cref="ReadZones"/> reads it back).
+    /// </summary>
+    public static byte[] WriteZones(IReadOnlyList<MapFeatureZoneEdit> zones)
+    {
+        int count = WorldLayout.ZoneCount * WorldLayout.ZoneCount;
+        var table = new byte[8 + 8 * count];
+        Magic.CopyTo(table, 0);
+        BinaryPrimitives.WriteInt32LittleEndian(table.AsSpan(4), count);
+
+        using var blocks = new MemoryStream();
+        using var writer = new BinaryWriter(blocks);
+        foreach (var edit in zones)
+        {
+            if (!edit.Zone.IsInsideGrid) continue;
+
+            int index = IndexOf(edit.Zone);
+            int start = (int)blocks.Position;
+            WriteBlock(writer, edit.Features);
+            BinaryPrimitives.WriteInt32LittleEndian(table.AsSpan(8 + 8 * index), table.Length + start);
+            BinaryPrimitives.WriteInt32LittleEndian(table.AsSpan(12 + 8 * index), (int)blocks.Position - start);
+        }
+
+        return [.. table, .. blocks.ToArray()];
+    }
+
+    /// <summary>
+    /// Reads the edited zones of an <c>MF01</c> edits file (<see cref="WriteZones"/> or <see cref="WriteEdits"/>); null when the header is invalid.
+    /// </summary>
+    public static IReadOnlyList<MapFeatureZoneEdit>? ReadZones(byte[] data)
+    {
+        int count = WorldLayout.ZoneCount * WorldLayout.ZoneCount;
+        if (data.Length < 8 || !data.AsSpan(0, 4).SequenceEqual(Magic)) return null;
+        if (BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4)) != count || 8 + 8L * count > data.Length) return null;
+
+        var edits = new List<MapFeatureZoneEdit>();
+        for (int i = 0; i < count; i++)
+        {
+            uint offset = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(8 + 8 * i));
+            if (offset == 0 || offset >= data.Length) continue;
+
+            var zone = ZoneOf(i);
+            var list = new List<MapFeature>();
+            ReadBlock(data.AsSpan((int)offset), zone, list);
+            edits.Add(new MapFeatureZoneEdit(zone, list));
+        }
+
+        return edits;
     }
 
     /// <summary>
@@ -187,7 +342,7 @@ public sealed class MapFeatureFile
     /// <summary>
     /// One zone's block, as <see cref="ReadBlock"/> reads it.
     /// </summary>
-    static void WriteBlock(BinaryWriter writer, List<MapFeature> features)
+    static void WriteBlock(BinaryWriter writer, IReadOnlyList<MapFeature> features)
     {
         writer.Write(features.Count);
         foreach (var f in features)
@@ -279,3 +434,9 @@ public sealed class MapFeatureFile
 /// <param name="Position">World position; Y is absolute.</param>
 /// <param name="Rotation">Stored w, x, y, z (assumed, like FCS instances; the w-first order is Observed from unit-length values).</param>
 public sealed record MapFeature(string StringId, Vector3 Position, Vector3 Scale, Quaternion Rotation);
+
+/// <summary>
+/// One zone's complete list of map features replacing the base <c>features.dat</c> block (replicated across multiplayer and saved in
+/// <c>meitou-level-edits/features.dat</c>).
+/// </summary>
+public sealed record MapFeatureZoneEdit(ZoneCoordinate Zone, IReadOnlyList<MapFeature> Features);

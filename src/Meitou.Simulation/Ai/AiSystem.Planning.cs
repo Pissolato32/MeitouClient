@@ -284,7 +284,7 @@ public sealed partial class AiSystem
         /// Plans a goal; true (and the plan in <see cref="AiMind.Plan"/>) when it has one whose first step the engine carries out; a failed plan leaves
         /// the mind's plan as it was. A goal without a TaskData row is its own plan; one whose list A already holds is left out when its class's
         /// finished test agrees (the scorer's done test), but for the <paramref name="current"/> goal, which the scorer does not test. With
-        /// <paramref name="keepBody"/> a plan that begins by putting the carried body down (69) fails (<see cref="TierRungs.KeepsLeader"/>).
+        /// <paramref name="keepBody"/> a plan that begins by putting the carried body down (69) fails (<see cref="TierRungs.KeepsBody"/>).
         /// </summary>
         public bool TryPlan(AiGoal goal, float desire, bool current = false, bool keepBody = false)
         {
@@ -590,7 +590,14 @@ public sealed partial class AiSystem
             if (!TownExit.HasGates(_world, _system.Data, town))
                 return Vector2.DistanceSquared(here, placed.Centre) < placed.Radius * TownShare * (placed.Radius * TownShare);
 
-            var outside = TownExit.Of(_world, _system.Data, _system._locks?.Regions, town, _gateFunctions);
+            var outside = _world.RaidGateFix && MissionFormation.Runs(_board, _system.PlatoonOf(_world, _mind.Squad))
+                && _board.WarPoint is { } warPoint
+                ? warPoint
+                : TownExit.Of(_world, _system.Data, _system._locks?.Regions, town, _gateFunctions);
+            if (_world.RaidGateFix && town.PlayerTown > 0 && _system._locks?.Regions is { } regions && regions.CodeAt(Me.Position) > 0
+                && !TownExit.InsideWalls(_world, regions, outside))
+                return false;
+
             return Vector2.DistanceSquared(here, outside) < GatesReach * GatesReach;
         }
 
@@ -1081,17 +1088,10 @@ public sealed partial class AiSystem
         }
 
         /// <summary>
-        /// Whether the bound character is at its claimed pretended piece (a workstation or training dummy): within the piece's reach of its marker,
-        /// on the marker's floor, the reach <c>AiSystem.AtPiece</c> uses (docs/game/ai-tasks.md "Town goals").
+        /// Whether the bound character is at its claimed pretended piece (a workstation or training dummy): the test the act-out uses
+        /// (<see cref="ReachesPiece"/>, docs/game/ai-tasks.md "Town goals").
         /// </summary>
-        bool AtPretendedSeat(Data.World.HomeSpot piece)
-        {
-            var p = Me.Position;
-            var marker = _system._work.PieceMarkerOf(piece, p, _world.Walkability);
-            float reach = _system._work.PieceRangeOf(piece);
-            return MathF.Abs(p.Y - marker.Y) < Construction.SiteReach.HeightLimit(false, piece.Piece is not null)
-                && AtWork(in Me, marker, reach);
-        }
+        bool AtPretendedSeat(Data.World.HomeSpot piece) => _system.ReachesPiece(_world, in Me, piece);
 
         /// <summary>
         /// A spot as the act-out walks to it: one on a floor over a hole furniture cuts is at the nearest floor point (<see cref="GoToSpot"/>).
