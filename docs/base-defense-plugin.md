@@ -1,7 +1,9 @@
 # VZN Base Defense — design
 
-Status: design + plugin skeleton (not deployed). Production and the
-2026-12-31 wipe are untouched by this change.
+Status: bounty integration implemented and lab-tested against 0.63.0
+(isolated container, bots; production untouched). Standing guards are
+still design only. Nothing ships to production without explicit approval;
+clients never install anything (`serverOnly: true`, apiVersion 11).
 
 Two server-only features for player outposts, expanding mechanics that
 already exist instead of inventing parallel systems:
@@ -13,41 +15,70 @@ bounty when a police witness of a faction with a legal system sees the
 crime. A player outpost has no police, so a Shek or Holy Nation squad
 that attacks the owner's characters at home carries no bounty.
 
-Expansion: a server-only plugin observes resolved combat hits
-(`ICombatHitObserver`, apiVersion 11). When an NPC attacker lands a hit
-on a player-clan character inside that clan's outpost radius, the plugin
-queues a bounty through the public mod API
+Implementation (`infra-vzn/plugins/VznBaseDefense/`): the plugin's
+`ICombatHitObserver` only queues resolved hits; its `SlowWorld` (serial
+phase) resolves attacker/victim, checks the victim is a player-clan
+character inside that clan's own outpost radius (`World.Buildings.Towns`,
+owner + radius, twins excluded), applies `BaseDefenseRules`, debits the
+base owner's clan treasury and books through the public API
 `CrimeSystem.AssignBounty(world, attacker, faction, amount)`, so the
 existing ledger, expiry, cage handover, desk claim and bounty-hunter
-reactions all apply unchanged — including against big factions such as
-Shek Kingdom and Holy Nation.
+reactions all apply unchanged.
 
-Anti-exploit rules (see `BaseDefenseRules`):
+Booking faction: a player clan has no booking faction of its own
+(`CrimeFactions.BookingOf` returns the null key, and `AssignBounty`
+refuses it), so the bounty is booked under the attacker faction's
+booking faction when it has one (Shek Kingdom / Holy Nation / United
+Cities aggressors book under their own law), else under the first
+faction that books bounties. The native payout to a claimant is offset
+by the owner's treasury debit, so no cats are minted net (zero-sum).
+
+Anti-exploit rules (see `BaseDefenseRules`, mirror-tested in
+`infra-vzn/tests/test_base_defense_rules.py`):
 
 - The bounty is funded by the base owner's clan treasury, not minted by
   the system: provoking attacks cannot farm cats (zero-sum).
-- One booking per attacker per cooldown window; daily cap per outpost.
-- Amount scales with the attacker's combat stats, clamped to a floor
-  (Assault-equivalent 500) and a ceiling, so late-game aggressors are
-  worth capturing and weak ones are not a farm.
-- No booking during declared war / official raids (raid scaling already
-  prices those), and never for player attackers (PvP has its own rules).
+- One booking per attacker per cooldown window (~30 game-minutes);
+  daily cap per outpost (50,000 cats per game day).
+- Amount scales with the attacker's combat stat sum (40 cats/point),
+  clamped to a floor (Assault-equivalent 500) and a ceiling (25,000).
+- No booking during declared war (`WarRegistry.FindBetween`), and never
+  for player attackers (PvP has its own rules). Official-raid exclusion
+  is not yet wired: raid campaigns are not exposed to the plugin through
+  a public query, so a raid aggressor can currently be booked like any
+  other NPC aggressor (bounded by cooldown + daily cap + owner funding).
+- Cooldown/daily state persists via `IModSaveData` and is hashed via
+  `IStateHashed`. Note attacker identity is slot+generation, which
+  changes across save loads, so cooldowns reset on reload (daily cap,
+  keyed by outpost number and game day, survives).
 
-Open integration points, to confirm in lab against 0.61 assemblies:
-resolving a character's clan and outpost ownership/radius from the
-observer, debiting the clan treasury, and queueing the assignment for a
-serial phase (observers must not mutate world state inline).
+Build (reproducible): extract `Meitou.Core.dll`, `Meitou.Data.dll`,
+`Meitou.Simulation.dll`, `MeitouClient.dll` from the exact server image
+under test into a `refs/` folder, then
+`dotnet build -c Release -p:MeitouRefs=/path/to/refs` in
+`infra-vzn/plugins/VznBaseDefense/` (see the csproj). Install by copying
+`VznBaseDefense.dll` + `meitou.json` to
+`<data>/plugins/VznBaseDefense/` on the server.
+
+Lab validation (0.63.0, isolated internal network, 2 bots, world new):
+plugin loads as `[serverOnly]`; a bot outpost was built, funded, and
+attacked by spawned hostile NPCs inside its radius; bounties were booked
+(3,880 / 3,600 / 1,120 cats) with matching owner-treasury debits and
+`CrimeEventKind.Booked` observer events. Expiry follows the native rule
+(0.04 game-hours per cat, permanent from 10,000) and payment the native
+desk/cage flow (`IBountyPaymentObserver` is wired for observability);
+both are engine mechanics, not plugin code.
 
 ## 2. Fixed outpost guards without temporary mercenaries
 
-Today the only option is the vanilla temporary contract
-(`Contract_DefendPlayerBase`). This feature replaces the temporary
-contract with a standing guard detachment per outpost:
+Design only, not implemented. Today the only option is the vanilla
+temporary contract (`Contract_DefendPlayerBase`). This feature replaces
+the temporary contract with a standing guard detachment per outpost:
 
 - Guard count by outpost tier (2/4/6/8), modest equipment, slow respawn.
-- Paid as daily upkeep from the clan treasury — not free. Free permanent
-  guards would break raids/PvP and remove an economy drain; upkeep keeps
-  the drain and scales with base size.
+- Paid as daily upkeep from the clan treasury (250 cats/guard/day) —
+  not free. Free permanent guards would break raids/PvP and remove an
+  economy drain; upkeep keeps the drain and scales with base size.
 - Guards hold posts (gate/turret), do not attack allies/visitors, and
   freeze with the clan offline like other clan members.
 - If upkeep cannot be paid, guards desert (despawn) instead of going
@@ -60,9 +91,9 @@ detachment across saves (`IModSaveData`), and interaction with
 
 ## Rollout
 
-1. Lab only: build against the current release assemblies, run in an
-   isolated container with bots, verify bounty booking and guard upkeep.
-2. Feature 1 first (smaller surface), measure one week.
+1. Lab only: done for feature 1 against 0.63.0 (above).
+2. Feature 1 first (smaller surface), measure one week — only with
+   explicit approval to deploy to production.
 3. Feature 2 only with the upkeep design approved and guard caps tuned
    from lab raid tests.
 4. Nothing ships to production without explicit approval; clients never
