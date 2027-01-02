@@ -87,7 +87,7 @@ public sealed class Platoon
     public long Money { get => Purse.Money; set => Purse = Purse with { Money = value }; }
 
     /// <summary>
-    /// The unloaded balance and its shopping day, transferred together to the active squad.
+    /// The unloaded balance and daily checks, transferred together to the active squad.
     /// </summary>
     internal SquadPurse Purse { get; set; }
     /// <summary>
@@ -167,8 +167,8 @@ public sealed class Platoon
     /// </summary>
     public bool MovedOut { get; set; }
     /// <summary>
-    /// A save's wild platoon (a nest's or a homeless one, <see cref="Origin"/> -1): it never travels and counts against its wild site, not a town's
-    /// pool.
+    /// A save's wild platoon (a nest's or a homeless one, <see cref="Origin"/> -1): it travels only for a code mod and counts against its
+    /// wild site, not a town's pool; one a code mod drafted (<see cref="ModDrafted"/>) counts against neither.
     /// </summary>
     public bool Wild => Saved?.Wild is not null;
     /// <summary>
@@ -187,6 +187,11 @@ public sealed class Platoon
     /// </summary>
     public bool AwaitsLeave { get; set; }
     /// <summary>
+    /// A regenerating platoon whose survivors are kept (<see cref="World.RegenerateMembersOnlyFix"/>): after its squad enters the world, only its
+    /// missing members are spawned into it. Not saved.
+    /// </summary>
+    internal bool TopUp { get; set; }
+    /// <summary>
     /// A save's town squad the game never made (<see cref="Saving.SaveLoader"/> "unmade": no file, <c>never been activated</c>, a <c>char count</c>
     /// and a home building): a stand-in made from its template when it activates (<c>FUN_1404ffad0</c>), into this same platoon: it then keeps the
     /// save's record (<see cref="Saved"/>, no members) and holds its squad as a population's own (<see cref="Stored"/>), and this is cleared. Not
@@ -198,6 +203,20 @@ public sealed class Platoon
     /// the campaign off screen toward <see cref="CampaignGoal"/>, out of the roaming pools; loaded, its members act out its phase package's goals.
     /// </summary>
     public CampaignInstance? Campaign { get; set; }
+    /// <summary>
+    /// The human faction whose world states its squad was planned with, when it was made for a campaign against that faction; -1 for any other
+    /// platoon, one a campaign drafted too, whose squad is made by the shared states. Saved with the campaign's platoons
+    /// (<see cref="Saving.WarSave"/>).
+    /// </summary>
+    public int PlannedAgainst { get; set; } = -1;
+    /// <summary>
+    /// Created to fill a server raid's ranks, eligible for retirement after release.
+    /// </summary>
+    internal bool RaidReinforcement { get; set; }
+    /// <summary>
+    /// Game hour the squad left its campaign. Negative until first release.
+    /// </summary>
+    internal double RaidReleaseHour { get; set; } = -1;
     /// <summary>
     /// The platoon's intact flag (+0x100, <c>FUN_1407ac7b0</c>): the squad-intact rule, refreshed while loaded and kept as it was at unload; saved as
     /// <c>intact</c> (<b>Verified</b>, <c>FUN_1407ed0f0</c>). Hashed while false.
@@ -260,6 +279,11 @@ public sealed class Platoon
     /// </summary>
     public bool SlaveCreated { get; set; }
     /// <summary>
+    /// Created by a code mod's split (<c>PopulationSystem.SplitUnloadedPlatoon</c>, saved as <c>meitou mod split</c>): non-regenerating without being
+    /// mistaken for a child <see cref="SlaveCreated"/> platoon on load.
+    /// </summary>
+    internal bool ModSplit { get; set; }
+    /// <summary>
     /// The non-pinned master platoon whose stand-in this slave platoon follows off screen (-1: none). Cleared when the master is gone or no living
     /// member obeys it.
     /// </summary>
@@ -270,6 +294,12 @@ public sealed class Platoon
     /// refuses one (<c>PopulationSystem</c> town overrides); a save writes it as the platoon's <c>basetown</c>.
     /// </summary>
     public string? BaseTown { get; set; }
+    /// <summary>
+    /// A code mod claimed its town with residents made afresh while the platoon was in the world, away from home (<c>PopulationSystem.ClaimTown</c>):
+    /// the town makes others in its place, so it goes instead of coming back once it left the world, as one of an older version of its town does
+    /// (<see cref="BaseTown"/>, which the claim leaves as it is). Saved (<c>meitou superseded</c>).
+    /// </summary>
+    internal bool Superseded { get; set; }
     /// <summary>
     /// A code mod moved it to its town (<c>PopulationSystem.RehomePlatoon</c>, engine API): it stays there as a guest, not one of the town's own
     /// residents, so the town still makes its residents, and a later change of the town's version leaves it where it is. Saved (<c>meitou guest</c>).
@@ -298,6 +328,17 @@ public sealed class Platoon
     /// The goal <see cref="Route"/> was worked out for.
     /// </summary>
     public Vector2? RouteGoal { get; set; }
+
+    /// <summary>
+    /// Forgets the off-screen route, so the next step off screen works one out from where the platoon stands then.
+    /// </summary>
+    internal void DropRoute()
+    {
+        RouteGoal = null;
+        Route = null;
+        RouteStep = 0;
+    }
+
     /// <summary>
     /// A code mod moves it off screen (<c>PopulationSystem.HoldPlatoon</c>, engine API): the population gives it no trips and moves no stand-in of
     /// it (the mod's <see cref="ModGoal"/> does); loaded, its members run their package's full minds as any platoon's. It still loads, unloads and
@@ -344,9 +385,15 @@ public sealed class Platoon
     internal bool ToldLoaded { get; set; }
     /// <summary>
     /// Made by a code mod (<c>PopulationSystem.SpawnPlatoon</c>): kept off screen whatever the keep switches say, saved also before it first loads,
-    /// and a roaming platoon again after a load (saved as <see cref="Saving.ModPlatoonSave.SpawnKey"/>).
+    /// and a roaming platoon again after a load (saved as <see cref="Saving.ModPlatoonSave.SpawnKey"/>). Set too on a homeless squad a code mod
+    /// drafted (<see cref="ModDrafted"/>), which a load brings back as a homeless one.
     /// </summary>
     public bool ModSpawned { get; set; }
+    /// <summary>
+    /// A homeless squad a code mod drafted (<c>PopulationSystem.DraftSquad</c>), told from a mod's spawn, which always has a home town, by having
+    /// none. Off screen it goes only where a mod sends it or, hired and let go, after its employer, and its characters go along through a save.
+    /// </summary>
+    internal bool ModDrafted => ModSpawned && Origin < 0;
     /// <summary>
     /// The most members a code mod's spawn may have (<c>PopulationSystem.SpawnPlatoon</c>'s <c>maxMembers</c>; 0: the template's full plan): its
     /// plan is cut to it whenever its squad is made (<see cref="Factions.SquadPlan.Capped"/>). Saved as <see cref="Saving.ModPlatoonSave.CapKey"/>
@@ -428,7 +475,7 @@ public sealed class StoredSquad
     /// </summary>
     public Vector2 Anchor { get; set; }
     /// <summary>
-    /// The tick the members were stored at (see <see cref="Anchor"/>).
+    /// The <see cref="World.ClockTick"/> the members were stored at (see <see cref="Anchor"/>).
     /// </summary>
     public long StoredTick { get; set; }
     /// <summary>
@@ -659,7 +706,15 @@ public sealed class PlatoonRegistry
             h.Add(p.SquadId);
             h.Add(p.UnloadAtTick);
             if (p.Held) h.Add(0x48656C64);   // only when held, so worlds without code mods hash as before
+            if (p.Superseded) h.Add(0x53757065);   // only after a code mod's claim, so worlds without one hash as before
             if (p.Guest) h.Add(0x47756573);   // only for a guest, so worlds without town overrides hash as before
+
+            if (p.RaidReinforcement)
+            {
+                h.Add(0x52616964);
+                h.Add(p.RaidReleaseHour);
+            }
+
             HashMod(ref h, p);
             if (p.Job != Ai.PlatoonJob.None || p.Point is not null)
             {
@@ -686,10 +741,12 @@ public sealed class PlatoonRegistry
                 h.Add(stored.Anchor);
                 h.Add(stored.Pinned);
             }
+            if (p.Saved?.PatrolOrigin is { } origin) h.Add(origin);
             if (!p.IntactFlag) h.Add(0x496E7463);   // likewise while not intact
             if (p.MovedOut) h.Add(0x4D764F74);   // only once its house was bought, so worlds without a sale hash as before
             if (p.Persistent) h.Add(0x50657273);   // only a split-off prisoner's, likewise
             if (!p.CanRegenerate) h.Add(0x4E6F5267);   // only when cleared, so worlds without slave or prisoner platoons hash as before
+            if (p.ModSplit) h.Add(0x4D53706C);   // only when split by a code mod, likewise
             if (p.SlaveCreated) h.Add(0x536C7650);
             if (p.MasterPlatoon >= 0) h.Add(p.MasterPlatoon);
             if (p.Dead) h.Add(0x44656164);   // only once declared dead, so worlds without one hash as before
@@ -701,6 +758,7 @@ public sealed class PlatoonRegistry
                 h.Add(campaign.Id);
                 h.Add(p.CampaignGoal ?? default);
             }
+            if (p.PlannedAgainst >= 0) h.Add(p.PlannedAgainst);   // only a squad made against a human faction, likewise
             if (p.Saved is { } saved)
             {
                 // Only for a save's platoons, so worlds without them hash as before.

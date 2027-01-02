@@ -38,50 +38,59 @@ public sealed partial class CarrySystem
     int FindForage(World world, int i, HashSet<int> taken, List<int>? candidates)
     {
         var table = world.Characters;
-        var next = table.Next;
         var cold = table.Cold(i)!;
         if (cold.SquadId >= 0 && world.Squads.Find(cold.SquadId) is { } squad && CharacterFacts.SquadFighting(table, squad)) return -1;
-        float range = AggroSystem.RangeOf(cold, Settings.Sight), best2 = range * range;
+
+        float range = AggroSystem.RangeOf(cold, Settings.Sight);
+        float best2 = range * range;
         int best = -1;
-        var at = new Vector2(next[i].Position.X, next[i].Position.Z);
+        var origin = table.Next[i].Position;
+        var at = new Vector2(origin.X, origin.Z);
         var memory = world.SystemOf<Dialogue.DialogueSystem>()?.Memory;
+
+        void Consider(int s)
+        {
+            if (s == i) return;
+
+            var position = table.Next[s].Position;
+            float d2 = Vector2.DistanceSquared(at, new Vector2(position.X, position.Z));
+            if (!(d2 <= best2 && (best < 0 || d2 < best2))) return;
+
+            if (table.Cold(s) is not { } animal || !Forageable(world, memory, i, cold, s, animal)) return;
+
+            // The give-up list (AITaskSytem::isPathImpossible, FUN_1408ce3a0).
+            if (PursuitSystem.PathImpossible(cold, table.IdOf(s), world.Tick)) return;
+            if (Storable(world, cold, origin, animal) is null) return;
+
+            best = s;
+            best2 = d2;
+        }
+
         if (candidates is not null)
         {
-            for (int k = 0; k < candidates.Count; k++)
-            {
-                int s = candidates[k];
-                if (s == i || table.Cold(s) is not { } animal || !Forageable(world, memory, i, cold, s, animal)) continue;
-                if (PursuitSystem.PathImpossible(cold, table.IdOf(s), world.Tick)) continue;
-                float d2 = Vector2.DistanceSquared(at, new Vector2(next[s].Position.X, next[s].Position.Z));
-                if (d2 <= best2 && (best < 0 || d2 < best2) && Storable(world, cold, next[i].Position, animal) is not null)
-                {
-                    best = s;
-                    best2 = d2;
-                }
-            }
-
-            return best;
+            foreach (int s in candidates) Consider(s);
         }
-
-        for (int s = 0; s < table.HighWater; s++)
+        else
         {
-            if (s == i || !next[s].Alive || taken.Contains(s) || table.Cold(s) is not { } animal) continue;
-            if (!(animal.Fighter?.IsAnimal ?? animal.Appearance?.Animal is not null) || !CanBeLooted(animal) || !animal.CarriedBy.IsNone
-                || animal.InSomething != Locks.HeldState.None || !animal.Inventory!.All().Any() || !Forageable(world, memory, i, cold, s, animal))
-            {
-                continue;
-            }
-            // the give-up list (AITaskSytem::isPathImpossible, FUN_1408ce3a0)
-            if (PursuitSystem.PathImpossible(cold, table.IdOf(s), world.Tick)) continue;
-            float d2 = Vector2.DistanceSquared(at, new Vector2(next[s].Position.X, next[s].Position.Z));
-            if (d2 <= best2 && (best < 0 || d2 < best2) && Storable(world, cold, next[i].Position, animal) is not null)
-            {
-                best = s;
-                best2 = d2;
-            }
+            foreach (int s in ForageSlots(table))
+                if (ForageBody(table, taken, s)) Consider(s);
         }
+
         return best;
     }
+
+    /// <summary>
+    /// An animal being carried cannot be foraged. All other lootable bodies are down, including those playing dead, which stay unconscious.
+    /// </summary>
+    static ColdBitSlots ForageSlots(CharacterTable table) => table.AnyBitSlots(ColdColumn.Posture, (byte)PostureBits.Incapacitated);
+
+    /// <summary>
+    /// The part of the foraging check common to all looters. Even an item nested in a bag requires a top-level item in the inventory.
+    /// </summary>
+    static bool ForageBody(CharacterTable table, HashSet<int> taken, int slot) =>
+        table.Next[slot].Alive && !taken.Contains(slot)
+        && table.Cold(slot) is { CarriedBy.IsNone: true, InSomething: Locks.HeldState.None, Inventory.Items.Count: > 0 } animal
+        && (animal.Fighter?.IsAnimal ?? animal.Appearance?.Animal is not null) && CanBeLooted(animal);
 
     /// <summary>
     /// Collects all alive, uncarried, lootable animal slots with non-empty inventories not in <paramref name="taken"/> in ascending slot order.
@@ -89,16 +98,8 @@ public sealed partial class CarrySystem
     internal static void CollectForageBodies(CharacterTable table, HashSet<int> taken, List<int> bodies)
     {
         bodies.Clear();
-        var next = table.Next;
-        for (int s = 0; s < table.HighWater; s++)
-        {
-            if (!next[s].Alive || taken.Contains(s) || table.Cold(s) is not { } animal) continue;
-            if (!(animal.Fighter?.IsAnimal ?? animal.Appearance?.Animal is not null) || !CanBeLooted(animal) || !animal.CarriedBy.IsNone
-                || animal.InSomething != Locks.HeldState.None || !animal.Inventory!.All().Any())
-                continue;
-
-            bodies.Add(s);
-        }
+        foreach (int s in ForageSlots(table))
+            if (ForageBody(table, taken, s)) bodies.Add(s);
     }
 
     /// <summary>
@@ -175,7 +176,7 @@ public sealed partial class CarrySystem
             for (int k = 0; k < stores.Count; k++)
             {
                 var m = stores[k];
-                if (m.Data.IsStorageBuilding && m.Data.Accepts(item.Record, item.Type)
+                if (m.Data.IsStorageBuilding && Production.ProductionSystem.Keeps(m, item)
                     && Vector3.DistanceSquared(m.Position, at) <= Construction.ConstructionSystem.SourceRangeSquared
                     && world.Buildings.Find(m.Site) is { Complete: true } site && site.Owner == forager.Faction
                     && world.StorageAllows(forager, m.Site, StorageUse.Put, item.Record))
@@ -234,16 +235,30 @@ public sealed partial class CarrySystem
     }
 
     /// <summary>
-    /// Whom a rescuer's rescue job takes in (the character finder <c>FUN_1408cd2d0</c>, <b>Verified</b>): the sensed entries tagged ALLY (the looker
-    /// does not regard them as enemies and <see cref="Friendly"/> holds: its own or an allied faction), and for a player character also, unless
-    /// <see cref="SquadAi.Rescue"/> (the global +0x112; the rescuer's squad's own options when a mod set them,
-    /// <see cref="SquadAiRules.For"/>) is on, its own faction only. A player character's rescue AI never automatically picks up another human
-    /// faction's character (even when allied or in a coalition). An NPC rescuer has no faction test, so allied factions' bodies count for it without
-    /// the option.
+    /// Whom a rescuer's rescue job takes in (the character finder <c>FUN_1408cd2d0</c>, <b>Verified</b>): the sensed entries tagged ALLY
+    /// (<see cref="TakenForAlly"/>), and for a player character also, unless <see cref="SquadAi.Rescue"/> (the global +0x112; the rescuer's squad's
+    /// own options when a mod set them, <see cref="SquadAiRules.For"/>) is on, its own faction only. A player character's rescue AI never
+    /// automatically picks up another human faction's character (even when allied or in a coalition). An NPC rescuer has no faction test, so allied
+    /// factions' bodies count for it without the option.
     /// </summary>
-    bool Rescues(World world, CharacterCold rescuer, CharacterCold body) =>
+    bool Rescues(World world, int slot, CharacterCold rescuer, int bodySlot, CharacterCold body) =>
         body.Faction == rescuer.Faction
-        || (!rescuer.IsPlayer || !body.IsPlayer && (SquadAiRules.For(world, rescuer) & SquadAi.Rescue) != 0) && Friendly(rescuer, body);
+        || (!rescuer.IsPlayer || !body.IsPlayer && (SquadAiRules.For(world, rescuer) & SquadAi.Rescue) != 0)
+            && TakenForAlly(world, slot, rescuer, bodySlot, body);
+
+    /// <summary>
+    /// What tags a sensed character ALLY (<c>FUN_1408580d0</c>, <b>Verified</b>): the looker does not take it for an enemy (slot 125) and regards it
+    /// as friendly (slot 126), both with the squad memory and a working disguise. So one of an allied faction that the rescuer's squad fought is
+    /// left where it lies: goal 106, which reads the same memory, would lay it in no bed, and its rescuer would carry it for good. In a world with no
+    /// dialogue system the factions alone decide (<see cref="Friendly"/>).
+    /// </summary>
+    bool TakenForAlly(World world, int slot, CharacterCold looker, int otherSlot, CharacterCold other)
+    {
+        if (Relations is null || world.SystemOf<Dialogue.DialogueSystem>() is not { } dialogue) return Friendly(looker, other);
+
+        return !CharacterFacts.RegardsEnemy(world, dialogue.Memory, Relations, slot, looker, otherSlot, other, disguise: true)
+            && dialogue.RegardsFriendly(world, slot, otherSlot, disguise: true);
+    }
 
     #endregion
 }

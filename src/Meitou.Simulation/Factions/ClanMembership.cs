@@ -21,7 +21,7 @@ static class ClanMembership
         if (world.Players.SeatOf(command) is not { } seat) return;
         if (world.Players.Mode != PlayerMode.FreeClans)
         {
-            world.Post(command, Loc.Tr("Clans are only available while every player has a faction of their own."));
+            world.Post(command, Loc.Tr("Separate player factions are only available in Clans mode."));
             return;
         }
 
@@ -76,7 +76,7 @@ static class ClanMembership
         {
             world.Post(command, command is ClanLeaveCommand
                 ? Loc.Tr("Pick at least one character to take with you.")
-                : Loc.Tr("Select characters of your faction to found a clan with."));
+                : Loc.Tr("Select characters of your faction to found a new faction with."));
             return;
         }
 
@@ -100,8 +100,8 @@ static class ClanMembership
         var squad = SettleSplit(world, data, from, clan, movers);
         Release(world, seat);
         Move(world, seat, clan, movers, squad);
-        world.Post(clan, Loc.Tr("{1} founded the clan {2}.", seat.Name, shown));
-        world.Post(from, Loc.Tr("{1} left to found the clan {2}.", seat.Name, shown));
+        world.Post(clan, Loc.Tr("{1} founded the faction {2}.", seat.Name, shown));
+        world.Post(from, Loc.Tr("{1} left to found the faction {2}.", seat.Name, shown));
     }
 
     /// <summary>
@@ -189,13 +189,13 @@ static class ClanMembership
     #region Invitations
 
     /// <summary>
-    /// Invites the seat <paramref name="invite"/> names to play the giving seat's faction (owner only).
+    /// Invites the seat <paramref name="invite"/> names to play the giving seat's faction (owner or leader).
     /// </summary>
     static void Invite(World world, PopulationData data, PlayerSeat seat, ClanInviteCommand invite)
     {
-        if (!Leadership.Owns(world, seat))
+        if (!Leadership.Leads(seat))
         {
-            world.Post(invite, Loc.Tr("Only the owner of your faction can invite players."));
+            world.Post(invite, Loc.Tr("Only your faction's leaders can invite players."));
             return;
         }
 
@@ -348,7 +348,8 @@ static class ClanMembership
             return;
         }
 
-        if (players.Seat(invite.From) is not { } inviter || players.Of(invite.Faction) is not { } target || inviter.Faction != target)
+        if (players.Seat(invite.From) is not { } inviter || players.Of(invite.Faction) is not { } target || inviter.Faction != target
+            || !Leadership.Leads(inviter))
         {
             players.Invites.Remove(invite.To, invite.From);
             world.Post(accept, Loc.Tr("The invitation is no longer open."));
@@ -386,8 +387,11 @@ static class ClanMembership
         ForgetJoinedWith(world, seat);
         world.Players.MoveSeat(seat, target);
         world.Players.Invites.RemoveHeldBy(seat.Id);
-        BringMoney(world, seat, from, target);
-        if (wasSolo) MergeSoloAssets(world, data, seat, from, target);
+        if (wasSolo)
+        {
+            BringMoney(world, seat, from, target);
+            MergeSoloAssets(world, data, seat, from, target);
+        }
 
         var (brought, firstSquad) = JoinIntoTarget(world, data, target, movers);
         foreach (var id in brought) world.Characters.Cold(id.Slot)!.JoinedWith = seat.MemberKey;
@@ -526,7 +530,7 @@ static class ClanMembership
     /// </summary>
     static void BringMoney(World world, PlayerSeat seat, PlayerFaction from, PlayerFaction target)
     {
-        if (from == target || from.Money <= 0 || world.Players.SeatsOf(from) > 0) return;
+        if (from == target || from.Money <= 0 || world.Players.SeatsOf(from) > 0 || world.Players.HumanMembersOf(from) > 0) return;
 
         long money = from.Money;
         from.Money = 0;
@@ -685,7 +689,8 @@ static class ClanMembership
     /// Whether a player who is there (<see cref="IsPlayed"/>) commands the squad of <paramref name="cold"/>, a human faction's character: one of the
     /// players its squad is delegated to (<see cref="FactionRoles.ControllersOf"/>) while any of them is still a member of the faction; else any seat
     /// of the faction that may control it, which is every seat for an open squad and the owner alone for a squad denied to all. The owner does not
-    /// count for a squad delegated to current members: it goes with them (<see cref="OfflineDepartures"/>). True for a character of no human faction,
+    /// count for a squad delegated to current members, which goes with them (<see cref="OfflineDepartures"/>), unless it is the owner's own
+    /// (<see cref="IsOwnersOwn"/>). True for a character of no human faction,
     /// which nobody leaves alone. A departure pass supplies <paramref name="playedByFaction"/> to check just the faction's present seats.
     /// </summary>
     internal static bool Attended(World world, CharacterCold cold, bool readyOnly = false, Dictionary<int, List<PlayerSeat>>? playedByFaction = null)
@@ -711,16 +716,44 @@ static class ClanMembership
     }
 
     /// <summary>
-    /// A delegated squad follows its delegates who are still in the faction even when its owner can also give it orders; a list naming only former
-    /// members falls back to <see cref="PlayerSeat.MayControl"/>.
+    /// A delegated squad follows its delegates who are still in the faction even when its owner can also give it orders, and the owner too when it is
+    /// their own (<see cref="IsOwnersOwn"/>); a list naming only former members falls back to <see cref="PlayerSeat.MayControl"/>. An owner who
+    /// stepped back from a squad without other members on its list gives it no orders but still counts here, so stepping back alone never takes its
+    /// characters out of the world.
     /// </summary>
     internal static bool Commands(World world, PlayerSeat seat, int squad)
     {
-        if (seat.Faction.Roles.ControllersOf(squad) is not { Count: > 0 } controllers) return seat.MayControl(squad);
+        if (seat.Faction.Roles.ControllersOf(squad) is not { Count: > 0 } controllers) return Answers(seat, squad);
         if (controllers.Contains(seat.MemberKey)) return true;
+        if (seat.MemberKey == seat.Faction.Roles.Owner && IsOwnersOwn(world, seat.Faction, squad)) return true;
 
-        return !HasActiveDelegate(world, seat.Faction, controllers) && seat.MayControl(squad);
+        return !HasActiveDelegate(world, seat.Faction, controllers) && Answers(seat, squad);
     }
+
+    /// <summary>
+    /// Whether <paramref name="squad"/> holds a living character of the owner's own (<see cref="CharacterCold.JoinedWith"/>) and the owner has not
+    /// stepped back from it: letting others control it too does not send it away while the owner plays. A squad of recruits alone is nobody's own and
+    /// goes with its delegates. The mark alone counts here, unlike in <see cref="Clans.ClaimOf"/>: this asks who keeps the squad in the world, not
+    /// who may take from it.
+    /// </summary>
+    internal static bool IsOwnersOwn(World world, PlayerFaction faction, int squad)
+    {
+        if (faction.Roles.Owner is not { } owner || faction.Roles.OwnerSteppedBack(squad)) return false;
+        if (world.Squads.Find(squad) is not { } held) return false;
+
+        foreach (var id in held.Members)
+        {
+            if (world.Characters.TryResolveKept(id, out int slot) && world.Characters.Cold(slot) is { DiedTick: < 0 } cold && cold.JoinedWith == owner) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="seat"/>'s player may control <paramref name="squad"/>, or could as the owner had they not stepped back from it.
+    /// </summary>
+    static bool Answers(PlayerSeat seat, int squad) =>
+        seat.MayControl(squad) || seat.Faction.Roles.SteppedBack(squad, seat.MemberKey);
 
     /// <summary>
     /// Whether any member key on <paramref name="controllers"/> still belongs to <paramref name="faction"/>.

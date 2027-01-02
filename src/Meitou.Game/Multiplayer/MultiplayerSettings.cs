@@ -116,12 +116,12 @@ public sealed class MultiplayerSettings
     public int CoopFactionSize { get; set; } = Simulation.ServerScaling.DefaultCoopMaxFactionSize;
 
     /// <summary>
-    /// Maximum members in one squad in Co-op mode (<c>--coop-squad-size</c>); 1 to 2048 (default 20).
+    /// Maximum members in one squad in Clans and Co-op modes (<c>--coop-squad-size</c>); 1 to 2048 (default 20).
     /// </summary>
     public int CoopSquadSize { get; set; } = Simulation.ServerScaling.DefaultCoopMaxSquadSize;
 
     /// <summary>
-    /// Maximum squads the shared faction may create in Co-op mode (<c>--coop-max-squads</c>); 1 to 2048 (default 10).
+    /// Maximum squads a human faction may create in Clans and Co-op modes (<c>--coop-max-squads</c>); 1 to 2048 (default 10).
     /// </summary>
     public int CoopMaxSquads { get; set; } = Simulation.ServerScaling.DefaultCoopMaxSquads;
 
@@ -185,6 +185,12 @@ public sealed class MultiplayerSettings
     /// The servers joined, the newest first (at most <see cref="MaxRecent"/>).
     /// </summary>
     public List<RecentServer> Recent { get; set; } = [];
+
+    /// <summary>
+    /// The gateways and verified IPs joined through (<see cref="Online.ServerEntry.JoinEndpoint"/>), each mapped to its server's stable address
+    /// (<see cref="Online.ServerEntry.Address"/>): the lists below stay under that key whichever way a join takes. The launcher writes it too.
+    /// </summary>
+    public Dictionary<string, string> Gateways { get; set; } = [];
 
     /// <summary>
     /// Per-server chat channel names (keyed by lower-cased server address) that the player chose to opt out of or hide.

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Meitou.Data.Fcs;
 using Meitou.Localisation;
 
@@ -130,6 +131,11 @@ public sealed record MachineData
     public IReadOnlyList<RecipeInput> Inputs { get; init; } = [];
 
     /// <summary>
+    /// A crafting bench's raw <c>consumes</c> entries before <see cref="Inputs"/> adds sections for wider recipes; empty for other machines.
+    /// </summary>
+    public IReadOnlyList<RecipeInput> CraftConsumes { get; init; } = [];
+
+    /// <summary>
     /// The recipe's output (the first <c>produces</c> entry); null when it has none.
     /// </summary>
     public RecipeOutput? Output { get; init; }
@@ -194,10 +200,20 @@ public sealed record MachineData
         or ItemFurnaceFunction or RainCollectorFunction;
 
     /// <summary>
-    /// Whether the storage takes an item of this record and type when the AI looks for a storage to fill or haul to (<c>FUN_1402988c0</c>,
-    /// <b>Verified</b>): the record type is <see cref="ItemTypeLimit"/>, and the item is listed when there is a <see cref="StorageLimit"/>.
+    /// Whether the storage takes an item of this record and type from a hauler (<see cref="Accepts(FcsRecordType, IReadOnlyList{string}, string,
+    /// FcsRecordType)"/>).
     /// </summary>
-    public bool Accepts(string item, FcsRecordType type) => type == ItemTypeLimit && (StorageLimit.Count == 0 || StorageLimit.Contains(item));
+    public bool Accepts(string item, FcsRecordType type) => ItemKeeping.Holds(Id, item) && Accepts(ItemTypeLimit, StorageLimit, item, type);
+
+    /// <summary>
+    /// Whether a storage of type <paramref name="limit"/> with the list <paramref name="listed"/> (empty: none) takes an item of this record and
+    /// type when a character hauls to it: without a list one of its type, with one a listed item, of any type when the storage's is ITEM and of its
+    /// own type otherwise. <b>Verified</b>: the finder (<c>FUN_1402988c0</c>) asks the list alone, but the deposit (<c>FUN_140344510</c>) takes the
+    /// listed records only into an ITEM storage (<c>FUN_140340f10</c>) and gathers the items of the storage's type for any other
+    /// (<c>FUN_140343780</c>). Engine choice: the trip the original's finder starts with an item the deposit then leaves is not started.
+    /// </summary>
+    public static bool Accepts(FcsRecordType limit, IReadOnlyList<string> listed, string item, FcsRecordType type) =>
+        listed.Count == 0 ? type == limit : (limit == FcsRecordType.Item || type == limit) && listed.Contains(item);
 
     /// <summary>
     /// Whether a "Hauling to" job fills the storage with any item of its <see cref="ItemTypeLimit"/>: a storage for one kind of gear (ARMOUR,
@@ -208,19 +224,37 @@ public sealed record MachineData
 
     /// <summary>
     /// Whether the player may put an item of this record and type into the storage by hand (docs/game/buildings-production.md "Storage"): a listed
-    /// item when there is a <see cref="StorageLimit"/>, else a weapon in a WEAPON-limited storage and anything in any other.
+    /// item when there is a <see cref="StorageLimit"/>, else what its inventory section takes (<see cref="InventoryTakes"/>); never an item a mod
+    /// keeps out of it (<see cref="ItemKeeping"/>).
     /// </summary>
     public bool TakesByHand(string item, FcsRecordType type) =>
-        StorageLimit.Count > 0
+        ItemKeeping.Holds(Id, item)
+        && (StorageLimit.Count > 0
             ? StorageLimit.Contains(item)
-            : InventoryTakes(ItemTypeLimit, type);
+            : InventoryTakes(ItemTypeLimit, type));
 
     /// <summary>
-    /// Whether a building's inventory section takes an item of <paramref name="type"/> (<c>FUN_14074ad80</c>, <b>Verified</b>): its section is type 7
-    /// "any" unless the building's <c>itemtype limit</c> is WEAPON (<c>FUN_140554530</c>; Meitou reads that as the item being a weapon).
+    /// <see cref="TakesByHand(string, FcsRecordType)"/> of a building read from its record alone: a town's container, which is no machine, or a
+    /// building the interface shows.
+    /// </summary>
+    public static bool TakesByHand(GameDatabase db, GameRecord building, string item, FcsRecordType type)
+    {
+        if (!ItemKeeping.Holds(building.StringId, item)) return false;
+
+        var limits = Limits(db, building);
+        return limits.Count > 0
+            ? limits.Any(r => r.TargetStringId == item)
+            : InventoryTakes((FcsRecordType)building.GetInt("itemtype limit", (int)FcsRecordType.Item), type);
+    }
+
+    /// <summary>
+    /// Whether a building's inventory section takes an item of <paramref name="type"/> (<c>FUN_14074bc30</c>, by record <c>FUN_14074ad80</c>,
+    /// <b>Verified</b>): only ARMOUR when the building's <c>itemtype limit</c> is ARMOUR (<c>FUN_140554530</c> sets the section's
+    /// <c>armourOnly</c> flag <c>+0x38</c> then), only weapons when it is WEAPON (the section's type is 0 then; Meitou reads that as the item being
+    /// a weapon), anything otherwise (type 7 "any").
     /// </summary>
     public static bool InventoryTakes(FcsRecordType itemTypeLimit, FcsRecordType type) =>
-        itemTypeLimit != FcsRecordType.Weapon || type == FcsRecordType.Weapon;
+        itemTypeLimit is not (FcsRecordType.Weapon or FcsRecordType.Armour) || type == itemTypeLimit;
 
     /// <summary>
     /// Whether 184 Ditching loot puts an item of this record and type in the storage (<c>FUN_14059b040</c> asks the building's slot <c>0x4a0</c>,
@@ -509,6 +543,7 @@ public sealed record MachineData
         // (Verified, FUN_14029e460, FUN_14029e7b0, FUN_1402b9aa0; each operator then adds the divided rate).
         if (rawOperators > 1) rate /= rawOperators;
         var craft = function is not null ? CraftBench.From(db, function) : null;
+        IReadOnlyList<RecipeInput> craftConsumes = craft is null ? [] : [.. inputs];
         // A bench gets a section per ingredient of its widest recipe when it lists fewer (engine choice: the original's section count for such
         // benches is Unknown).
         if (craft is not null && !craft.OverridesIngredients) AddBenchSections(db, craft, inputs);
@@ -532,6 +567,7 @@ public sealed record MachineData
             HungerRate = function?.GetFloat("hunger rate", 1) ?? 1,
             Label = function?.GetString("string") ?? "",
             Inputs = inputs,
+            CraftConsumes = craftConsumes,
             Output = output,
             Farm = farm,
             Craft = craft,
@@ -805,9 +841,9 @@ public sealed class ResourceField
     readonly IResourceNodes? _nodes;
 
     /// <summary>
-    /// The ENVIRONMENT_RESOURCES record of each BIOME_GROUP index (null for none), cached.
+    /// The ENVIRONMENT_RESOURCES record of each BIOME_GROUP index (null for none), cached; asked from several threads at once.
     /// </summary>
-    readonly Dictionary<int, GameRecord?> _resourcesOf = [];
+    readonly ConcurrentDictionary<int, GameRecord?> _resourcesOf = new();
 
     /// <summary>
     /// How far a mine finds a rock of its resource (<b>Observed</b>, <c>uses_resources</c>: 1500², 2.25e6).

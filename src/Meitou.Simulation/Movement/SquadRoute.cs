@@ -1,5 +1,6 @@
 using System.Numerics;
 using Meitou.Simulation.Combat;
+using Meitou.Simulation.Movement.GroupTravel;
 using Meitou.Simulation.Navigation;
 using Meitou.Simulation.Player;
 
@@ -46,24 +47,29 @@ internal sealed class SquadRoute
     int _doors;
 
     /// <summary>
-    /// A seat-unique pace key, distinct from any explicit speed group.
+    /// The groups that share a route for the whole trip, made as the walkers ask for their paths (<see cref="GroupRoutes"/>); null: only the first
+    /// path is shared.
     /// </summary>
-    internal int RunGroup { get; }
+    internal List<RouteGroup>? Groups { get; private init; }
+
+    /// <summary>
+    /// The work of one request of such a group, which this only carries to its path thread; null: this is a click's own route.
+    /// </summary>
+    RoutePlan? Plan { get; init; }
 
     /// <summary>
     /// A route for one selection.
     /// </summary>
-    SquadRoute(NavmeshWalkability nav, NavAgent agent, int runGroup)
+    SquadRoute(NavmeshWalkability nav, NavAgent agent)
     {
         _nav = nav;
         _agent = agent;
-        RunGroup = runGroup;
     }
 
     /// <summary>
     /// Plan for the widest walker and the most costly crossing at each depth.
     /// </summary>
-    internal static SquadRoute? For(World world, List<int> slots, PlayerSeat owner)
+    internal static SquadRoute? For(World world, List<int> slots)
     {
         if (slots.Count < 2 || NavmeshWalkability.Of(world.Walkability) is not { } nav) return null;
 
@@ -79,8 +85,13 @@ internal sealed class SquadRoute
             cost = new(MathF.Max(cost.Shallow, water.Shallow), MathF.Max(cost.Waist, water.Waist), MathF.Max(cost.Deep, water.Deep));
         }
 
-        return new SquadRoute(nav, NavAdapter.AgentFor(radius, cost, 0), owner.TakeSpeedGroup());
+        return new SquadRoute(nav, NavAdapter.AgentFor(radius, cost, 0)) { Groups = GroupRoutes.Shares(world) ? [] : null };
     }
+
+    /// <summary>
+    /// Carries <paramref name="plan"/> to the path thread that takes its request.
+    /// </summary>
+    internal static SquadRoute Carrying(RoutePlan plan) => new(plan.Nav, NavAgent.Human) { Plan = plan };
 
     /// <summary>
     /// Establish the common endpoints before a worker can take the request.
@@ -102,10 +113,20 @@ internal sealed class SquadRoute
     }
 
     /// <summary>
+    /// The plan it carries failed with an error.
+    /// </summary>
+    internal void Failed()
+    {
+        // The ordinary search answers for the plan now. A leader's answer is still everybody's route; anybody else is on a way of its own.
+        if (Plan is FollowPlan follow) (follow.Own, follow.Leads) = (true, false);
+    }
+
+    /// <summary>
     /// Use the shared turns when reachable. Null lets the worker run the ordinary search, including squeeze and unreachable-goal handling.
     /// </summary>
     internal PathResult? PathFor(PathRequest request)
     {
+        if (Plan is { } plan) return plan.Run(request);
         if (_world != _nav.World || _doors != _nav.Doors.Version || request.Radius > _agent.Radius) return null;
 
         var path = _path!.Value;

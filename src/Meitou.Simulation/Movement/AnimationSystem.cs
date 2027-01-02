@@ -111,6 +111,12 @@ public sealed class CharacterAnimation
     public bool ActionIsStumble;
 
     /// <summary>
+    /// Whether the drawn facing is still turning toward the logical yaw past an animal's turning gate (<c>AnimAnimal +0x304</c>,
+    /// <c>0x1405b14e1..0x1405b14f5</c>, <b>Verified</b>): while set, <c>chooseAttack</c> returns no technique.
+    /// </summary>
+    internal bool AnimalTurning;
+
+    /// <summary>
     /// Whether a clip it plays has <c>disables movement</c> (a bow, a reload, getting up): the movement system holds it still, its path kept.
     /// Derived, not hashed.
     /// </summary>
@@ -301,6 +307,7 @@ public sealed class CharacterAnimation
 
         h.Add(HasDrawYaw);
         h.Add(DrawYaw);   // the sight cone reads it (SightMap)
+        if (AnimalTurning) h.Add(0x416E5472);
 
         // only once set, so worlds without fights hash as before
         if (Strafing || StrafeTimer != 0 || StrafeSpeed != 0 || StrafeShare != 0)
@@ -720,11 +727,11 @@ public sealed class AnimationSystem(
             var root = proxy
                 ? ActProxy(a, cold, speed, dt, world.Tick, view, task, ragdoll, approaching)
                 : Update(a, cold, speed, dt, world.Seed, Rng.Key(id), world.Tick, wantedLower, wantedUpper, view, task, ragdoll, approaching);
-            if (root != Vector2.Zero && !OnSeat(task, cold)) Relocate(world, i, ref next[i], root);
+            if (root != Vector2.Zero && !OnSeat(task, cold)) Relocate(world, i, ref next[i], root, a);
             bool drawTurns = cold.InCombat && !approaching && cold.CarriedBy.IsNone;
             bool free = cold.CarriedBy.IsNone && cold.InSomething == Locks.HeldState.None && cold.ModHold is null
                 && cold.Medical is not { Incapacitated: true };
-            FollowFacing(a, next[i].Yaw, drawTurns, free, dt);
+            FollowFacing(a, next[i].Yaw, drawTurns, free, dt, cold.Animal?.TurnRate ?? 0);
         }
     }
 
@@ -768,20 +775,24 @@ public sealed class AnimationSystem(
 
     /// <summary>
     /// The drawn body follows the facing (<paramref name="yaw"/>) by at most <see cref="CombatDrawTurn"/> (in the combat stance, <paramref
-    /// name="combat"/>) or <see cref="DrawTurn"/> rad/s, taking it at once while the character is not free (carried, held, down) or has no drawn
-    /// facing yet (<b>Verified</b>: the original sets the node directly for an imprisoned character; engine choice for the other states).
+    /// name="combat"/>) or <see cref="DrawTurn"/> rad/s for humans, or <c>0.2 * animalTurnRate</c> rad/s for animals (<c>AnimAnimal::vslot_8</c>
+    /// <c>0x1405b1370</c>, <b>Verified</b>), taking it at once while the character is not free (carried, held, down) or has no drawn facing yet
+    /// (<b>Verified</b>: the original sets the node directly for an imprisoned character; engine choice for the other states). Sets
+    /// <see cref="CharacterAnimation.AnimalTurning"/> while an animal's remaining yaw delta exceeds <c>10 * step</c> (<c>2 * dt * turnRate</c>).
     /// </summary>
-    internal static void FollowFacing(CharacterAnimation a, float yaw, bool combat, bool free, float dt)
+    internal static void FollowFacing(CharacterAnimation a, float yaw, bool combat, bool free, float dt, float animalTurnRate = 0)
     {
         if (!a.HasDrawYaw || !free)
         {
             a.DrawYaw = yaw;
             a.HasDrawYaw = true;
+            a.AnimalTurning = false;
             return;
         }
 
         float delta = MathF.IEEERemainder(yaw - a.DrawYaw, MathF.Tau);
-        float step = (combat ? CombatDrawTurn : DrawTurn) * dt;
+        float step = (animalTurnRate > 0 ? 0.2f * animalTurnRate : combat ? CombatDrawTurn : DrawTurn) * dt;
+        a.AnimalTurning = animalTurnRate > 0 && MathF.Abs(delta) > 10 * step;
         a.DrawYaw = MathF.Abs(delta) <= step ? yaw : a.DrawYaw + MathF.CopySign(step, delta);
     }
 
@@ -790,11 +801,12 @@ public sealed class AnimationSystem(
     #region Combat stance
 
     /// <summary>
-    /// Whether a fighter is running at its target out of the combat stance (<see cref="CharacterCold.CombatRunning"/>, set by the pursuit system): it
-    /// keeps the plain walk and run clips until it is near (docs/game/combat.md "Combat stance").
+    /// Whether a fighter is running at its target out of the combat stance (<see cref="CharacterCold.CombatRunning"/> or a path chase
+    /// <see cref="Combat.SteerState.ChaseTarget"/>, states 10/11): it keeps the plain walk and run clips until it is near and on a clear line
+    /// (docs/game/combat.md "Combat stance").
     /// </summary>
     internal bool Approaching(CharacterTable table, int slot, CharacterCold cold) =>
-        cold.InCombat && cold.CombatRunning && table.Next[slot].Task == (byte)CharacterTask.Attack;
+        cold.InCombat && (cold.CombatRunning || cold.Steer is { ChaseTarget: >= 0 }) && table.Next[slot].Task == (byte)CharacterTask.Attack;
 
     /// <summary>
     /// Seconds the side-stepping state holds after it flips (<c>CombatMovementController::combatMovementUpdate</c>, <b>Observed</b>).
@@ -990,15 +1002,16 @@ public sealed class AnimationSystem(
         MathF.Abs(walk.GroundHeight(x, z, y) - y) <= Navigation.NavmeshWalkability.StandRise;
 
     /// <summary>
-    /// Root motion: moves the character by the ground part of its relocating clips' <c>Bip01</c> track (model X and Z turned by its heading), onto
-    /// the ground, unless that point is not walkable. The original moves its nav agent, so the walls of the walkable surface stop the body's circle
-    /// and it slides along them (<see cref="IWalkability.Slide"/>; docs/game/pathfinding.md "Walls"). Standing bodies do not stop the step: the
-    /// original's body test only pushes overlapping characters apart (<c>FUN_1401476f0</c>), which <see cref="MovementSystem"/>'s separation does
-    /// (docs/game/pathfinding.md "Bodies in the way").
+    /// Root motion: moves the character by the ground part of its relocating clips' <c>Bip01</c> track (model X and Z turned by its drawn node
+    /// heading, <c>AnimationClass::update</c> <c>0x1405b6bfe</c>, <b>Verified</b>), onto the ground, unless that point is not walkable. The original
+    /// moves its nav agent, so the walls of the walkable surface stop the body's circle and it slides along them (<see cref="IWalkability.Slide"/>;
+    /// docs/game/pathfinding.md "Walls"). Standing bodies do not stop the step: the original's body test only pushes overlapping characters apart
+    /// (<c>FUN_1401476f0</c>), which <see cref="MovementSystem"/>'s separation does (docs/game/pathfinding.md "Bodies in the way").
     /// </summary>
-    internal static void Relocate(World world, int self, ref CharacterHot c, Vector2 root)
+    internal static void Relocate(World world, int self, ref CharacterHot c, Vector2 root, CharacterAnimation? a = null)
     {
-        float sin = StrictMathF.Sin(c.Yaw), cos = StrictMathF.Cos(c.Yaw);
+        float yaw = a is { HasDrawYaw: true } ? a.DrawYaw : c.Yaw;
+        float sin = StrictMathF.Sin(yaw), cos = StrictMathF.Cos(yaw);
         var step = new Vector2(root.X * cos + root.Y * sin, -root.X * sin + root.Y * cos);
         var block = new BodyBlock { Step = step, Radius = CombatSteering.Radius(world.Characters.Cold(self)) };
 
@@ -2037,7 +2050,9 @@ public sealed class AnimationSystem(
         NormaliseWeights(a, wasFading);
 
         int kept = 0;
-        var root = Vector2.Zero;
+        var activeRoot = Vector2.Zero;
+        var fadingRoot = Vector2.Zero;
+        bool hasActiveRoot = false, hasFadingRoot = false;
         for (int k = 0; k < a.Count; k++)
         {
             ref var layer = ref a.Layers[k];
@@ -2070,7 +2085,18 @@ public sealed class AnimationSystem(
             if ((!d.Loop || backwardsHeld) && freeTimed)
                 layer.Time = Math.Clamp(layer.Time, 0, length * 0.999f);
             if (layer.Time > before && dt > 0) layer.Rate = (layer.Time - before) / dt;
-            if (d.Relocates && layer.Time > before) root += (lengths.Root(d.Clip, layer.Time) - lengths.Root(d.Clip, before)) * layer.Weight;
+            if (d.Relocates)
+            {
+                // LayerMgr::update (0x1405b635d..0x1405b6375, Verified): extracts a single relocating layer unweighted (weight 1.0), preferring an
+                // active layer over a fading one.
+                var delta = layer.Time > before ? lengths.Root(d.Clip, layer.Time) - lengths.Root(d.Clip, before) : Vector2.Zero;
+                if (layer.Target > 0)
+                {
+                    if (!hasActiveRoot) (hasActiveRoot, activeRoot) = (true, delta);
+                }
+                else if (!hasFadingRoot) (hasFadingRoot, fadingRoot) = (true, delta);
+            }
+
             if (d.Loop && !backwardsHeld && freeTimed) layer.Time = Wrap(layer.Time, length);
             if (layer.Weight <= 0 && layer.Target <= 0) continue;   // faded out: dropped
 
@@ -2078,7 +2104,7 @@ public sealed class AnimationSystem(
         }
 
         a.Count = kept;
-        return root;
+        return hasActiveRoot ? activeRoot : fadingRoot;
     }
 
     /// <summary>
@@ -2198,7 +2224,8 @@ public sealed class AnimationSystem(
     /// One tick of an animal's animation (docs/simulation.md "Animation", animals): its own clips only. Moving, the movement clips of its list by
     /// speed (unsynched: F x <c>play speed</c> x v clip seconds per second, F = 1 / its size: the humanoid F = (2 - H) / g with H = 1 and g the
     /// size, an <b>engine reading</b>); standing (in a fight too), one of its idles; a creature technique the combat system plays, over everything;
-    /// down or asleep on the ground, its <c>gotosleep</c> once, then <c>sleep</c> (or the fall's last frame held); no hit reactions (no animal
+    /// down, asleep on the ground or in a bed, its <c>gotosleep</c> once, then <c>sleep</c> (or the fall's last frame held), in a bed on the first
+    /// step after a load <c>sleep</c> at once; no hit reactions (no animal
     /// record has <c>stumbles</c>); getting up it fades back to standing in its idles (its get-up clip is one of its idles, whose time the combat
     /// system holds it for, <see cref="AnimalGetUpSeconds"/>; the idle shown is drawn on its own, an engine choice). Standing in a job's clip (a
     /// spider eating a body), its own clip of that name. Root motion of an attack is scaled by the size. F and the movement clips' speeds follow the live size, so an
@@ -2206,20 +2233,17 @@ public sealed class AnimationSystem(
     /// </summary>
     Vector2 UpdateAnimal(CharacterAnimation a, CharacterCold cold, AnimalPlan plan, float speed, float dt, ulong seed, ulong key, long tick,
         List<(int Index, float Weight)> wanted, in CombatView fight, RagdollView ragdoll, CharacterTask task, AnimationIntent? remote = null,
-        float remoteScale = 1, bool remoteCaged = false)
+        float remoteScale = 1, bool remoteCaged = false, bool remoteInBed = false)
     {
         float size = remote is not null ? remoteScale : cold.Medical?.ScaleK ?? 1;
         if (!(size > 0.01f)) size = 1;
+        bool laid = a.Rate == 0 && plan.Lying >= 0 && (remote is not null ? remoteInBed : LiesInBed(cold));
         a.Rate = 1 / size;
         bool carried = !cold.CarriedBy.IsNone;
         bool down = remote is not null ? remote.Has(AnimationIntentFlags.Down) : cold.Medical?.Incapacitated ?? false;
         bool caged = remote is not null ? remoteCaged : cold.InSomething == Locks.HeldState.Imprisoned;
 
-        // Asleep on the ground it lies as a downed one does, its fall once and then its lying clip: Task_SleepOnFloor names the sleeponfloor
-        // records (FUN_140348170, Verified), a Skimmer's its burrowed sleep.
-        bool sleeping = remote is not null
-            ? !carried && remote.Has(AnimationIntentFlags.AnimalSleeping)
-            : !carried && task == CharacterTask.Rest && cold.Ai?.Behaviour == Ai.AiBehaviour.Sleep;
+        bool sleeping = remote is not null ? !carried && remote.Has(AnimationIntentFlags.AnimalSleeping) : AnimalSleeps(cold, task);
         bool lies = down || sleeping;
 
         // Held in a cage or on a pole, an animal is left as it is: the original shows a still frame there, no idle and no fall
@@ -2227,7 +2251,7 @@ public sealed class AnimationSystem(
         // ragdoll).
         if (caged && !_cagedAnimalFix) return Vector2.Zero;
         if (!caged && HoldsForRagdoll(a, down, carried, ragdoll)) return Vector2.Zero;
-        if (lies && !a.WasDown && !carried && !ragdoll.Has && !caged) StartAction(a, plan.Fall, false);
+        if (lies && !a.WasDown && !carried && !ragdoll.Has && !caged && !laid) StartAction(a, plan.Fall, false);
         if (carried || !lies || caged) a.Action = -1;   // the fall is an animal's only one-shot clip
         a.WasDown = lies;
         if (caged) speed = 0;
@@ -2281,8 +2305,21 @@ public sealed class AnimationSystem(
             }
             else a.Idle = -1;
         }
-        return Settle(a, wanted, 0, -1, 0, technique, fight, v, dt, plan.Lengths, size, seed, key, tick);
+        return Settle(a, wanted, 0, -1, 0, technique, fight, v, dt, plan.Lengths, 1, seed, key, tick);
     }
+
+    /// <summary>
+    /// Whether an animal lies as a downed one does, its fall once and then its lying clip: asleep on the ground (Task_SleepOnFloor names the
+    /// <c>sleeponfloor</c> records, <c>FUN_140348170</c>, Verified; a Skimmer's is its burrowed sleep) or in a bed (#4419). A bedroll's own clip is
+    /// <c>sleeponfloor</c> too; a raised bed's <c>sleepinbed</c> no animal has, so it lies in one the same way (engine choice).
+    /// </summary>
+    static bool AnimalSleeps(CharacterCold cold, CharacterTask task) =>
+        cold.CarriedBy.IsNone && (LiesInBed(cold) || task == CharacterTask.Rest && cold.Ai?.Behaviour == Ai.AiBehaviour.Sleep);
+
+    /// <summary>
+    /// Whether the character is in a bed and not on its way out.
+    /// </summary>
+    static bool LiesInBed(CharacterCold cold) => cold is { InSomething: Locks.HeldState.Bed, LeavingBed: false };
 
     /// <summary>
     /// The animal's own clip for the job clip it stands in (<see cref="CharacterCold.ActionClip"/>, Task_EatPrisoner's <c>eat</c>): the library's
@@ -2637,12 +2674,13 @@ public sealed class AnimationSystem(
     {
         float size = cold.Medical?.ScaleK ?? 1;
         if (!(size > 0.01f)) size = 1;
+        bool laid = a.Rate == 0 && plan.Lying >= 0 && LiesInBed(cold);
         a.Rate = 1 / size;
 
         bool carried = !cold.CarriedBy.IsNone;
         bool down = cold.Medical?.Incapacitated ?? false;
         bool caged = cold.InSomething == Locks.HeldState.Imprisoned;
-        bool sleeping = !carried && task == CharacterTask.Rest && cold.Ai?.Behaviour == Ai.AiBehaviour.Sleep;
+        bool sleeping = AnimalSleeps(cold, task);
         bool lies = down || sleeping;
         ushort flags = PackAnimalFlags(ragdoll, down, sleeping);
 
@@ -2662,7 +2700,7 @@ public sealed class AnimationSystem(
 
         int prevAction = a.Action;
         float prevActionTime = a.ActionTime;
-        if (lies && !a.WasDown && !carried && !ragdoll.Has && !caged) StartAction(a, plan.Fall, false);
+        if (lies && !a.WasDown && !carried && !ragdoll.Has && !caged && !laid) StartAction(a, plan.Fall, false);
         if (carried || !lies || caged) a.Action = -1;
         a.WasDown = lies;
 
@@ -2678,7 +2716,7 @@ public sealed class AnimationSystem(
         var (heldClip, heldTime) = ResolveProxyAnimalHeld(cold, plan, task, tick, down);
         a.HoldsStill = DisablesMovement(a.Action) || DisablesMovement(technique) || DisablesMovement(heldClip);
 
-        var root = ProxyRootMotion(a, technique, fight.Progress, actionBefore, plan.Lengths) * size;
+        var root = ProxyRootMotion(a, technique, fight.Progress, actionBefore, plan.Lengths);
         float techProgress = technique >= 0 ? fight.Progress : 0;
         float techRate = technique >= 0 ? fight.PlayRate : 1;
         StoreIntent(cold, technique, techProgress, techRate, -1, -1, heldClip, 1, heldTime, -1, -1, 0, cold.WaterState, 0, flags);
@@ -2714,8 +2752,9 @@ public sealed class AnimationSystem(
             CharacterFacts.GettingUp(cold, tick));
         int prevAction = a.Action;
         float prevActionTime = a.ActionTime;
+        long prevSeenHit = a.SeenHit;
         int technique = TechniqueAndAction(a, cold, speed, dt, tick, down, carried, inBed, fight);
-        float actionBefore = a.Action == prevAction ? MathF.Max(prevActionTime, 0) : 0;
+        float actionBefore = a.Action == prevAction && a.SeenHit == prevSeenHit ? MathF.Max(prevActionTime, 0) : 0;
 
         float liftTime = !down && !carried && cold.LiftTime >= 0 && task is CharacterTask.PickUp or CharacterTask.PutDown or CharacterTask.StealthKo
             ? cold.LiftTime : -1;
@@ -2900,8 +2939,8 @@ public sealed class AnimationSystem(
 
         var td = Library.Definitions[technique];
         float length = lengths.Of(td.Clip);
-        float techBefore = a.ProxyTechClip == technique ? a.ProxyTechTime : 0;
         float techNow = Math.Clamp(progress * length, 0, length * 0.999f);
+        float techBefore = a.ProxyTechClip == technique && techNow >= a.ProxyTechTime ? a.ProxyTechTime : 0;
         a.ProxyTechClip = technique;
         a.ProxyTechTime = techNow;
         if (td.Relocates && techNow > techBefore) root += lengths.Root(td.Clip, techNow) - lengths.Root(td.Clip, techBefore);
@@ -3161,7 +3200,7 @@ public sealed class AnimationSystem(
         if (Library.Animal(cold.RecordId) is { } animal)
         {
             UpdateAnimal(a, cold, _animalPlans.Of(animal, cold.Race?.StringId ?? cold.Appearance?.Race.StringId), speed, dt, seed, key, tick, lower,
-                fight, ragdoll, snapshot.Task, intent, snapshot.Scale, snapshot.Imprisoned);
+                fight, ragdoll, snapshot.Task, intent, snapshot.Scale, snapshot.Imprisoned, snapshot.InBed);
             return;
         }
 

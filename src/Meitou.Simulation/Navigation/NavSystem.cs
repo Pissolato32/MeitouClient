@@ -1,3 +1,4 @@
+using System.Numerics;
 using Meitou.Content;
 using Meitou.Data;
 using Meitou.Data.Characters;
@@ -73,7 +74,14 @@ public sealed class NavSystem : IDisposable
             routeTerrain: ReadRouteTerrain,
             routeObstacles: () =>
                 [.. _footprints.Value.Obstacles(levels.Buildings(), levels, _placementHeight),
-                .. _footprints.Value.FeatureObstacles(_placementHeight)]);
+                .. _footprints.Value.FeatureObstacles(_placementHeight)])
+        {
+            RouteGround = ReadRouteGround,
+        };
+        _routeGround = new RouteGround(() => TerrainHeightmap.PathOf(_install), () => Runtime.Terrain.Current, _terrainHeight)
+        {
+            Recovered = () => Walkability.Coarse.ForgetGround(),
+        };
         _terrainSeen = TerrainEditLayer.Shared.Current;
         _mapsSeen = TerrainEditLayer.Shared.Maps;
         Runtime.Terrain.Publish(_terrainSeen);
@@ -82,6 +90,16 @@ public sealed class NavSystem : IDisposable
         Walkability.KeepStanding = _service.KeepAt;
         Walkability.DoorGeometry = new NavDoorGeometry(install, db);
     }
+
+    /// <summary>
+    /// Optional work allowed by the dedicated loop's last measurement.
+    /// </summary>
+    internal NavBackgroundBudget BackgroundBudget => _service.BackgroundBudget;
+
+    /// <summary>
+    /// The heightmap as the finely planned part of a route reads it.
+    /// </summary>
+    readonly RouteGround _routeGround;
 
     /// <summary>
     /// The walkability to hand to the simulation: the loaded zones' navmesh, the open-ground stand-in elsewhere and the long-range grid.
@@ -132,9 +150,19 @@ public sealed class NavSystem : IDisposable
     public Task<NavZoneReady> LoadZone(ZoneCoordinate zone) => _service.Request(zone);
 
     /// <summary>
+    /// Requests a zone on behalf of the streamer's first caller, for server build accounting.
+    /// </summary>
+    internal Task<NavZoneReady> StreamZone(ZoneCoordinate zone, NavDemand demand) => _service.Request(zone, demand);
+
+    /// <summary>
     /// Where a zone whose mesh is not live is on its way (<see cref="NavMeshService.StepOf"/>).
     /// </summary>
     internal NavBuildStep BuildStep(ZoneCoordinate zone) => _service.StepOf(zone);
+
+    /// <summary>
+    /// Whether players are waiting for missing meshes under them or at the edges of their paths.
+    /// </summary>
+    internal bool PlayersWaiting => _service.PlayersWaiting;
 
     /// <summary>
     /// Ranks missing meshes under player characters in <paramref name="world"/> first, then rebuilds of live meshes under them, then zones along
@@ -301,6 +329,12 @@ public sealed class NavSystem : IDisposable
         var grid = new HeightWindow(0, 0, 2, size, size, raw);
         return (x, z) => grid.TryHeightAt(x, z, out float h) ? h : _terrainHeight(x, z);
     }
+
+    /// <summary>
+    /// The terrain between two corners (world X/Z) as <see cref="ReadRouteTerrain"/> has it, for the finely planned part of a route; the simulation's
+    /// terrain height when the file cannot be read.
+    /// </summary>
+    Func<float, float, float> ReadRouteGround(Vector2 min, Vector2 max) => _routeGround.Read(min, max);
 
     /// <summary>
     /// Works the long-range grid out again where the navmesh's terrain patches changed since it last stood on them; nothing before its terrain is
@@ -684,12 +718,17 @@ public sealed class NavSystem : IDisposable
     /// the loaded navmesh, and a path search for each connection test a navmesh change reached since the last labelling,
     /// <see cref="GateConnectionMemo"/>): call it off the simulation thread. One labelling at a time.
     /// </summary>
-    public NavGateRegions LabelGates()
+    public NavGateRegions LabelGates() => LabelGates(null);
+
+    /// <summary>
+    /// A refresh with an optional server budget for its connection searches.
+    /// </summary>
+    internal NavGateRegions LabelGates(GateSearchPacer? pacer)
     {
         lock (_labelGate)
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            var regions = NavGateRegions.Label(Walkability.World, GateFootprint, _connections);
+            var regions = NavGateRegions.Label(Walkability.World, GateFootprint, _connections, pacer);
             if (watch.Elapsed.TotalSeconds >= SlowLabellingSeconds) LogSlowLabelling(regions, watch.Elapsed.TotalSeconds);
 
             return regions;
@@ -702,7 +741,8 @@ public sealed class NavSystem : IDisposable
     void LogSlowLabelling(NavGateRegions regions, double seconds)
     {
         Console.WriteLine($"navmesh   gate labelling took {seconds:0.0} s: {regions.Gates.Count} gate(s), {_connections.Searched} of " +
-            $"{_connections.Asked} connection tests searched");
+            $"{_connections.Asked} connection tests searched with A* ({_connections.Capped} hit the limit), " +
+            $"{_connections.PocketAnswers} answered by pockets");
     }
 
     #endregion
@@ -710,5 +750,9 @@ public sealed class NavSystem : IDisposable
     /// <summary>
     /// Stops the zone builder.
     /// </summary>
-    public void Dispose() => _service.Dispose();
+    public void Dispose()
+    {
+        _service.Dispose();
+        _routeGround.Dispose();
+    }
 }

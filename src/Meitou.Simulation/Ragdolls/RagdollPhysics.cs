@@ -235,8 +235,8 @@ internal struct Integration : IPoseIntegratorCallbacks
 }
 
 /// <summary>
-/// The physics scene of the ragdolls: a Bepu simulation stepped on the calling thread only (no thread dispatcher, so the result is the same whatever
-/// the world's thread count), the ragdoll bodies, and static ground and building tiles made around the moving bodies. The scene settings follow the
+/// The physics scene of the ragdolls: a deterministic Bepu simulation stepped on the caller or the world's workers, the ragdoll bodies,
+/// and static ground and building tiles made around the moving bodies. The scene settings follow the
 /// game's PhysX scene where Bepu has a match (docs/game/ragdolls.md, "Middleware and scene").
 /// </summary>
 internal sealed class RagdollPhysics : IDisposable
@@ -550,10 +550,10 @@ public interface IRagdollEnvironment
     /// <returns>False while some of them are not known yet (being read): the tile asks again.</returns>
     bool Buildings(Vector3 min, Vector3 max, List<Vector3> triangles);
     /// <summary>
-    /// The triangles of collision groups 23..26 only (passable parts, buildings paths ignore) between the corners, what the weather's shelter ray
-    /// tests; the same meaning of the result. Environments without them answer with the ordinary buildings.
+    /// The triangles of collision groups 23..26 only (passable parts, buildings paths ignore) of the buildings with <c>is shelter</c> between the
+    /// corners, what the weather's shelter ray tests; the same meaning of the result. None by default.
     /// </summary>
-    bool Roofs(Vector3 min, Vector3 max, List<Vector3> triangles) => Buildings(min, max, triangles);
+    bool Roofs(Vector3 min, Vector3 max, List<Vector3> triangles) => true;
     /// <summary>
     /// Adds the triangles of the foliage collision (rocks and trees with a collision file, walkable or not, plus cutter posts) between
     /// <paramref name="min"/> and <paramref name="max"/> (X and Z); the same meaning of the result. Ragdolls ask only for group-14 foliage via

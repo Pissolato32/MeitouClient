@@ -130,7 +130,7 @@ public sealed class HealthPart(BodyPartTemplate template, int hitWeight, float b
     public LimbReplacement? Replacement { get; set { if (field != value) { field = value; Version++; } } }
 
     /// <summary>
-    /// The prosthetic's quality interpolation parameter in [0, 1]: the item's level x 0.01.
+    /// The prosthetic's quality interpolation parameter: the item's level x 0.01, not limited to 1.
     /// </summary>
     public float ReplacementQuality { get; set { if (field != value) { field = value; Version++; } } }
 
@@ -189,7 +189,17 @@ public sealed class HealthPart(BodyPartTemplate template, int hitWeight, float b
     /// base x multiplier x scale - wear: the maximum as the game stores and saves its terms (<c>HealthPartStatus::maxHealth</c>,
     /// <c>FUN_140296c70</c>, <b>Verified</b> decompile), before the max-health filters.
     /// </summary>
-    public float StoredMaxHp => EffectiveBaseHp * HpMultiplier * BodyScale - Wear;
+    public float StoredMaxHp => BaseMaximum - Wear;
+
+    /// <summary>
+    /// Maximum before robot wear and code mod filters.
+    /// </summary>
+    float BaseMaximum => EffectiveBaseHp * HpMultiplier * BodyScale;
+
+    /// <summary>
+    /// The medical tick ignores temporary rig HP. Check the same threshold before committing a sparring hit, including its wear.
+    /// </summary>
+    internal bool DestroyedWithoutRig(float flesh, float stun, float wear) => flesh - stun < -(BaseMaximum - wear) * MaxFactor;
 
     /// <summary>
     /// The max-health filters' factor on <see cref="StoredMaxHp"/> from the owner's last body step (<see cref="PartMaxFilters"/>; 1 without a
@@ -213,12 +223,12 @@ public sealed class HealthPart(BodyPartTemplate template, int hitWeight, float b
     public bool IsLeg => (Template.CollapsePart & 0x30) != 0;
 
     /// <summary>
-    /// A leg's collapse test in the medical tick (<c>FUN_140644450</c>, <b>Observed</b> by decompilation, docs/game/ragdolls.md "Triggers"): down
-    /// when it is a stump or crushed, when h - s is under -(base x multiplier x scale) - wear, or when h - s + b is under <paramref name="koPoint"/>
-    /// (<see cref="MedicalState.KoPoint"/>), not 0, and without the rig.
+    /// A leg's collapse test in the medical tick (<c>FUN_140644450</c>, <b>Verified</b> disassembly <c>0x1406444e7..0x140644505</c>,
+    /// docs/game/ragdolls.md "Triggers"): down when it is a stump or crushed, when h - s is under -<see cref="StoredMaxHp"/>, or when h - s + b is
+    /// under <paramref name="koPoint"/> (<see cref="MedicalState.KoPoint"/>), not 0, and without the rig.
     /// </summary>
     public bool LegDown(float koPoint) => Limb is LimbState.Stump or LimbState.Crushed
-        || Flesh - Stun < -(EffectiveBaseHp * HpMultiplier * BodyScale) - Wear
+        || Flesh - Stun < -StoredMaxHp
         || Flesh - Stun + Bandage < koPoint;
 
     /// <summary>

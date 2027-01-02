@@ -6,6 +6,7 @@ using Meitou.Game.Rendering.Post;
 using Meitou.Game.Rendering.Shadows;
 using Meitou.Game.Rendering.Sky;
 using Meitou.Game.Rendering.Water;
+using Meitou.Localisation;
 using Meitou.Settings;
 
 namespace Meitou.Game.Settings;
@@ -36,8 +37,7 @@ static class LauncherSchema
     /// The launcher's Exclusive full screen hint (the game's Display page has the choice and the Resolution row).
     /// </summary>
     const string ExclusiveHint =
-        "Change the monitor to the game's own resolution (Display settings in the game) instead of a borderless window. Use it if borderless "
-            + "does not work for you.";
+        "Switches the monitor to the game's resolution instead of using a borderless window. Use this if borderless doesn't work well for you.";
 
     /// <summary>
     /// The switches that need tessellation shaders: Vulkan only (the Metal renderer has none, docs/metal-backend.md "Tessellation").
@@ -115,8 +115,10 @@ static class LauncherSchema
         // World
         Graphics(WorldFrame.ObjectDistanceSlider, 1000, 400000, 100, Enhancements.MeitouObjectDistance) with { Logarithmic = true },
         Graphics(WorldFrame.LandmarkDistanceSlider, 1000, 400000, 100, Enhancements.MeitouLandmarkDistance) with { Logarithmic = true },
+        Graphics(WorldFrame.SkylinkSlider, 0, 1, 1, 1) with
+            { Labels = ["Off", "On"], ShownWhen = new() { Key = SettingsMenu.SwitchKey("Draw distances"), Value = 1 } },
         Graphics(WorldFrame.DistantTownsSlider, 0, ObjectRanges.MaxDistantTownRangeZones * 10, 1, ObjectRanges.MaxDistantTownRangeZones) with
-            { Suffix = " zones" },
+            { Suffix = Loc.Mark(" zones") },
         Graphics(WorldFrame.CharacterDistanceSlider, Rendering.Characters.CharacterRenderer.MinDrawDistance,
             Rendering.Characters.CharacterRenderer.MaxDrawDistance, 50, GameplaySettings.DefaultNpcRange),
         Multiplier(WorldFrame.ObjectLodSlider, 0.25f, 4, 1),
@@ -190,6 +192,7 @@ static class LauncherSchema
         Graphics(WorldFrame.HighCloudDensitySlider, 0, 100, 5, HighClouds.DefaultDensity),
         Graphics(WorldFrame.HighCirrusAmountSlider, 0, 100, 5, HighClouds.DefaultCirrusAmount),
         Graphics(WorldFrame.HighCirrusDensitySlider, 0, 100, 5, HighClouds.DefaultCirrusDensity),
+        Graphics(WorldFrame.SunStrengthSlider, 0, 5, 0.05f, 1) with { Format = "0.00" },
         Graphics(WorldFrame.AmbientStrengthSlider, 0, 3, 0.05f, 1) with { Format = "0.00" },
         Graphics(WorldFrame.NightAmbientStrengthSlider, 0, 5, 0.05f, Rendering.Sky.SkyRenderer.DefaultNightAmbientStrength) with { Format = "0.00" },
         Graphics(WorldFrame.ShaftStrengthSlider, 0, 1, 0.05f, new PostOptions().ShaftStrength) with { Format = "0.00" },
@@ -204,13 +207,50 @@ static class LauncherSchema
             Labels = ["Off", "Quarter resolution", "Half resolution", "Automatic", "Full resolution"],
         },
         Graphics(WorldFrame.ParticleSliders[1], 0.1f, 1, 0.05f, 1) with { Format = "0.00", Suffix = "x" },
-        Graphics(WorldFrame.ToneMapSlider, 1, 4, 1, (int)ToneMapOperator.Hybrid) with { Labels = ["Shoulder", "ACES", "Hybrid", "AgX"] },
+        Graphics(WorldFrame.ExposureSlider, 0.25f, 4, 0.05f, 1) with { Format = "0.00" },
+        Graphics(WorldFrame.ToneMapSlider, 1, 5, 1, (int)ToneMapOperator.Hybrid) with
+            { Labels = ["Shoulder", "ACES", "Hybrid", "AgX", "Custom"] },
         Graphics(WorldFrame.ToneMixSlider, 0, 1, 0.05f, 0.75f) with
         {
             Format = "0.00",
             ShownWhen = new() { Key = WorldFrame.ToneMapSlider, Value = (int)ToneMapOperator.Hybrid },
         },
+        Graphics(WorldFrame.ToneToeSlider, 0, 1, 0.01f, PostOptions.DefaultToneToe) with
+        {
+            Format = "0.00",
+            ShownWhen = new() { Key = WorldFrame.ToneMapSlider, Value = (int)ToneMapOperator.Custom },
+        },
+        Graphics(WorldFrame.ToneSlopeSlider, 0.5f, 2, 0.01f, PostOptions.DefaultToneSlope) with
+        {
+            Format = "0.00",
+            ShownWhen = new() { Key = WorldFrame.ToneMapSlider, Value = (int)ToneMapOperator.Custom },
+        },
+        Graphics(WorldFrame.ToneShoulderSlider, 0, 1, 0.01f, PostOptions.DefaultToneShoulder) with
+        {
+            Format = "0.00",
+            ShownWhen = new() { Key = WorldFrame.ToneMapSlider, Value = (int)ToneMapOperator.Custom },
+        },
         Graphics(WorldFrame.GradingSlider, 0, 1, 1, 1) with { Name = "Colour grading", Labels = ["Off", "On"] },
+        Graphics(WorldFrame.GradeSaturationSlider, 0, 2, 0.01f, PostOptions.Saturation) with
+        {
+            Format = "0.00",
+            ShownWhen = new() { Key = WorldFrame.GradingSlider, Value = 1 },
+        },
+        Graphics(WorldFrame.GradeContrastSlider, 0.5f, 2, 0.01f, PostOptions.Contrast) with
+        {
+            Format = "0.00",
+            ShownWhen = new() { Key = WorldFrame.GradingSlider, Value = 1 },
+        },
+        Graphics(WorldFrame.GradeShadowsSlider, -0.5f, 0.5f, 0.01f, 0) with
+        {
+            Format = "0.00",
+            ShownWhen = new() { Key = WorldFrame.GradingSlider, Value = 1 },
+        },
+        Graphics(WorldFrame.GradeHighlightsSlider, -0.5f, 0.5f, 0.01f, 0) with
+        {
+            Format = "0.00",
+            ShownWhen = new() { Key = WorldFrame.GradingSlider, Value = 1 },
+        },
         Graphics(WorldFrame.HeatHazeStrengthSlider, 0, 3, 0.05f, Enhancements.MeitouHeatHazeStrength) with { Format = "0.00" },
         Graphics(WorldFrame.NightGradeStrengthSlider, 0, 1, 0.05f, NightGrade.MeitouStrength) with { Format = "0.00" },
         Graphics(WorldFrame.AdaptiveExposureSlider, 1, 3, 0.05f, PostOptions.MeitouAdaptiveExposureStrength) with { Format = "0.00", Suffix = "x" },
@@ -357,6 +397,11 @@ static class LauncherSchema
         yield return Switch(WorldFrame.TracedGrassSwitch, "Off", "On", true) with { ShownWhen = SunTraced() };
         yield return Switch(WorldFrame.GrassCoverSwitch, "Off", "Meitou: on", true);
         yield return Switch(WorldFrame.NearTreeFadeSwitch, "Off", "Meitou: on", true);
+        yield return Switch(WorldFrame.ImpostorVegetationSwitch, "Off", "On", true);
+        yield return Switch(WorldFrame.ImpostorRocksSwitch, "Off", "On", true);
+        yield return Switch(WorldFrame.ImpostorRuinsSwitch, "Off", "On", true);
+        yield return Switch(WorldFrame.ImpostorDebrisSwitch, "Off", "On", true);
+        yield return Switch(WorldFrame.ImpostorResourcesSwitch, "Off", "On", true);
         yield return Switch(WorldFrame.WetWorldSwitch, "Off", "On", true);
         // An optional effect, in neither look: plain Off / On (Toggle.Optional).
         yield return Switch(WorldFrame.BloomSwitch, "Off", "On", false);
@@ -397,15 +442,13 @@ static class LauncherSchema
         new()
         {
             Key = Key(nameof(UserConfig.FrameGeneration)), Kind = SettingKind.Toggle, Name = "Frame generation",
-            Description = "Adds a generated frame between rendered ones: nearly twice the frame rate, a little more input delay.",
+            Description = "Adds a generated frame between rendered ones. Nearly twice the frame rate, a little more input delay.",
             Default = defaults.FrameGeneration ? 1 : 0, On = "On", Off = "Off", Renderer = VulkanRenderer,
         },
         new()
         {
             Key = Key(nameof(UserConfig.FrameGenerationVendor)), Kind = SettingKind.Slider, Name = "Frame generation by",
-            Description = "FSR 3: any GPU, needs the FidelityFX library. "
-                + "DLSS: Windows with an RTX 40 or later, needs Streamline's frame generation DLLs. "
-                + "FSR 4: RX 9000 or later, needs the optional ML frame generation library.",
+            Description = "FSR 3: any GPU, DLSS: Windows with an RTX 40xx or later. FSR 4: RX 9000 or later, slightly experimental.",
             Default = (int)defaults.FrameGenerationVendor, Shown = (int)defaults.FrameGenerationVendor, Min = 0, Max = 2, Step = 1,
             Labels = ["FSR 3", "DLSS", "FSR 4"], Renderer = VulkanRenderer,
         },
@@ -418,13 +461,13 @@ static class LauncherSchema
     [
         new()
         {
-            Key = Key(nameof(UserConfig.Hdr)), Kind = SettingKind.Toggle, Name = SettingsMenu.HdrName, Description = SettingsMenu.HdrHint,
+            Key = Key(nameof(UserConfig.Hdr)), Kind = SettingKind.Toggle, Name = SettingsMenu.HdrName, Description = SettingsMenu.PlatformHdrHint,
             Default = defaults.Hdr ? 1 : 0, On = "On", Off = "Off",
         },
         new()
         {
             Key = Key(nameof(UserConfig.HdrPaperNits)), Kind = SettingKind.Slider, Name = SettingsMenu.HdrPaperName,
-            Description = SettingsMenu.HdrPaperHint,
+            Description = SettingsMenu.PlatformHdrPaperHint,
             Default = UserConfig.HdrPaperAuto - 10, Shown = UserConfig.HdrPaperAuto - 10, Min = UserConfig.HdrPaperAuto - 10, Max = 500, Step = 10,
             Suffix = " nits",
             OffBelow = UserConfig.HdrPaperAuto, OffText = "Automatic",
@@ -526,7 +569,7 @@ static class LauncherSchema
                 Step = 1, Suffix = " fps", OffBelow = 1, OffText = "Unlimited",
             },
             .. (!OperatingSystem.IsMacOS() ? FrameGenerationSettings(defaults) : []),
-            .. (!OperatingSystem.IsMacOS() ? HdrSettings(defaults) : []),
+            .. HdrSettings(defaults),
             new()
             {
                 Key = Key(nameof(UserConfig.TickAhead)), Kind = SettingKind.Slider, Name = "World tick alongside drawing",
@@ -642,9 +685,20 @@ static class LauncherSchema
             Keys = [.. keys.Where(k => IsSwitch(k)
                 ? LookPresets.IsLook(k[SettingsMenu.SwitchKeyPrefix.Length..], true)
                 : LookPresets.IsLook(k, false))],
+            Choices = [.. LookChoices().Where(c => shown.ContainsKey(c.Key))],
             Made = LookPresets.MeitouVersion,
         };
     }
+
+    /// <summary>
+    /// The technique choices that stand for a look switch (the ambient occlusion, the Meitou shadows), each with its place while that switch is off.
+    /// The indirect light's switch is the quality tier's.
+    /// </summary>
+    static IEnumerable<SettingsLookChoice> LookChoices() =>
+        from label in WorldFrame.ChoiceDrivenSwitches
+        where LookPresets.IsLook(label, true)
+        let choice = WorldFrame.ChoiceOf(label)!
+        select new SettingsLookChoice { Key = choice, Switch = SettingsMenu.SwitchKey(label), Off = WorldFrame.FaithfulChoices[choice] };
 
     /// <summary>
     /// Every listed setting's description by key, and its place in the schema's order.

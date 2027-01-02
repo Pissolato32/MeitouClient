@@ -225,6 +225,8 @@ public static class CommandTable
         new(295, typeof(Factions.OperatorKickCommand), CommandAccess.Host),
         new(296, typeof(Factions.OperatorRenameCommand), CommandAccess.Host),
         new(297, typeof(Factions.OperatorCoalitionCommand), CommandAccess.Host),
+        new(304, typeof(Factions.OperatorRebindCommand), CommandAccess.Host),
+        new(305, typeof(Factions.OperatorAddMemberCommand), CommandAccess.Host),
 
         // War and peace between human factions
         new(204, typeof(Factions.DeclareWarCommand), CommandAccess.Seat),
@@ -297,6 +299,7 @@ public static class CommandTable
         new(173, typeof(DebugGiveItem), CommandAccess.Debug),
         new(174, typeof(DebugGuard), CommandAccess.Debug),
         new(175, typeof(DebugHeal), CommandAccess.Debug),
+        new(313, typeof(DebugHealArea), CommandAccess.Debug),
         new(176, typeof(DebugHoldItem), CommandAccess.Debug),
         new(177, typeof(DebugInstantMove), CommandAccess.Debug),
         new(178, typeof(DebugKill), CommandAccess.Debug),
@@ -308,6 +311,7 @@ public static class CommandTable
         new(184, typeof(DebugPlaceBuilding), CommandAccess.Debug),
         new(185, typeof(DebugPlaceItem), CommandAccess.Debug),
         new(186, typeof(Construction.DebugPlacePlayerBuildings), CommandAccess.Debug),
+        new(306, typeof(Construction.DebugMoveBuilding), CommandAccess.Debug),
         new(187, typeof(DebugPutItem), CommandAccess.Debug),
         new(188, typeof(DebugRecruit), CommandAccess.Debug),
         new(189, typeof(Construction.DebugRemovePlayerBuilding), CommandAccess.Debug),
@@ -340,6 +344,8 @@ public static class CommandTable
         new(291, typeof(DebugPutTown), CommandAccess.Debug),
         new(292, typeof(DebugRemoveTown), CommandAccess.Debug),
         new(294, typeof(DebugSetRoads), CommandAccess.Debug),
+        new(307, typeof(Ground.DebugSetMapFeatureZones), CommandAccess.Debug),
+        new(308, typeof(Ground.DebugSetFogVolumes), CommandAccess.Debug),
 
         // Alliances, outpost trade visibility, shop orders, and map pins
         new(217, typeof(Factions.OfferAllianceCommand), CommandAccess.Seat),
@@ -398,6 +404,10 @@ public static class CommandTable
         new(288, typeof(ChristmasCostume), CommandAccess.Seat),
         new(289, typeof(Ground.SetMapOrigin), CommandAccess.Mod),
         new(290, typeof(Items.SetHeadgearHair), CommandAccess.Seat),
+        new(312, typeof(Progression.ArenaAdmin), CommandAccess.Debug),
+        new(311, typeof(Progression.ArenaOrder), CommandAccess.Seat),
+        new(310, typeof(Progression.DebugHubTier), CommandAccess.Debug),
+        new(309, typeof(Progression.ProjectOrder), CommandAccess.Seat),
         new(300, typeof(Construction.DismantleStashCommand), CommandAccess.Seat),
         new(302, typeof(Production.AdjustCraftBill), CommandAccess.Seat),
         new(303, typeof(Production.EditCraftBill), CommandAccess.Seat),

@@ -176,18 +176,44 @@ public sealed partial class MedicalState
     /// other: severed, subject to the Dismemberment setting and to the owner having a stats object). The part's <see cref="HealthPart.HitMult"/> is
     /// not touched here: <see cref="ChoosePart"/> updates it when it picks the part.
     /// </summary>
-    public void ApplyHit(int part, in HitDamage hit, in MedicalContext ctx, List<MedicalEvent>? events = null)
+    public void ApplyHit(int part, in HitDamage hit, in MedicalContext ctx, List<MedicalEvent>? events = null) =>
+        ResolveHit(part, hit, ctx, events);
+
+    /// <summary>
+    /// Apply and report the same damage. A pulled blow that would destroy a part or drain the last blood instead stuns just past collapse.
+    /// </summary>
+    internal HitDamage ResolveHit(int part, HitDamage hit, in MedicalContext ctx, List<MedicalEvent>? events)
     {
-        if (Dead) return;
+        if (Dead) return hit;
+
         var c = ctx.Constants;
         var race = ctx.Race;
         var p = Parts[part];
         float perm = c.BluntPermanentOrganDamage;
-        p.Flesh -= hit.Cut + hit.Pierce + hit.Blunt * perm;
-        p.Stun += (1 - perm) * hit.Blunt + hit.ExtraStun;
-        Blood -= (hit.Cut + hit.Pierce) * c.ImmediateBloodLoss * hit.Scale * race.BleedRate;
-        if (p.IsRobotic(race) && !ctx.ExemptFromWear)
-            p.Wear += (hit.Cut + hit.Pierce + hit.Blunt) * 0.04f * c.RobotWearRate;
+        float flesh = p.Flesh - (hit.Cut + hit.Pierce + hit.Blunt * perm);
+        float stun = p.Stun + ((1 - perm) * hit.Blunt + hit.ExtraStun);
+        float blood = Blood - (hit.Cut + hit.Pierce) * c.ImmediateBloodLoss * hit.Scale * race.BleedRate;
+        float wear = p.Wear;
+        // FUN_14064f300 skips the wear when Character vfunc 0x248 (asAnimal) is non-null (Verified): an animal gets none, a robot one included.
+        if (p.IsRobotic(race) && HasStatsObject && !ctx.ExemptFromWear)
+            wear += (hit.Cut + hit.Pierce + hit.Blunt) * 0.04f * c.RobotWearRate;
+
+        // The next body tick checks destruction without temporary rig HP. Avoid severance and its extra blood loss too.
+        if (ctx.PullBlow && (p.DestroyedWithoutRig(flesh, stun, wear) || blood < -Capacity(ctx)))
+        {
+            float collapse = MathF.Min(p.Rig + 1, p.MaxHp * 0.5f);
+            float total = hit.Cut + hit.Pierce + hit.Blunt + hit.ExtraStun;
+            float amount = MathF.Max(0, MathF.Min(p.Flesh - p.Stun + collapse, total));
+            hit = new HitDamage(0, 0, 0, amount);
+            p.Stun += amount;
+        }
+        else
+        {
+            p.Flesh = flesh;
+            p.Stun = stun;
+            Blood = blood;
+            if (wear != p.Wear) p.Wear = wear;
+        }
 
         // The wound (FUN_1406508d0): strength max(cut, pierce) x bleed rate x scale, losing `bleeding clot rate` a second (TickBlood).
         // Opened whatever the race's bleed rate; a bloodless race's wounds drain nothing but still need first aid.
@@ -195,7 +221,9 @@ public sealed partial class MedicalState
 
         CheckPart(part, ctx, events, inHitPath: true, LimbCause.Blow);
         CheckBlood(ctx, events);
-        LegCollapse(events);
+        LegCollapse(events, suppressKo: ctx.NoProstheticLegKo && _prostheticLegRemoved, maxKoSeconds: ctx.MaxKoSeconds);
+
+        return hit;
     }
 
     /// <summary>
@@ -213,7 +241,7 @@ public sealed partial class MedicalState
         // rule does, VitalPartsKeepDown).
         if (down && inHitPath && p.IsVital) RestartKo(KoTime(ctx), events);
         p.WasDown = down;
-        bool destroyed = inHitPath ? p.IsDestroyed : p.Flesh - p.Stun < -p.MaxHp;
+        bool destroyed = inHitPath ? p.IsDestroyed : p.DestroyedWithoutRig(p.Flesh, p.Stun, p.Wear);
         if (!destroyed) return;
 
         // The cut-off rule (FUN_14064f300 for a blow, FUN_14064f5c0 for a tick, <b>Verified</b>): a blow needs the setting at Rare or more, a stats
@@ -365,6 +393,18 @@ public sealed partial class MedicalState
     PostureState _posture;
 
     /// <summary>
+    /// A prosthetic leg was taken off since the last <see cref="Tick"/> (<see cref="RemoveReplacement"/>): with
+    /// <see cref="MedicalContext.NoProstheticLegKo"/>, <see cref="LegCollapse"/> drops the character straight into crawling without writing the 3 s
+    /// knock-out timer. Cleared on the next tick or when a working leg leaves no legs down. Not saved.
+    /// </summary>
+    bool _prostheticLegRemoved;
+
+    /// <summary>
+    /// Whether a prosthetic leg was removed since the last tick (<see cref="_prostheticLegRemoved"/>), for state hashing (<see cref="BodyHash"/>).
+    /// </summary>
+    internal bool ProstheticLegRemoved => _prostheticLegRemoved;
+
+    /// <summary>
     /// Whether the posture is normal: the last tick's, or <see cref="Standing"/> while it is unknown.
     /// </summary>
     bool PostureNormal => _posture == PostureState.Unknown ? Standing : _posture == PostureState.Normal;
@@ -373,13 +413,14 @@ public sealed partial class MedicalState
     /// The posture setter's 0 -> 2 change (<c>FUN_140649320</c> then <c>FUN_1405c7e20</c>, <b>Verified</b> decompile): a leg down (stump, crushed or
     /// under the KO point, <see cref="HealthPart.LegDown"/>) while the posture is 0 sets posture 2 and writes <see cref="LegLossKoSeconds"/> to the
     /// KO timer, over any running knock-out, and the character is out until it runs down. Cut off or not, standing or already knocked out by a vital
-    /// part since the last update.
+    /// part since the last update. With <paramref name="suppressKo"/> (Meitou, <see cref="MedicalContext.NoProstheticLegKo"/>), posture 2 is entered
+    /// without writing the knock-out timer.
     /// </summary>
-    void LegCollapse(List<MedicalEvent>? events)
+    void LegCollapse(List<MedicalEvent>? events, bool suppressKo = false, float maxKoSeconds = 0)
     {
         if (Dead || !PostureNormal || !LegsDown) return;
         _posture = PostureState.Other;
-        RestartKo(LegLossKoSeconds, events);
+        if (!suppressKo) RestartKo(CapKoSeconds(LegLossKoSeconds, maxKoSeconds), events);
     }
 
     /// <summary>
@@ -407,7 +448,7 @@ public sealed partial class MedicalState
         p.Limb = LimbState.Replaced;
         p.Replacement = limb;
         p.ReplacementItem = item;
-        p.ReplacementQuality = Math.Clamp((item?.Level ?? 0) * 0.01f, 0, 1);
+        p.ReplacementQuality = (item?.Level ?? 0) * 0.01f;
         p.Wear = wear;
         p.Stun = stun;
         p.Bandage = 0;
@@ -415,6 +456,7 @@ public sealed partial class MedicalState
         float top = p.MaxHp;
         p.Flesh = MathF.Min(top - damage, top);
         p.WasDown = p.IsDown;
+        if (p.IsLeg && _legKoKnown && !LegsDown) _prostheticLegRemoved = false;
         return true;
     }
 
@@ -435,6 +477,7 @@ public sealed partial class MedicalState
         p.Stun = 0;
         p.Flesh = 5;
         p.WasDown = p.IsDown;
+        if (p.IsLeg) _prostheticLegRemoved = true;
         return item;
     }
 
@@ -482,7 +525,7 @@ public sealed partial class MedicalState
     /// random roll: <see cref="KoBlood"/> with the caller's <paramref name="factor"/> (<c>FUN_140644980</c>, <b>Verified</b>: the one KO-time
     /// function of leg loss, put-down, stealth and shackles).
     /// </summary>
-    public float PutDownKoSeconds(in MedicalContext ctx, float factor) => KoBlood(ctx, factor);
+    public float PutDownKoSeconds(in MedicalContext ctx, float factor) => CapKoSeconds(KoBlood(ctx, factor), ctx.MaxKoSeconds);
 
     /// <summary>
     /// Knocks the character out for <paramref name="seconds"/> seconds of character time from outside the medical rules (a drug, a scripted event); a

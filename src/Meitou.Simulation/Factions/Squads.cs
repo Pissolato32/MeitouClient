@@ -68,6 +68,12 @@ public sealed class Squad
     int _faction = -1;
 
     /// <summary>
+    /// The tick until which a sighting asks no squad mate to think again (<see cref="Aggro.AggroSystem"/>): they were asked within the look's turn.
+    /// Hashed once set; not saved.
+    /// </summary>
+    internal long SightingQuietUntil { get; set; }
+
+    /// <summary>
     /// Moves the squad to another faction (<see cref="SquadRegistry.SetFaction"/>, the one caller).
     /// </summary>
     internal void SetFaction(int faction) => _faction = faction;
@@ -97,6 +103,11 @@ public sealed class Squad
     /// saved as <c>map area sid</c>, docs/game/factions-squads-towns.md "Patrol task"); -1 until its first patrol.
     /// </summary>
     public int PatrolGroup { get; set; } = -1;
+    /// <summary>
+    /// Spawn point of a server's wild sector squad, independent of the sector it walks into and any town it occupies.
+    /// A squad loaded from a save keeps this on its saved platoon instead.
+    /// </summary>
+    internal Vector2? PatrolOrigin { get; set; }
     /// <summary>
     /// The building the town gave it as its home (docs/game/factions-squads-towns.md "Town residents"), or the one a save names; the AI takes it as
     /// the squad's own home. Null: none (the AI picks one).
@@ -207,7 +218,7 @@ public sealed class Squad
     public long Money { get => Purse.Money; set => Purse = Purse with { Money = value }; }
 
     /// <summary>
-    /// The balance and its shopping day, transferred together to the unloaded platoon.
+    /// The balance and daily checks, transferred together to the unloaded platoon.
     /// </summary>
     internal SquadPurse Purse { get; set; }
     /// <summary>
@@ -456,10 +467,26 @@ public sealed class Squad
     public IReadOnlySet<CharacterId>? ShapeSlots { get; set; }
 
     /// <summary>
-    /// Whether <paramref name="member"/> keeps station at a slot of a shape or a mod (<see cref="ShapeSlots"/>, <see cref="ModFormationSlots"/>)
-    /// rather than the faction formation's.
+    /// The one the squad's formation is laid from (<see cref="FormationSlots"/>' origin): its leader, or the mate the leader follows; none
+    /// before the formation is first built. Runtime only. <b>Engine</b>.
     /// </summary>
-    public bool HasOwnSlot(CharacterId member) => ShapeSlots?.Contains(member) == true || ModFormationSlots?.ContainsKey(member) == true;
+    public CharacterId FormationHead { get; set; } = CharacterId.None;
+    /// <summary>
+    /// The character of another squad most of the squad's members follow, when they keep their own shape behind it (Formation drag; docs/game/
+    /// formations.md "Following another squad"): <see cref="OutsideSlots"/> are laid from it. None otherwise. Runtime only. <b>Engine</b>.
+    /// </summary>
+    public CharacterId OutsideHead { get; set; } = CharacterId.None;
+    /// <summary>
+    /// The members whose <see cref="FormationSlots"/> are laid behind <see cref="OutsideHead"/>; null: none. Runtime only. <b>Engine</b>.
+    /// </summary>
+    public IReadOnlySet<CharacterId>? OutsideSlots { get; set; }
+
+    /// <summary>
+    /// Whether <paramref name="member"/> keeps station at a slot of a shape, an outside follow or a mod (<see cref="ShapeSlots"/>,
+    /// <see cref="OutsideSlots"/>, <see cref="ModFormationSlots"/>) rather than the faction formation's.
+    /// </summary>
+    public bool HasOwnSlot(CharacterId member) =>
+        ShapeSlots?.Contains(member) == true || OutsideSlots?.Contains(member) == true || ModFormationSlots?.ContainsKey(member) == true;
 }
 
 /// <summary>
@@ -511,6 +538,11 @@ public sealed class SquadRegistry
     int _removals;
 
     /// <summary>
+    /// Recently removed ids for readers with independent cursors. A reader that missed a burst falls back to checking its own keys.
+    /// </summary>
+    readonly int[] _recentRemovals = new int[256];
+
+    /// <summary>
     /// Whether any squad has had its own squad AI options this session (<see cref="Squad.OwnOptions"/>; set by <see cref="SquadManagement"/> and
     /// the save reader, never cleared): until then <see cref="AnyOwnOptions"/> answers without a pass. Derived, not saved or hashed.
     /// </summary>
@@ -525,6 +557,18 @@ public sealed class SquadRegistry
     /// Monotonic counter bumped whenever a squad is removed.
     /// </summary>
     internal int Removals => _removals;
+
+    /// <summary>
+    /// Adds the ids removed since <paramref name="cursor"/> to the caller's candidates. False if the ring no longer covers the interval.
+    /// </summary>
+    internal bool TryRemovedSince(int cursor, HashSet<int> candidates)
+    {
+        if ((uint)(_removals - cursor) > _recentRemovals.Length) return false;
+
+        for (; cursor != _removals; cursor++) candidates.Add(_recentRemovals[(uint)cursor % _recentRemovals.Length]);
+
+        return true;
+    }
 
     /// <summary>
     /// Dense array of all squads in id order, published with release semantics for safe parallel reads.
@@ -737,6 +781,7 @@ public sealed class SquadRegistry
         if (!_byId.Remove(id, out var squad)) return false;
 
         _squads.Remove(id);
+        _recentRemovals[(uint)_removals % _recentRemovals.Length] = id;
         _removals++;
         FactionChanged(squad.Faction, null);
         SquadsChanged();
@@ -865,6 +910,7 @@ public sealed class SquadRegistry
             s.Purse.Hash(ref hasher);
             hasher.Add(s.HomeCentre);
             hasher.Add(s.HomeRadius);
+            if (s.PatrolOrigin is { } origin) hasher.Add(origin);
             if (s.PatrolPoint is { } patrol)
             {
                 hasher.Add(0x50747250);   // "PtrP": nothing for a squad not patrolling, so the pinned hashes stay
@@ -902,6 +948,7 @@ public sealed class SquadRegistry
                 hasher.Add(Rng.StableHash(tag));
             }
             if (s.OwnPurse) hasher.Add(0x50757273);
+            if (s.SightingQuietUntil != 0) hasher.Add(s.SightingQuietUntil);   // nothing for a squad that sighted no enemy
             if (s.PurseOwner is { } purseOwner) hasher.Add(Rng.StableHash(purseOwner));
             if (s.Dormant) hasher.Add(0x446F726D);
             if (s.DormantOwner is { } dormantOwner) hasher.Add(Rng.StableHash(dormantOwner));

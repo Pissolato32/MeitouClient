@@ -64,6 +64,11 @@ Original part view distances differ from whole-object reach. Distant towns use s
 separate fade; Meitou extended reach is a selectable engine choice. Source/table expressions
 retain decoded part/layout/placement values and unknowns, not a blanket visual parity claim.
 
+**Verified** by transforming the base and stair mesh vertices with `WorldObjectLayout.Building` in the base game.
+The nine house models used in [Hub restoration](../dedicated-server.md#clans-progression) have plinths extending
+about 59 to 62 units below their origins. The L-House steps reach about 213 units along local +X. The Defensive Gate IV
+origin is at a wall joint, with the stairs extending about 229 units towards local -X and 189 towards +X.
+
 ## Placement keys
 
 **Verified** `LevelFileTests.Base_game_heights_match_the_heightmap`: zone indices X/Y map to
@@ -81,6 +86,16 @@ building`, `destroyed`, `foliage`, `broken`, `power on`, `gets battery`; float `
 A turret's `mounted` handle (TYPE BUILDING) names its parent by C/I = that building state's
 `handleC`/`handleI` in the same zone (**Verified**: Shark's harpoon turret `7523` names the
 `Residential` tower it stands on, zone 21.42).
+
+<a id="mounted-buildings"></a>
+**Mounted buildings** (**Verified** live, 1.0.65: a Mounted Crossbow built on a Longhouse's roof, a Spotlight on its wall, each saved unfinished and
+finished). `mounted` names the host for a turret and for a light snapped to a `Node Light Mount`; a free-standing one has the null handle. On floor 0 the
+piece is in no building: `is inside building` false, null `isInsideBuilding`, `player furniture Y offset` 0, its instance Y the height above the host.
+Above floor 0 `isInsideBuilding` names the host as well, and the offset is that height too. `flags` is 1 in both. Of the level data's 1,317 mounted
+states 1,291 have `mounted` alone, whatever the floor.
+**Verified** live: a Mounted Crossbow on a Defensive Wall (floor 0) saved with `isInsideBuilding` alone is set 33 lower at each load; with `mounted` it
+stays, and on a roof (floor 1) it stays either way.
+Meitou writes both forms (`BuildingSave.WriteMount`).
 
 Building state writer/reader (**Verified** by code, no player-built building in the sample saves): Building slot 17
 `FUN_140552320` writes, slot 18 `FUN_140552b70` and slot 112 `FUN_140555650` read; the shared part is slot 111
@@ -170,6 +185,10 @@ zone file ([player outposts](save.md#player-outposts)); the buildings' `town` ha
 - Meitou: `WorldLevelData.Load(install)` stands each outdoor level building at `TerrainHeightmap.BuildingGroundAt` + its height above, one inside or
   mounted on another of its zone at that one's height + its height above (`PlacementHeights`); the height above is a nonzero `player furniture Y offset`,
   else the instance Y. A child whose parent is in another zone keeps its state's height; one under -1000 is left out.
+- Player buildings: **Verified** live (1.0.65), a building placed by the player, in the original or in Meitou, stands at building ground + instance Y; the
+  original's own saves have that height as `world Y pos` within 0.001. The full heightmap is up to 7.8 off it under a Longhouse on a slope. A turret
+  with a `mounted` handle stands at its host's height + instance Y; a building of another class (a wind generator) drops the handle and stands on the ground (edited copies of a save).
+  Meitou writes the instance Y from the same base (`IWalkability.BuildingGround`, `BuildingSave.MountHeight`).
 
 `0-townlist` GAMESTATE_TOWN_INSTANCE_LIST: target TOWN, absolute XYZ, unused zero quaternion,
 GAMESTATE_TOWN state `-S5e`. **Verified**304 targets resolve;224 town states listing zones contain
@@ -308,7 +327,7 @@ an original save's three nests hold 10, 11 and 1, and Meitou's lay on a multipla
   slope up to the record's `max slope`, at a random yaw, made by the building factory (`FUN_140930120`, `FUN_14057cc70`) with their +0x241 flag set. **Not modelled**: a nest's
   Prisoner Poles (cages) are what the Fog Islands' fogmen carry their victims to ([#132](https://github.com/VlcekM/MeitouClient/issues/132)).
   - Standing on the home (**Observed**, decompile): a resident nest's spot names its home (`FUN_14057f1f0` hands the town the nest, the home's position and the home,
-    `FUN_140929340`, list +0x500). Each piece's height comes from a ray cast straight down from 10000 above it (mask 0x204: the terrain and group 9, a building's
+    `FUN_140929340`, list +0x500, saved in [the town's state](save.md#a-towns-own-nests)). Each piece's height comes from a ray cast straight down from 10000 above it (mask 0x204: the terrain and group 9, a building's
     ordinary floor-0 parts, [collision groups](collision.md#collision-groups-observed-fun_14055f6e0-and-the-loaders)); when it first hits that
     home, the piece is made as the home's child at the hit's height, tilted to the hit's normal up to its `max slope`, and goes into the home's
     interior objects (`FUN_14054f3d0`); else it stands on its own. **Observed** (1.0.65 through KenshiHarness, the Wanderer save at The Hub,
@@ -333,7 +352,9 @@ an original save's three nests hold 10, 11 and 1, and Meitou's lay on a multipla
 Meitou (`PopulationSystem.StandCamp`, **Engine choices**: its own random stream, loot reach): the first load of a nest the save does not name lays the eggs and the loot as ground
 items kept apart from the ground item limit; a nest loaded again, and one a save names, lay nothing more. A town stands its residents' nests round each home whose template
 names one, as its own camp's (`PopulationSystem.ResidentNests`): the buildings and meshes every time it is made, the items once and only round a home whose zone the save has
-no file of. A building of the player's gets none (housing passes it over, [town residents](../game/factions-squads-towns.md#town-residents), so nothing hands its nest to the town). The pieces that are chairs, dummies or workstations are that home's furniture for staying home (`NestBuildings.FurnitureOf`). A resident template no building of
+no file of. A building of the player's gets none (housing passes it over, [town residents](../game/factions-squads-towns.md#town-residents), so nothing hands its nest to the town),
+except in a town a code mod claims for the player, whose kept people keep theirs ([simulation](../simulation.md) "Town claims").
+The pieces that are chairs, dummies or workstations are that home's furniture for staying home (`NestBuildings.FurnitureOf`). A resident template no building of
 the town houses (5 base sites: 4 one-building Lost Library placements, Police Barracks) lays its nest's items round the centre. A home's piece stands where the
 placement ray meets first (`PopulationSystem.FirstHit`): the highest group-9 surface over the spot (`GroundShapes`) of the home (as a ruin or standing), another town building,
 a finished player building (or one built past its visual threshold) or a camp piece laid before, else the terrain when that is higher; at that height, tilted to that

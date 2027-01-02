@@ -67,12 +67,10 @@ sealed class MultiplayerDialog(PlayerInterface player)
     ];
 
     /// <summary>
-    /// The character/squad limit widgets shown only in Co-op mode, and only in Clans mode.
+    /// The faction-cap widgets shown only in Co-op mode and only in Clans mode; the squad size and max squads boxes are shown in both.
     /// </summary>
-    static readonly string[] CoopCapWidgets =
-    [
-        "lbCoopFactionSize", CoopFactionSizeBox, "lbCoopSquadSize", CoopSquadSizeBox, "lbCoopMaxSquads", CoopMaxSquadsBox,
-    ], ClansCapWidgets = ["lbCharsPerPlayer", CharsPerPlayerBox];
+    static readonly string[] CoopFactionCapWidgets = ["lbCoopFactionSize", CoopFactionSizeBox],
+        ClansFactionCapWidgets = ["lbCharsPerPlayer", CharsPerPlayerBox];
 
     /// <summary>
     /// The widgets of the start choice, shown while the Host page has the new game row selected.
@@ -522,7 +520,7 @@ sealed class MultiplayerDialog(PlayerInterface player)
     /// </summary>
     void BindAdvancedOptionsButton(UiBindings b)
     {
-        b.Text[AdvancedOptionsButton] = FrontendScreens.UpperCaption("Advanced Options");
+        b.Text[AdvancedOptionsButton] = FrontendScreens.UpperCaption("Advanced options");
         Selected(b, AdvancedOptionsButton, player.AdvancedOptions.AdvancedOpen);
         Enable(b, AdvancedOptionsButton);
     }
@@ -539,11 +537,12 @@ sealed class MultiplayerDialog(PlayerInterface player)
     }
 
     /// <summary>
-    /// Shows only the character/squad cap boxes of the selected mode (Co-op faction/squad limits, or Clans characters per player).
+    /// Shows the first-column character cap box of the selected mode (Co-op's total faction size, or Clans' characters per player); the squad
+    /// size and max squads boxes are shown in both modes.
     /// </summary>
     void BindCaps(UiBindings b)
     {
-        foreach (string name in HostedMode == "clans" ? CoopCapWidgets : ClansCapWidgets) b.Hidden.Add(name);
+        foreach (string name in HostedMode == "clans" ? CoopFactionCapWidgets : ClansFactionCapWidgets) b.Hidden.Add(name);
     }
 
     /// <summary>
@@ -760,7 +759,11 @@ sealed class MultiplayerDialog(PlayerInterface player)
             return;
         }
 
-        ConnectTo(server.Entry.Address, rememberAddress: false, passwordRequired: server.Info.PasswordRequired);
+        if (server.Entry.JoinEndpoint != server.Entry.Address) Settings.Gateways[server.Entry.JoinEndpoint] = server.Entry.Address;
+        else Settings.Gateways.Remove(server.Entry.Endpoint);
+        if (server.Entry.Gateway is not null && server.Entry.PublicHost is not null)
+            Settings.Gateways[server.Entry.Endpoint] = server.Entry.Address;
+        ConnectTo(server.Entry.JoinEndpoint, rememberAddress: false, server.Info.PasswordRequired, server.Entry.Address);
     }
 
     /// <summary>
@@ -772,7 +775,7 @@ sealed class MultiplayerDialog(PlayerInterface player)
     /// Validates the player name and <paramref name="typed"/> address, remembers the server and connects in this game (<see cref="Joins"/>),
     /// prompting for a password first when <paramref name="passwordRequired"/> is set.
     /// </summary>
-    void ConnectTo(string typed, bool rememberAddress, bool passwordRequired = false)
+    void ConnectTo(string typed, bool rememberAddress, bool passwordRequired = false, string? listedAddress = null)
     {
         if (!TakeName(out string name)) return;
 
@@ -783,6 +786,8 @@ sealed class MultiplayerDialog(PlayerInterface player)
         }
 
         if (rememberAddress) Settings.Address = typed.Trim();
+        if (listedAddress is not null) request = request with { Display = listedAddress };
+
         Settings.Remember(request.Display);
         SaveSettings?.Invoke();
         if (passwordRequired)
@@ -855,17 +860,20 @@ sealed class MultiplayerDialog(PlayerInterface player)
     }
 
     /// <summary>
-    /// Whether the server takes every rule of the Server rules page; false, with the rule and its range shown, for a number it would refuse (the
-    /// server would only stop with an exit code).
+    /// Whether the server takes every rule of the Server rules page; false, with the rule and what it takes shown, for a value it would refuse
+    /// (the server would only stop with an exit code).
     /// </summary>
     bool CheckRules()
     {
         if (ServerRules.Invalid(Settings, HostedMode) is not { } rule) return true;
 
+        string caption = Loc.Tr(rule.Caption);
         string min = rule.Min.ToString("0.##", CultureInfo.InvariantCulture), max = rule.Max.ToString("0.##", CultureInfo.InvariantCulture);
         Rules.Select(rule.Key);
         _page = MultiplayerPage.Host;
-        SetStatus(Loc.Tr("{1} is a number from {2} to {3}.", Loc.Tr(rule.Caption), min, max), true);
+        SetStatus(rule.Kind == ServerRuleKind.Number
+            ? Loc.Tr("{1} is a number from {2} to {3}.", caption, min, max)
+            : Loc.Tr("{1}: {2}", caption, Loc.Tr(rule.Hint)), true);
         return false;
     }
 

@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
+using Meitou.Data.World;
 using Meitou.Game.Rendering.Foliage;
 using Meitou.Game.Rendering.Frame;
 using Meitou.Game.Rendering.Gi;
@@ -7,6 +8,7 @@ using Meitou.Game.Rendering.Objects;
 using Meitou.Game.Rendering.Terrain;
 using SharpMetal.Foundation;
 using SharpMetal.Metal;
+using RayObject = Meitou.Game.Rendering.Objects.WorldObjectRenderer.RayObject;
 
 namespace Meitou.Game.Rendering.Metal.Gi;
 
@@ -47,9 +49,9 @@ internal sealed unsafe class MetalGiScene : IDisposable
     const int FrameBlasCostBudget = 65_000;
 
     /// <summary>
-    /// The foliage the probes see: at least this radius, within this range.
+    /// The foliage the probes see: at least this radius (aligned with <see cref="FoliageSizes.LargeFrom"/>), within this range.
     /// </summary>
-    const float FoliageMinSize = 150, FoliageRange = 4000;
+    const float FoliageMinSize = FoliageSizes.LargeFrom, FoliageRange = 4000;
 
     /// <summary>
     /// The top level is built again this many updates after its last build even when its instances are the same.
@@ -71,12 +73,12 @@ internal sealed unsafe class MetalGiScene : IDisposable
     /// <summary>
     /// See <see cref="SmallFoliageMinSize"/>.
     /// </summary>
-    const int SmallFoliageInstances = 5000;
+    const int SmallFoliageInstances = 10000;
 
     /// <summary>
     /// The instances kept for the foliage block.
     /// </summary>
-    const int FoliageReserve = 14336;
+    const int FoliageReserve = 32768;
 
     /// <summary>
     /// The objects' share of the instances: the rest is the foliage's, small foliage included.
@@ -226,6 +228,7 @@ internal sealed unsafe class MetalGiScene : IDisposable
     {
         _ctx = ctx;
         _builds = new MetalBuilds(ctx);
+        _foliageBuilds = new(FoliageEntry);
         var fine = new MetalTerrainGrid(ctx, "metal gi terrain fine", TracedSunShaders.FineTerrainCells, 8);
         var mid = new MetalTerrainGrid(ctx, "metal gi terrain mid", TracedSunShaders.MidTerrainCells, TracedSunShaders.MidTerrainSpacing,
             slack: 1f / 6f);
@@ -311,7 +314,12 @@ internal sealed unsafe class MetalGiScene : IDisposable
     /// <summary>
     /// Reused buffer for <see cref="WorldObjectRenderer.RayInstances"/>.
     /// </summary>
-    readonly List<ObjectStreamer.Instance> _nearObjects = [];
+    readonly List<RayObject> _nearObjects = [];
+
+    /// <summary>
+    /// The selected objects' order by priority when the scene cannot fit them all.
+    /// </summary>
+    readonly KeySort<float, RayObject> _objectSort = new();
 
     /// <summary>
     /// The objects within <see cref="GiScene.ProbeRange"/> of the eye snapped to <see cref="SelectionSnap"/>, while instances and records last.
@@ -322,41 +330,65 @@ internal sealed unsafe class MetalGiScene : IDisposable
             * SelectionSnap;
 
         float range = Casters ? MathF.Max(Range, GiScene.ProbeRange) : GiScene.ProbeRange;
-        objects.RayInstances(snapped, range + SelectionSnap * 0.87f, _nearObjects);
-        foreach (var inst in _nearObjects)
+        objects.RayInstances(snapped, range + SelectionSnap * 0.87f, _nearObjects, lamps);
+
+        var items = CollectionsMarshal.AsSpan(_nearObjects);
+        if (items.Length <= ObjectInstances)
         {
-            if (_instances.Count >= ObjectInstances) break;
-
-            var entry = ObjectEntry(inst.Gpu!);
-            if (entry is null) continue;
-            if (_records.Count + entry.Records.Length > MaxRecords) break;
-
-            entry.LastUsed = _frame;
-            AddObject(inst, entry, objects, lamps);
+            foreach (ref readonly var item in items)
+                if (!TryAddMetalObject(in item, eye, objects)) break;
+            return;
         }
+
+        foreach (int i in _objectSort.Order(items, ObjectPriority))
+            if (!TryAddMetalObject(in items[i], eye, objects)) break;
+    }
+
+    /// <summary>
+    /// Near objects rank by distance, the rest by angular size. Metal shares one object budget across both ranges.
+    /// </summary>
+    static float ObjectPriority(RayObject item)
+    {
+        float distance = MathF.Max(item.Priority, 0f);
+
+        return distance <= GiScene.ProbeRange + SelectionSnap ? distance * 1e-6f : distance / MathF.Max(item.Instance.Radius, 1f);
+    }
+
+    /// <summary>
+    /// Adds one object instance to the Metal scene while instances and records remain; false when full.
+    /// </summary>
+    bool TryAddMetalObject(in RayObject item, Vector3 eye, WorldObjectRenderer objects)
+    {
+        if (_instances.Count >= ObjectInstances) return false;
+
+        var entry = ObjectEntry(item.Instance.Gpu!, objects.RayLevel(item.Instance, eye));
+        if (entry is null) return true;
+        if (_records.Count + entry.Records.Length > MaxRecords) return false;
+
+        entry.LastUsed = _frame;
+        AddObject(in item, entry, objects);
+        return true;
     }
 
     /// <summary>
     /// An object's instance and its parts' records with this frame's textures, emitter and interior bits; a part cut by its map makes the instance
     /// report candidates.
     /// </summary>
-    void AddObject(ObjectStreamer.Instance inst, MetalBottomLevel entry, WorldObjectRenderer objects, WorldLamps? lamps)
+    void AddObject(in RayObject item, MetalBottomLevel entry, WorldObjectRenderer objects)
     {
+        var inst = item.Instance;
         var world = inst.Transform;
         world.Translation -= Origin;
         uint first = (uint)_records.Count;
-        bool hidden = objects.RayHidden(inst);
-        uint interior = (objects.RayInterior(inst) ? 1u : 0u) | (hidden ? 2u : 0u);
-        uint emitter = lamps?.Emitter(inst.Placed.PlacementId) ?? 0;
+        bool hidden = item.Hidden;
         bool cut = false;
 
         for (int k = 0; k < entry.Records.Length; k++)
         {
             var record = entry.Records[k];
-            record.Texture = objects.RayTexture(inst.Materials!, entry.Parts[k]);
-            record.Emitter = emitter;
-            record.Interior = interior;
-            (record.SunMap, record.SunCut) = objects.RayCut(inst.Materials!, entry.Parts[k]);
+            (record.Texture, record.SunMap, record.SunCut) = objects.RayMaps(inst.Materials!, entry.Parts[k]);
+            record.Emitter = item.Emitter;
+            record.Interior = item.Interior;
             cut |= record.SunCut > 0;
             _records.Add(record);
         }
@@ -382,31 +414,40 @@ internal sealed unsafe class MetalGiScene : IDisposable
     }
 
     /// <summary>
-    /// The mesh's bottom level, built now when the frame's budget allows (null: not yet, or nothing to trace).
+    /// Maximum object and foliage bottom levels built in this update.
     /// </summary>
-    MetalBottomLevel? ObjectEntry(GpuObjectMesh gpu)
+    int MeshBuildBudget => _frame <= 2 ? MaxBuildsPerFrame : LiveBuildsPerFrame;
+
+    /// <summary>
+    /// The mesh's bottom level at <paramref name="requestedLevel"/>, built now when the frame's budget allows (falling back to an already-built base
+    /// entry if over budget; null when not yet built or nothing to trace).
+    /// </summary>
+    MetalBottomLevel? ObjectEntry(GpuObjectMesh gpu, int requestedLevel)
     {
-        int level = Math.Clamp(gpu.MinLevel, 0, Math.Max(gpu.LevelCount - 1, 0));
-        var source = gpu.Manual.Length > level && gpu.Manual[level] is { } manual ? manual : gpu;
-        int sourceLevel = ReferenceEquals(source, gpu) ? level : 0;
+        var source = GiScene.ObjectSource(gpu, requestedLevel, out int sourceLevel);
+        object key = source.RayKey(sourceLevel);
 
-        if (_meshes.TryGetValue(gpu, out var entry))
+        // As in the Vulkan gather, the streamer only replaces buffers between updates.
+        _meshes.TryGetValue(key, out var entry);
+        if (entry is not null && entry.LastUsed == _frame) return entry;
+
+        if (entry is not null)
         {
-            if (BuiltFrom(entry, source)) return entry;
+            if (GiScene.BuiltFrom(entry.Sources, source)) return entry;
 
-            Drop(gpu, entry);
+            Drop(key, entry);
         }
 
-        int meshBudget = _frame <= 2 ? MaxBuildsPerFrame : LiveBuildsPerFrame;
-        if (_builds.Count >= meshBudget) return null;
+        if (_builds.Count >= MeshBuildBudget)
+            return _meshes.TryGetValue(gpu, out var fallback) && GiScene.BuiltFrom(fallback.Sources, gpu) ? fallback : null;
 
-        return BuildObject(gpu, source, sourceLevel);
+        return BuildObject(gpu, key, source, sourceLevel);
     }
 
     /// <summary>
-    /// A mesh's bottom level from <paramref name="source"/>'s parts at <paramref name="level"/>, a record per part.
+    /// A mesh's bottom level from <paramref name="source"/>'s parts at <paramref name="level"/>, kept under <paramref name="key"/>, a record per part.
     /// </summary>
-    MetalBottomLevel? BuildObject(GpuObjectMesh gpu, GpuObjectMesh source, int level)
+    MetalBottomLevel? BuildObject(GpuObjectMesh gpu, object key, GpuObjectMesh source, int level)
     {
         var geometries = new List<MTLAccelerationStructureTriangleGeometryDescriptor>();
         var records = new List<GeometryRecord>();
@@ -438,10 +479,10 @@ internal sealed unsafe class MetalGiScene : IDisposable
         if (_frame > 2 && _blasBuiltAny && cost > _blasCostRemaining)
         {
             foreach (var g in geometries) g.Dispose();
-            return null;
+            return _meshes.TryGetValue(gpu, out var costFallback) && GiScene.BuiltFrom(costFallback.Sources, gpu) ? costFallback : null;
         }
         var sources = source.Parts.Select(p => (object)p.Vertices).Prepend(source).ToArray();
-        var built = Keep(gpu, "metal gi object", geometries, records, parts, resident, sources);
+        var built = Keep(key, "metal gi object", geometries, records, parts, resident, sources);
         if (built is not null)
         {
             _blasBuiltAny = true;
@@ -483,20 +524,6 @@ internal sealed unsafe class MetalGiScene : IDisposable
     };
 
     /// <summary>
-    /// Whether <paramref name="entry"/> was built from <paramref name="source"/> and its current parts' vertex buffers.
-    /// </summary>
-    static bool BuiltFrom(MetalBottomLevel entry, GpuObjectMesh source)
-    {
-        var s = entry.Sources;
-        if (s.Length != source.Parts.Count + 1 || !ReferenceEquals(s[0], source)) return false;
-
-        for (int i = 0; i < source.Parts.Count; i++)
-            if (!ReferenceEquals(s[i + 1], source.Parts[i].Vertices)) return false;
-
-        return true;
-    }
-
-    /// <summary>
     /// An instance of <paramref name="bottom"/> placed by <paramref name="world"/> (relative to the origin), its first record
     /// <paramref name="firstRecord"/> (the current count when omitted), and what it reaches made resident.
     /// </summary>
@@ -528,11 +555,6 @@ internal sealed unsafe class MetalGiScene : IDisposable
     readonly List<(MetalBottomLevel Entry, Matrix4x4 World, FoliageRayMesh Mesh, byte Mask, Vector4 Sphere)> _foliage = [];
 
     /// <summary>
-    /// The unique foliage meshes referenced by <see cref="_foliage"/>, checked each frame for buffer disposal without global invalidations.
-    /// </summary>
-    readonly HashSet<FoliageRayMesh> _foliageMeshes = [];
-
-    /// <summary>
     /// The candidates of a rebuild.
     /// </summary>
     readonly List<(FoliageRayMesh Mesh, Matrix4x4 Transform, float Distance, Vector4 Sphere, long Appeared)> _rayFoliage = [];
@@ -543,9 +565,14 @@ internal sealed unsafe class MetalGiScene : IDisposable
     readonly List<(FoliageRayMesh Mesh, Matrix4x4 Transform, float Distance, Vector4 Sphere, long Appeared)> _raySmallFoliage = [];
 
     /// <summary>
-    /// The eye, update and residency stamp the block was gathered at, and whether every mesh had its structure.
+    /// Mesh builds deferred by the frame budget for the installed selection.
     /// </summary>
-    (Vector3 Eye, long Frame, ulong Stamp, bool Complete) _foliageState = (default, long.MinValue / 2, 0, false);
+    readonly FoliageBuildQueue<MetalBottomLevel> _foliageBuilds;
+
+    /// <summary>
+    /// The eye, update and residency stamp the block was gathered at.
+    /// </summary>
+    (Vector3 Eye, long Frame, ulong Stamp) _foliageState = (default, long.MinValue / 2, 0);
 
     /// <summary>
     /// Whether the block was gathered with <see cref="Casters"/>, the caster angle its small foliage was chosen with, and its range.
@@ -589,28 +616,8 @@ internal sealed unsafe class MetalGiScene : IDisposable
         MathF.Min(casters ? MathF.Max(FoliageRange, range) : FoliageRange, MathF.Max(foliage.FarReach, FoliageRange));
 
     /// <summary>
-    /// Whether any GPU buffer backing a mesh in <see cref="_foliage"/> has been disposed.
-    /// </summary>
-    bool HasDisposedFoliage()
-    {
-        foreach (var mesh in _foliageMeshes)
-            if (!mesh.IsAlive) return true;
-        return false;
-    }
-
-    /// <summary>
-    /// Whether a structure the cached foliage block still names is no longer in <see cref="_meshes"/>.
-    /// </summary>
-    bool HasMissingFoliageStructures()
-    {
-        foreach (var mesh in _foliageMeshes)
-            if (!_meshes.ContainsKey(mesh.Key)) return true;
-        return false;
-    }
-
-    /// <summary>
     /// The foliage block's instances, with this frame's textures in their records (rebuilt when stale: on the first update, when the eye moved past
-    /// the hysteresis threshold, when a mesh in the block was unloaded, when plants in range became resident, soon after a block that lacked meshes).
+    /// the hysteresis threshold, when a mesh in the block was unloaded, or when plants in range became resident).
     /// </summary>
     void AddFoliageBlock(Vector3 eye, Vector3? focus, FoliageRenderer foliage)
     {
@@ -621,12 +628,15 @@ internal sealed unsafe class MetalGiScene : IDisposable
         bool stale = s.Frame < 0
             || MathF.Abs(gatherRange - _foliageCasters.Range) > MathF.Max(1000f, 0.10f * _foliageCasters.Range)
             || Vector3.DistanceSquared(anchor, s.Eye) > moveLimit * moveLimit
-            || HasDisposedFoliage() || HasMissingFoliageStructures() || !s.Complete && _frame - s.Frame >= 2 || _foliageCasters.Casters != Casters
+            || _foliageBuilds.HasDisposedMesh() || _foliageBuilds.HasMissingStructure(_meshes)
+            || _foliageCasters.Casters != Casters
             || _frame - s.Frame >= AppearRebuildFrames && foliage.RayStamp(s.Eye, _foliageCasters.Range) != s.Stamp
             || Casters && MathF.Abs(CasterAngle - _foliageCasters.Angle) > 0.15f * _foliageCasters.Angle;
-        if (stale) RebuildFoliage(anchor, anchorGap, foliage);
 
-        foreach (var mesh in _foliageMeshes) foliage.RefreshRayTextures(mesh);
+        if (stale) RebuildFoliage(anchor, anchorGap, foliage);
+        else if (_builds.Count < MeshBuildBudget && _foliageBuilds.Retry(_frame)) PackFoliage();
+
+        foreach (var mesh in _foliageBuilds.Meshes) foliage.RefreshRayTextures(mesh);
 
         int count = 0;
         foreach (var (entry, world, mesh, mask, sphere) in _foliage)
@@ -665,58 +675,56 @@ internal sealed unsafe class MetalGiScene : IDisposable
     /// </summary>
     void RebuildFoliage(Vector3 anchor, float anchorGap, FoliageRenderer foliage)
     {
-        bool sortTop = !_foliageState.Complete;
+        bool sortTop = _foliageState.Frame < 0 || _foliageBuilds.Pending;
         int extra = sortTop ? 2048 : 0;
-        _foliage.Clear();
-        _foliageMeshes.Clear();
         _rayFoliage.Clear();
 
-        // The traced sun's trees reach as far as its shadows (clamped to draw reach), nearest first while the budget lasts; the probes' rays are shorter than either.
+        // The traced sun's trees reach as far as its shadows (clamped to draw reach). The probes' rays are shorter than either.
         float range = FoliageGatherRange(Casters, Range, foliage);
         ulong stamp = foliage.RayStamp(anchor, range);
         _raySmallFoliage.Clear();
         if (Casters)
         {
             foliage.RayInstancesPair(anchor, range, FoliageMinSize, SmallFoliageMinSize, CasterAngle,
-                _rayFoliage, FoliageReserve + extra, _raySmallFoliage, SmallFoliageInstances + extra, FoliageMoveLimitFor(range) + anchorGap, sortTop);
+                _rayFoliage, FoliageReserve + extra, _raySmallFoliage, FoliageReserve + SmallFoliageInstances + extra,
+                FoliageMoveLimitFor(range) + anchorGap, sortTop);
         }
         else foliage.RayInstances(anchor, range, FoliageMinSize, _rayFoliage, limit: FoliageReserve + extra, sortTop: sortTop);
 
-        bool complete = GatherFoliage(_rayFoliage, TracedSunShaders.Foliage, FoliageReserve);
-
-        // The foliage the probes leave out, for the sun alone (a bush casts a shadow as a tree does): the largest on screen first.
-        if (Casters) complete &= GatherFoliage(_raySmallFoliage, TracedSunShaders.SmallFoliage, FoliageReserve + SmallFoliageInstances);
-
-        _foliageState = (anchor, _frame, stamp, complete);
+        _foliageState = (anchor, _frame, stamp);
         _foliageCasters = (Casters, CasterAngle, range);
+        _foliageBuilds.Begin(_frame);
+        PackFoliage();
     }
 
     /// <summary>
-    /// The candidates of <paramref name="source"/> into the block under <paramref name="mask"/> while it holds fewer than <paramref name="room"/>;
-    /// false when a mesh's structure was not built yet.
+    /// Pack the already selected trees and rocks first, then the smaller shadow casters in the remaining space.
     /// </summary>
-    bool GatherFoliage(List<(FoliageRayMesh Mesh, Matrix4x4 Transform, float Distance, Vector4 Sphere, long Appeared)> source, byte mask, int room)
+    void PackFoliage()
     {
-        bool complete = true;
+        _foliage.Clear();
 
+        PackFoliageGroup(_rayFoliage, TracedSunShaders.Foliage, FoliageReserve);
+        if (_foliageCasters.Casters)
+            PackFoliageGroup(_raySmallFoliage, TracedSunShaders.SmallFoliage, FoliageReserve + SmallFoliageInstances);
+    }
+
+    /// <summary>
+    /// Append the ready placements in selection order while the group has room.
+    /// </summary>
+    void PackFoliageGroup(List<(FoliageRayMesh Mesh, Matrix4x4 Transform, float Distance, Vector4 Sphere, long Appeared)> source, byte mask, int room)
+    {
         foreach (var (mesh, transform, _, sphere, _) in source)
         {
             if (_foliage.Count >= room) break;
 
-            var entry = FoliageEntry(mesh);
-            if (entry is null)
-            {
-                complete = false;
-                continue;
-            }
+            var entry = _foliageBuilds.Get(mesh, out _);
+            if (entry is null) continue;
 
             var world = transform;
             world.M14 = 0;
-            _foliageMeshes.Add(mesh);
             _foliage.Add((entry, world, mesh, mask, sphere));
         }
-
-        return complete;
     }
 
     /// <summary>
@@ -726,8 +734,7 @@ internal sealed unsafe class MetalGiScene : IDisposable
     MetalBottomLevel? FoliageEntry(FoliageRayMesh mesh)
     {
         if (_meshes.TryGetValue(mesh.Key, out var entry)) return entry;
-        int meshBudget = _frame <= 2 ? MaxBuildsPerFrame : LiveBuildsPerFrame;
-        if (_builds.Count >= meshBudget) return null;
+        if (_builds.Count >= MeshBuildBudget) return null;
 
         var geometries = new List<MTLAccelerationStructureTriangleGeometryDescriptor>();
         var records = new List<GeometryRecord>();
@@ -1070,16 +1077,22 @@ internal sealed unsafe class MetalGiScene : IDisposable
     #region Eviction
 
     /// <summary>
+    /// Keys to drop after walking the bottom-level cache.
+    /// </summary>
+    readonly List<object> _stale = [];
+
+    /// <summary>
     /// Drops the structures not in the scene for <see cref="KeepFrames"/> updates (after the frames in flight). A structure the cached foliage
     /// block still names stays, even on frames that leave the world foliage out.
     /// </summary>
     void Evict()
     {
-        var held = new HashSet<MetalBottomLevel>();
-        foreach (var item in _foliage) held.Add(item.Entry);
+        // Metal owns its bottom levels and retirement queue. As on Vulkan the packed block already pins each distinct entry.
+        _stale.Clear();
+        foreach (var (key, entry) in _meshes)
+            if (_frame - entry.LastUsed > KeepFrames && !_foliageBuilds.Held.Contains(entry)) _stale.Add(key);
 
-        var stale = _meshes.Where(e => _frame - e.Value.LastUsed > KeepFrames && !held.Contains(e.Value)).Select(e => e.Key).ToList();
-        foreach (var key in stale) Drop(key, _meshes[key]);
+        foreach (var key in _stale) Drop(key, _meshes[key]);
     }
 
     /// <summary>

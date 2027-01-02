@@ -64,9 +64,26 @@ public static class DdsReader
     public static DdsFile Read(byte[] data) => Parse(data.AsSpan(), data.Length, data);
 
     /// <summary>
+    /// Reads the headers and all surface offsets without retaining pixels. A streaming caller can choose a mip before reading its bytes.
+    /// </summary>
+    public static DdsFile ReadLayout(Microsoft.Win32.SafeHandles.SafeFileHandle file) => ReadLayout(file, out _);
+
+    /// <summary>
+    /// Also returns the length used for surface validation so a read of the selected tail uses that same file size.
+    /// </summary>
+    static DdsFile ReadLayout(Microsoft.Win32.SafeHandles.SafeFileHandle file, out long length)
+    {
+        length = RandomAccess.GetLength(file);
+        if (length > int.MaxValue) throw new DdsFormatException($"File of {length} bytes is too large.");
+
+        Span<byte> head = stackalloc byte[4 + HeaderSize + Dx10HeaderSize];
+        return Parse(head[..ReadFully(file, head, 0)], length, []);
+    }
+
+    /// <summary>
     /// Reads a DDS file from an open handle keeping only what <paramref name="keep"/> chooses. The headers are read first (<paramref name="whole"/>:
     /// every surface laid out, no data), <paramref name="keep"/> returns the file as it is to be held (its top mips dropped by
-    /// <see cref="TextureQuality.DropTopMips"/>, the surfaces re-sliced), and only the bytes from its first surface on are read. A dropped top level
+    /// <see cref="DdsFile.DropMips"/>, the surfaces re-sliced), and only the bytes from its first surface on are read. A dropped top level
     /// is three quarters of a mip chain's bytes, which were read, held and thrown away with the file. The result's <see cref="DdsFile.Data"/> starts
     /// at its first surface (the offsets are rebased); when <paramref name="keep"/> returns <paramref name="whole"/> itself (nothing dropped) the
     /// result is the whole file, as <see cref="Read"/> returns it, and <paramref name="whole"/> is that file. With <paramref name="pool"/> the
@@ -77,11 +94,7 @@ public static class DdsReader
     public static DdsFile ReadKept(Microsoft.Win32.SafeHandles.SafeFileHandle file, Func<DdsFile, DdsFile> keep, out DdsFile whole,
         System.Buffers.ArrayPool<byte>? pool = null)
     {
-        long length = RandomAccess.GetLength(file);
-        if (length > int.MaxValue) throw new DdsFormatException($"File of {length} bytes is too large.");
-        Span<byte> head = stackalloc byte[4 + HeaderSize + Dx10HeaderSize];
-        head = head[..ReadFully(file, head, 0)];
-        var headers = Parse(head, length, []);
+        var headers = ReadLayout(file, out long length);
         var kept = keep(headers);
         bool all = ReferenceEquals(kept, headers) || kept.Surfaces.Count == 0;
         int first = all ? 0 : kept.Surfaces[0].Offset, count = (int)(length - first);
@@ -107,11 +120,7 @@ public static class DdsReader
     /// </summary>
     public static DdsFile ReadTopSurface(Microsoft.Win32.SafeHandles.SafeFileHandle file)
     {
-        long length = RandomAccess.GetLength(file);
-        if (length > int.MaxValue) throw new DdsFormatException($"File of {length} bytes is too large.");
-        Span<byte> head = stackalloc byte[4 + HeaderSize + Dx10HeaderSize];
-        head = head[..ReadFully(file, head, 0)];
-        var headers = Parse(head, length, []);
+        var headers = ReadLayout(file);
         if (headers.Surfaces.Count == 0) throw new DdsFormatException("No surfaces.");
         var top = headers.Surfaces[0];
         var data = new byte[top.Length];
@@ -282,7 +291,11 @@ public static class DdsReader
     /// </summary>
     static List<DdsSurface> LayOutSurfaces(in Header header, long fileLength)
     {
-        var surfaces = new List<DdsSurface>(header.Images * header.MipCount);
+        // Check the declared count before sizing the list. Even a one-pixel uncompressed surface needs a byte.
+        long count = (long)header.Images * header.MipCount;
+        if (count < 1 || count > fileLength - header.HeaderEnd) throw new DdsFormatException("Bad DDS surface count.");
+
+        var surfaces = new List<DdsSurface>((int)count);
         long offset = header.HeaderEnd;
         for (int image = 0; image < header.Images; image++)
             for (int level = 0; level < header.MipCount; level++)

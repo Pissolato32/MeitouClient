@@ -250,7 +250,7 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
         if (!CanWalk(c)) return OrderCheck.Blocked();
         return BedFor(world, slot, order) is { Kind: FixtureKind.Bed }
             ? OrderCheck.Run
-            : OrderCheck.Blocked(c.IsPlayer ? $"{world.ShownName(c, ShownPlace.Notice)}: no free bed nearby" : null, posted: true);
+            : OrderCheck.Blocked(c.IsPlayer ? LockSystem.Line(world, c, Loc.Mark("no free bed nearby")) : null, posted: true);
     }
 
     /// <inheritdoc/>
@@ -476,10 +476,7 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
                     || world.Fixtures.FindBed(world, s, data.Relations, f => Reserved(world.Characters, f, t.Character)) is not { } other)
             {
                 if (c.IsPlayer)
-                {
-                    string sleeperName = world.ShownName(c, ShownPlace.Notice);
-                    world.PostAbout(c, carrying ? $"{sleeperName}: no free bed nearby" : $"{sleeperName}: the bed is taken");
-                }
+                    LockSystem.Say(world, c, carrying ? Loc.Mark("no free bed nearby") : Loc.Mark("the bed is taken"));
                 if (!carrying) TaskStart.Stand(table, s);
                 return false;
             }
@@ -509,7 +506,7 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
             {
                 world.Fixtures.MarkUnreachable(world, bed, c.Faction);
                 FixtureRegistry.MarkBadNode(world, bed, n.Position);
-                if (c.IsPlayer) world.PostAbout(c, $"{world.ShownName(c, ShownPlace.Notice)} cannot get to the bed");
+                if (c.IsPlayer) world.PostAbout(c, Loc.Tr("{1} cannot get to the bed", world.ShownName(c, ShownPlace.Notice)));
                 if (!carrying) TaskStart.Stand(table, s);
                 return false;
             }
@@ -568,8 +565,9 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
     }
 
     /// <summary>
-    /// The carrier at the bed: the rent (the cheaper of the carrier's and the body's, <c>FUN_140358170</c>), then the body is let go and lies in the
-    /// bed (<c>FUN_140358670</c>). False: over.
+    /// The carrier at the bed: the rent (the cheaper of the carrier's and the body's, <c>FUN_140358170</c>; the carrier's in a bed a player lists for
+    /// rent when the body is an NPC, who pays none there, <b>Engine</b>), then the body is let go and lies in the bed (<c>FUN_140358670</c>). False:
+    /// over.
     /// </summary>
     bool LayIn(World world, int s, CharacterCold c, CharacterId body, Fixture bed)
     {
@@ -577,20 +575,21 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
         if (!table.TryResolveNext(body, out int b) || table.Cold(b) is not { } bc) return false;
         if (!FixtureRegistry.IsFree(table, bed) || !FixtureRegistry.CanUseBed(world, b, bed))
         {
-            if (c.IsPlayer) world.PostAbout(c, $"{world.ShownName(c, ShownPlace.Notice)}: no free bed nearby");
+            if (c.IsPlayer) LockSystem.Say(world, c, Loc.Mark("no free bed nearby"));
             return Refused(world, c, bed);
         }
 
         if (!HasPower(world, c, bed)) return Refused(world, c, bed);
 
         int cost = Cost(world, bed, c.Faction);
-        if (cost != 0 && Cost(world, bed, bc.Faction) is var own and >= 0 && own < cost) cost = own;
+        bool paysNone = ListedFor(world, bed, c.Faction) && !world.Players.IsHuman(bc.Faction);
+        if (cost != 0 && !paysNone && Cost(world, bed, bc.Faction) is var own and >= 0 && own < cost) cost = own;
         if (!Pay(world, s, bed, cost)) return Refused(world, c, bed);
         Carry!.LetGo(world, s);
         if (world.Fixtures.EnterBed(world, body, bed)) world.Fixtures.NoteHeld(world, body, HeldCause.LaidIn, table.IdOf(s));
         else if (c.IsPlayer)
             world.PostAbout(c,
-                $"{world.ShownName(c, ShownPlace.Notice)} could not put {world.ShownName(bc, ShownPlace.Notice)} in the bed");
+                Loc.Tr("{1} could not put {2} in the bed", world.ShownName(c, ShownPlace.Notice), world.ShownName(bc, ShownPlace.Notice)));
 
         return false;
     }
@@ -619,7 +618,9 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
     /// the building; here the placed town of the bed's site, and a bed without a site, which the player built, has no town test: engine choice); else
     /// the bed's house must be public for beds (its resident squad's <c>public beds</c>, or a bar: its <c>building designation</c> is BD_BAR), or -1
     /// (not to be used); then the squad's <c>bed usage cost</c>, x4 for a skeleton bed. Before the public-beds test the bed must pass
-    /// <see cref="MayUse"/> (<c>canIUseThisBuilding</c>), else -1.
+    /// <see cref="MayUse"/> (<c>canIUseThisBuilding</c>), else -1. A bed the player built (<b>Engine</b>) costs its tenant 0 and everyone else -1;
+    /// unleased, its listed rent (<see cref="Construction.InnRentals.VisitorRent"/>), else 0 or -1 by its access tier, 0 while
+    /// a payment for it runs.
     /// </summary>
     public int Cost(World world, Fixture bed, int faction)
     {
@@ -627,7 +628,10 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
             return faction == tenant ? 0 : -1;
 
         if (bed.Site < 0 && world.Buildings.Find(bed.Building) is { } built)
-            return world.Players.MayUseSite(faction, built) ? 0 : -1;
+        {
+            int rent = world.Players.InnRentals.VisitorRent(world, built, faction);
+            return rent > 0 || world.Players.MayUseSite(faction, built) || PaidHoursLeft(world, bed, faction) > 0 ? rent : -1;
+        }
 
         int owner = bed.Owner;
         if (owner < 0 || owner == faction || !bed.Indoors) return 0;
@@ -729,20 +733,77 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
         }
 
         var purse = world.Players.OfCharacter(payer)!;
-        if (_paid.TryGetValue((bed.Id, purse.Index), out double when) && world.GameHours - when < Settings.RentHours) return true;
+        if (PaidHoursLeft(world, bed, purse.Index) > 0) return true;
         if (purse.Money < cost)
         {
             world.Post(purse, Loc.Tr("Can't afford c.{1} for bed rental.", cost));
             return false;
         }
 
-        purse.Money -= cost;
-        if (cost > 0)
-            world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Outflow,
-                Trading.EconomySource.BedRental, cost, purse.Index, -1));
+        TakeRent(world, purse, bed, cost);
         _paid[(bed.Id, purse.Index)] = world.GameHours;
         world.Post(purse, Loc.Tr("Paid c.{1} for bed rental.", cost));
         return true;
+    }
+
+    /// <summary>
+    /// The game hours left of the rent <paramref name="faction"/> last paid for <paramref name="bed"/>; 0 without a running payment.
+    /// </summary>
+    double PaidHoursLeft(World world, Fixture bed, int faction) =>
+        _paid.TryGetValue((bed.Id, faction), out double when) ? Math.Max(0, when + Settings.RentHours - world.GameHours) : 0;
+
+    /// <summary>
+    /// Whether a payment of <paramref name="faction"/> runs for a bed on the building <paramref name="building"/>.
+    /// </summary>
+    internal bool HasPaid(World world, string building, int faction)
+    {
+        foreach (var f in world.Fixtures.OfBuilding(building))
+            if (f.Kind == FixtureKind.Bed && PaidHoursLeft(world, f, faction) > 0) return true;
+
+        return false;
+    }
+
+    /// <summary>
+    /// Ends every payment for the beds on <paramref name="building"/>: each payer whose payment ran, with the share of its day left.
+    /// </summary>
+    internal List<(int Faction, double Left)> EndPayments(World world, string building)
+    {
+        var ended = new List<(int Faction, double Left)>();
+        foreach (var f in world.Fixtures.OfBuilding(building))
+        {
+            if (f.Kind != FixtureKind.Bed) continue;
+
+            foreach (var key in _paid.Keys.Where(k => k.Bed == f.Id).ToList())
+            {
+                if (PaidHoursLeft(world, f, key.Faction) is > 0 and var left) ended.Add((key.Faction, left / Settings.RentHours));
+                _paid.Remove(key);
+            }
+        }
+
+        return ended;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="bed"/> is one a player built and lists for rent, which charges <paramref name="faction"/>.
+    /// </summary>
+    static bool ListedFor(World world, Fixture bed, int faction) =>
+        bed.Site < 0 && world.Buildings.Find(bed.Building) is { } built && world.Players.InnRentals.VisitorRent(world, built, faction) > 0;
+
+    /// <summary>
+    /// Takes <paramref name="cost"/> from <paramref name="purse"/>: to the owner of a listed bed a player built
+    /// (<see cref="Construction.InnRentals.PayVisit"/>), out of the world for a town bed.
+    /// </summary>
+    void TakeRent(World world, PlayerFaction purse, Fixture bed, int cost)
+    {
+        if (bed.Site < 0 && world.Buildings.Find(bed.Building) is { } built)
+        {
+            Construction.InnRentals.PayVisit(world, data.Db, built, purse, cost);
+            return;
+        }
+
+        purse.Money -= cost;
+        world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Outflow,
+            Trading.EconomySource.BedRental, cost, purse.Index, -1));
     }
 
     /// <summary>
@@ -961,14 +1022,14 @@ public sealed class BedSystem(PopulationData data, BedSettings? settings = null)
     }
 
     /// <summary>
-    /// The rest of the desire of goal 106 (<c>FUN_1405a0d50</c>, <b>Verified</b>): the carrier regards the body as friendly, its squad's memory of
-    /// the body holds no grudge tag, and a police-like carrier is owed no bounty by the body.
+    /// The rest of the desire of goal 106 (<c>FUN_1405a0d50</c>, <b>Verified</b>): the carrier regards the body as friendly (a working disguise
+    /// counts), its squad's memory of the body holds no grudge tag, and a police-like carrier is owed no bounty by the body.
     /// </summary>
     static bool WantsToPutIn(World world, int slot, CharacterCold c, int body, CharacterCold bc)
     {
         if (world.SystemOf<Dialogue.DialogueSystem>() is { } dialogue)
         {
-            if (!dialogue.RegardsFriendly(world, slot, body)) return false;
+            if (!dialogue.RegardsFriendly(world, slot, body, disguise: true)) return false;
             if (dialogue.Memory.Find(world, c.SquadId, world.Characters.IdOf(body)) is { } known
                 && ((known.Long & Dialogue.MemoryTag.GrudgeLongMask) != 0 || (known.Short & Dialogue.MemoryTag.GrudgeShortMask) != 0)) return false;
         }

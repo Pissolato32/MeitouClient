@@ -1,6 +1,7 @@
 using System.Numerics;
 using Meitou.Game.Host.Cameras;
 using Meitou.Game.Host.Input;
+using Meitou.Game.Host.WorldSync;
 using Meitou.Simulation;
 using Meitou.Simulation.Session;
 
@@ -91,6 +92,12 @@ public abstract class ClientSession : ISessionView, IDisposable
     /// itself for a session that runs its world.
     /// </summary>
     public virtual WorldSnapshot ServerSnapshot => CurrentSnapshot;
+
+    /// <summary>
+    /// Whether the panels shown for a selected or inspected character (health, skills, meters) are the world's own. False on a replica while it still
+    /// shows them as they last came, until the server sends the newly picked character's (docs/replication.md "Responsiveness").
+    /// </summary>
+    internal virtual bool PanelsAreCurrent(CharacterId id) => true;
 
     /// <summary>
     /// The link's latency as one line (the round trip and how far the picture is held back); null for a session with no link. The fps counter
@@ -366,6 +373,25 @@ public abstract class ClientSession : ISessionView, IDisposable
     #endregion
 
     #region Seam
+
+    /// <summary>
+    /// One index for the shown characters, shared by the interface, audio and character draw list on the render thread.
+    /// </summary>
+    readonly SnapshotIndex _shownCharacters = new();
+
+    /// <summary>
+    /// Finds a character by slot and generation in the current snapshot or the one a draw is already reading.
+    /// </summary>
+    internal CharacterSnapshot? CharacterOf(CharacterId id, WorldSnapshot? shown = null)
+    {
+        _shownCharacters.Index(shown ?? CurrentSnapshot);
+        return _shownCharacters.TryGetValue(id, out var found) ? found : null;
+    }
+
+    /// <summary>
+    /// Releases the old snapshot on a change of world.
+    /// </summary>
+    internal void ClearCharacterIndex() => _shownCharacters.Clear();
 
     /// <inheritdoc/>
     public abstract WorldSnapshot CurrentSnapshot { get; }

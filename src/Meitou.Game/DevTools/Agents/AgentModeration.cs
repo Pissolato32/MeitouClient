@@ -22,7 +22,7 @@ sealed class AgentModeration(GameHost host)
         add("server-status", "server-status", "JSON of what a status page shows: the build's version, the connected players' names, the most players, "
             + "the game's day, clock and daytime, and whether the world is paused", ControlStatus);
         add("server-players", "server-players", "JSON of the server's players as its host and admins see them: seat, identity, name, faction, ping, "
-            + "host, connected, muted", ControlPlayers);
+            + "host, admin, connected, muted", ControlPlayers);
         add("server-bans", "server-bans [search]", "JSON of the server's bans in force, the newest first; a search keeps those whose name, identity, "
             + "reason or banner holds it", ControlBans);
         add("server-kick", "server-kick <identity>", "disconnects the player and refuses them for 10 minutes", Request(HostRequestKind.Kick));
@@ -30,8 +30,19 @@ sealed class AgentModeration(GameHost host)
             "bans the identity (and its IP by default) for the minutes given (0: for good), written to the server's moderation file before the player "
             + "is disconnected", ControlBan);
         add("server-unban", "server-unban <identity>", "lifts the identity's ban", Request(HostRequestKind.Unban));
-        add("server-mute", "server-mute <identity>", "mutes the identity in the chat", Request(HostRequestKind.Mute));
+        add("server-granttitle", "server-granttitle <badge|\"custom title\"> <player|identity> [#RRGGBB]",
+            "award a permanent built-in or custom chat title",
+            (args, con) => Carry(con, HostRequestKind.GrantTitle, QuoteArgs(args)));
+        add("server-revoketitle", "server-revoketitle <badge|\"custom title\"> <player|identity>",
+            "remove a permanent built-in or custom chat title",
+            (args, con) => Carry(con, HostRequestKind.RevokeTitle, QuoteArgs(args)));
+        add("server-mute", "server-mute <identity> [duration|0]",
+            "mutes the identity in text and voice chat (minutes, or Nm/Nh/Nd; 0 or omitted: permanent)", ControlMute);
         add("server-unmute", "server-unmute <identity>", "lifts the identity's mute", Request(HostRequestKind.Unmute));
+        add("server-grantadmin", "server-grantadmin <identity>", "grants admin access to the identity without the password",
+            Request(HostRequestKind.GrantAdmin));
+        add("server-revokeadmin", "server-revokeadmin <identity>", "removes admin access from the identity",
+            Request(HostRequestKind.RevokeAdmin));
         add("server-say", "server-say <text...>", "announces the text to every player as the server: a line in the chat no player can ignore and "
             + "a message on screen (a restart warning before an update)", ControlSay);
     }
@@ -91,6 +102,22 @@ sealed class AgentModeration(GameHost host)
         }
 
         Carry(con, HostRequestKind.Ban, Multiplayer.RconCommands.BanPayload(identity, minutes, reason, option));
+    }
+
+    /// <summary>
+    /// The <c>server-mute</c> command (usage and help at its registration in <see cref="Register"/>).
+    /// </summary>
+    void ControlMute(IReadOnlyList<string> args, DevConsole con)
+    {
+        const string usage = "usage: server-mute <identity> [duration|0] (minutes, or Nm/Nh/Nd)";
+        int minutes = 0;
+        if (args.Count is < 1 or > 2 || (args.Count == 2 && !Multiplayer.RconCommands.TryParseMuteDuration(args[1], out minutes)))
+        {
+            con.Error(usage);
+            return;
+        }
+
+        Carry(con, HostRequestKind.Mute, Multiplayer.RconCommands.MutePayload(args[0], minutes));
     }
 
     /// <summary>
@@ -184,6 +211,7 @@ sealed class AgentModeration(GameHost host)
         w.WriteString("faction", p.Faction);
         w.WriteNumber("ping", p.PingMs);
         w.WriteBoolean("host", p.IsHost);
+        w.WriteBoolean("admin", p.IsAdmin);
         w.WriteBoolean("connected", p.Connected);
         w.WriteBoolean("muted", p.Muted);
         w.WriteEndObject();
@@ -204,6 +232,12 @@ sealed class AgentModeration(GameHost host)
         if (ban.UntilUtcTicks > 0) w.WriteString("until", new DateTime(ban.UntilUtcTicks, DateTimeKind.Utc));
         w.WriteEndObject();
     }
+
+    /// <summary>
+    /// Joins console arguments, quoting any token that contains whitespace so multi-word titles and names stay intact.
+    /// </summary>
+    static string QuoteArgs(IReadOnlyList<string> args) =>
+        string.Join(' ', args.Select(a => a.Any(char.IsWhiteSpace) ? "\"" + a + "\"" : a));
 
     #endregion
 }

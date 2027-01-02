@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Text;
 using Meitou.Data.Fcs;
+using Meitou.Data.Ui;
 using Meitou.Game.Host.Input;
 using Meitou.Game.Host.Replica;
 using Meitou.Simulation;
@@ -30,6 +31,16 @@ sealed class ChatBox(PlayerInterface player)
     /// The message being typed.
     /// </summary>
     readonly StringBuilder _draft = new();
+
+    /// <summary>
+    /// Last server award flags, for notifying a player about a new title.
+    /// </summary>
+    int _awards;
+
+    /// <summary>
+    /// Custom title names already seen for this connection so newly granted titles trigger one notice.
+    /// </summary>
+    readonly HashSet<string> _customTitles = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Where the caret is in the draft (a UTF-16 index, never inside a surrogate pair).
@@ -196,6 +207,26 @@ sealed class ChatBox(PlayerInterface player)
     public bool AllowGlobalOptOut => _roster.ServerFlags.HasFlag(ChatServerFlags.AllowGlobalOptOut);
 
     /// <summary>
+    /// Whether the server allows non-admin players to create custom chat channels.
+    /// </summary>
+    public bool AllowPlayerChannels => _roster.ServerFlags.HasFlag(ChatServerFlags.AllowPlayerChannels);
+
+    /// <summary>
+    /// Whether the private-message view appears among the channel tabs. Hiding it does not stop private delivery or filter All.
+    /// </summary>
+    public bool WhisperTabEnabled { get; set; } = true;
+
+    /// <summary>
+    /// Persists the private-message tab's visibility.
+    /// </summary>
+    public Action<bool>? SetWhisperTabEnabled { get; set; }
+
+    /// <summary>
+    /// Whether this player may create custom chat channels on the current server.
+    /// </summary>
+    public bool CanCreateChannels => Connection is { } conn && (conn.IsAdmin || AllowPlayerChannels);
+
+    /// <summary>
     /// Entries arrived in the current <see cref="ViewTopic"/> view (used to keep the scrollback steady when new lines arrive).
     /// </summary>
     internal int VisibleReceived { get; private set; }
@@ -307,6 +338,7 @@ sealed class ChatBox(PlayerInterface player)
         if (ViewTopic is { } view && !IsTopicAvailable(view)) SetViewTopic(null);
 
         Log.Poll(connection);
+        ShowAwards(player.Viewer.Projects);
         int arrived = Log.Received - before;
         if (arrived > 0)
         {
@@ -334,12 +366,42 @@ sealed class ChatBox(PlayerInterface player)
     }
 
     /// <summary>
+    /// Tell the recipient how to equip an award. The selected badge stays their choice.
+    /// </summary>
+    void ShowAwards(Simulation.Progression.ProgressionView? projects)
+    {
+        int awards = projects?.Awards ?? 0;
+        bool added = (awards & ~_awards) != 0;
+        _awards = awards;
+
+        var custom = projects?.CustomTitles;
+        if (custom is { Count: > 0 })
+        {
+            foreach (var title in custom)
+            {
+                if (!_customTitles.Contains(title.Name)) added = true;
+            }
+
+            _customTitles.Clear();
+            foreach (var title in custom) _customTitles.Add(title.Name);
+        }
+        else
+        {
+            _customTitles.Clear();
+        }
+
+        if (added) Log.Notice(Loc.Tr("A new title is available in /titles."));
+    }
+
+    /// <summary>
     /// Resets cached custom channel state when disconnecting or switching servers.
     /// </summary>
     void ResetChannels()
     {
         _roster = new(ChatServerFlags.GlobalJoined, []);
         _optOutsSyncedConnection = null;
+        _awards = 0;
+        _customTitles.Clear();
         _joinedCustom.Clear();
         _globalWasJoined = true;
         _sawHiddenCustom = false;
@@ -489,7 +551,7 @@ sealed class ChatBox(PlayerInterface player)
             ChatChannel.Global => GlobalJoined,
             ChatChannel.Faction => faction >= 0 && Ui.SquadPanel.HumanMembersOf(snapshot, faction) > 1,
             ChatChannel.Coalition => faction >= 0 && Ui.DiplomacySection.CoalitionOf(snapshot, faction) is not null,
-            ChatChannel.Whisper => false,
+            ChatChannel.Whisper => WhisperTabEnabled,
             _ => true,
         };
     }
@@ -567,10 +629,10 @@ sealed class ChatBox(PlayerInterface player)
     {
         tabs.Add(null);
         if (IsTopicAvailable(ChatTopic.Global)) tabs.Add(ChatTopic.Global);
-        tabs.Add(ChatTopic.Trade);
         tabs.Add(ChatTopic.Local);
         if (IsTopicAvailable(ChatTopic.Faction)) tabs.Add(ChatTopic.Faction);
         if (IsTopicAvailable(ChatTopic.Coalition)) tabs.Add(ChatTopic.Coalition);
+        if (WhisperTabEnabled) tabs.Add(ChatTopic.Whisper);
         var channels = _roster.Channels;
         for (int i = 0; i < channels.Count; i++)
         {
@@ -596,19 +658,19 @@ sealed class ChatBox(PlayerInterface player)
 
     /// <summary>
     /// Switches the chat window's visible channel (null: All), its pings read. Picking a specific channel also sets it as the active sending channel;
-    /// an unavailable channel falls back to All.
+    /// Whisper only changes the view; an unavailable channel falls back to All.
     /// </summary>
     public void SetViewChannel(ChatChannel? channel) => SetViewTopic(channel is { } ch ? new ChatTopic(ch) : null);
 
     /// <summary>
-    /// Switches the chat window's visible topic (null: All), marking its pings read and selecting it for sending.
+    /// Switches the chat window's visible topic (null: All), marking its pings read and selecting public topics for sending. Whisper is a read-only view.
     /// </summary>
     public void SetViewTopic(ChatTopic? topic)
     {
         if (topic is { } requested && !IsTopicAvailable(requested)) topic = null;
 
         ViewTopic = topic;
-        if (topic is { } t) Topic = t;
+        if (topic is { } t && t != ChatTopic.Whisper) Topic = t;
 
         Pings.Read(topic);
 
@@ -757,6 +819,22 @@ sealed class ChatBox(PlayerInterface player)
     }
 
     /// <summary>
+    /// Opens the typing line prefilled to whisper <paramref name="sender"/> (<c>/w &lt;sender&gt; </c>).
+    /// </summary>
+    public void WhisperReply(string sender)
+    {
+        if (string.IsNullOrWhiteSpace(sender)) return;
+
+        OpenPrefilled(FormatWhisperPrefill(sender));
+    }
+
+    /// <summary>
+    /// Formats a <c>/w &lt;recipient&gt; </c> draft prefix, quoting names that contain spaces.
+    /// </summary>
+    static string FormatWhisperPrefill(string recipient) =>
+        recipient.Contains(' ') ? $"/w \"{recipient}\" " : $"/w {recipient} ";
+
+    /// <summary>
     /// Opens the typing line prefilled with <paramref name="prefill"/> (used when joining a password-protected channel from the popup).
     /// </summary>
     public void OpenPrefilled(string prefill)
@@ -772,33 +850,34 @@ sealed class ChatBox(PlayerInterface player)
     }
 
     /// <summary>
-    /// Whether screen point <paramref name="p"/> lies inside the visible chat panel and can accept a dropped item link.
+    /// The visible chat panel's screen-space bounds from the last frame, or empty when chat is hidden.
     /// </summary>
-    internal bool ContainsDrop(Vector2 p)
+    internal UiRect VisiblePanelBounds()
     {
-        if (!CanType || player.UiEditing) return false;
+        if (!Shown) return default;
 
-        var bounds = player.NativeMeitouHud && player.HudComposer is { } hud
+        return player.NativeMeitouHud && player.HudComposer is { } hud
             ? hud.ChatDropBounds
             : player.ChatPanel.LastBounds;
-        return bounds.Width > 0f && bounds.Height > 0f && bounds.Contains(p.X, p.Y);
     }
 
     /// <summary>
-    /// If <paramref name="p"/> lies over the chat panel, opens typing (when not already typing) and inserts a link to <paramref name="held"/> into
-    /// the draft; returns true when the drop landed on chat.
+    /// Takes any drop on the visible chat panel so the item goes back even when chat cannot accept a link. Opens the draft if needed and inserts
+    /// the link at the caret.
     /// </summary>
     internal bool TryDropHeldAt(Vector2 p, HeldItemView held)
     {
-        if (!ContainsDrop(p)) return false;
+        if (!VisiblePanelBounds().Contains(p.X, p.Y)) return false;
+        if (!CanType || _draftLinks.Count >= HubProtocol.MaxChatItemLinks) return true;
 
         if (!Typing)
         {
+            // UiEditing includes chat itself, so only check for another editor when opening the draft.
+            if (player.UiEditing) return true;
+
             ChannelsPopupOpen = false;
             (Typing, _scroll, _scrollLimit, _swallowChar, _high) = (true, 0, null, false, null);
         }
-
-        if (_draftLinks.Count >= HubProtocol.MaxChatItemLinks) return true;
 
         var item = held.Tooltip ?? FallbackItemView(held);
         string label = FormatItemLink(item);
@@ -873,6 +952,42 @@ sealed class ChatBox(PlayerInterface player)
     }
 
     /// <summary>
+    /// Resolves a channel popup row: Global when requested, a custom channel when supplied, otherwise the local Whisper view.
+    /// </summary>
+    internal static ChatTopic PopupTopic(bool isGlobal, ChatChannelView? custom) =>
+        isGlobal ? ChatTopic.Global
+        : custom is { } channel ? ChatTopic.Custom(channel.Id)
+        : ChatTopic.Whisper;
+
+    /// <summary>
+    /// Whether a popup row's channel is joined or its private-message tab enabled.
+    /// </summary>
+    internal bool PopupJoined(bool isGlobal, ChatChannelView? custom) =>
+        isGlobal ? GlobalJoined
+        : custom is { } channel ? channel.Flags.HasFlag(ChatChannelFlags.Joined)
+        : WhisperTabEnabled;
+
+    /// <summary>
+    /// Whether a popup row is a custom channel the player cannot leave.
+    /// </summary>
+    internal static bool PopupLocked(bool isGlobal, ChatChannelView? custom) => !isGlobal && custom is { } channel && IsChannelLocked(channel);
+
+    /// <summary>
+    /// The popup row's channel label, including custom-channel metadata.
+    /// </summary>
+    internal static string PopupName(bool isGlobal, ChatChannelView? custom) =>
+        isGlobal ? ChatLog.ChannelName(ChatChannel.Global)
+        : custom is { } channel ? PopupLabel(channel)
+        : ChatLog.ChannelName(ChatChannel.Whisper);
+
+    /// <summary>
+    /// The popup row's join, leave or local visibility action.
+    /// </summary>
+    internal string PopupAction(bool isGlobal, ChatChannelView? custom) => PopupJoined(isGlobal, custom)
+        ? isGlobal || custom is null ? Loc.Tr("Hide") : Loc.Tr("Leave")
+        : !isGlobal && custom is null ? Loc.Tr("Show") : Loc.Tr("Join");
+
+    /// <summary>
     /// Requests joining or leaving a channel from the popup list.
     /// </summary>
     public void JoinOrLeave(bool isGlobal, ChatChannelView? custom)
@@ -885,7 +1000,14 @@ sealed class ChatBox(PlayerInterface player)
             return;
         }
 
-        if (custom is null) return;
+        if (custom is null)
+        {
+            WhisperTabEnabled = !WhisperTabEnabled;
+            if (!WhisperTabEnabled && ViewTopic == ChatTopic.Whisper) SetViewTopic(null);
+            SetWhisperTabEnabled?.Invoke(WhisperTabEnabled);
+            return;
+        }
+
         if (custom.Flags.HasFlag(ChatChannelFlags.Joined))
         {
             conn.SendChatChannelAction(ChatChannelActionKind.Leave, custom.Name);
@@ -902,23 +1024,50 @@ sealed class ChatBox(PlayerInterface player)
     }
 
     /// <summary>
+    /// Requests creating a custom channel from the channels popup without setting <see cref="ChatChannelFlags.DefaultJoined"/> so public channels
+    /// never auto-join other players.
+    /// </summary>
+    public bool CreateChannel(string name, string password = "", bool inviteOnly = false)
+    {
+        if (!CanCreateChannels || Connection is not { } conn) return false;
+
+        string trimmed = name.Trim();
+        if (trimmed.Length == 0) return false;
+
+        var flags = ChatChannelFlags.AllowOptOut;
+        if (inviteOnly) flags |= ChatChannelFlags.InviteOnly;
+        conn.SendChatChannelAction(ChatChannelActionKind.Create, trimmed, password.Trim(), (byte)flags);
+        return true;
+    }
+
+    /// <summary>
     /// The next available topic (the one before with <paramref name="backwards"/>), cycling built-in and joined custom channels.
     /// </summary>
     void Cycle(bool backwards)
     {
         var tabs = AvailableTabs();
         tabs.RemoveAt(0);
+        tabs.Remove(ChatTopic.Whisper);
         if (tabs.Count == 0) return;
 
         int index = tabs.FindIndex(t => t == Topic);
         if (index < 0)
         {
-            Topic = tabs[0]!.Value;
+            SelectSendTopic(tabs[0]!.Value);
             return;
         }
 
         int next = backwards ? (index - 1 + tabs.Count) % tabs.Count : (index + 1) % tabs.Count;
-        Topic = tabs[next]!.Value;
+        SelectSendTopic(tabs[next]!.Value);
+    }
+
+    /// <summary>
+    /// Explicitly choosing a sending channel leaves the read-only Whisper view, so channel shortcuts and Tab can resume public chat.
+    /// </summary>
+    void SelectSendTopic(ChatTopic topic)
+    {
+        Topic = topic;
+        if (ViewTopic == ChatTopic.Whisper) SetViewTopic(topic);
     }
 
     /// <summary>
@@ -978,6 +1127,11 @@ sealed class ChatBox(PlayerInterface player)
 
         if (TryHandleShortcutOrWhisper(text, lead, links, Connection)) return;
         if (Command(text)) return;
+        if (ViewTopic == ChatTopic.Whisper)
+        {
+            Log.Notice(Loc.Tr("Usage: /w player message"));
+            return;
+        }
         if (!IsTopicAvailable(Topic)) Topic = DefaultSendTopic();
 
         ShiftLinks(links, lead, text.Length);
@@ -1002,7 +1156,7 @@ sealed class ChatBox(PlayerInterface player)
         {
             _draft.Clear();
             _caret = 0;
-            if (IsChannelAvailable(channel)) Topic = new ChatTopic(channel);
+            if (IsChannelAvailable(channel)) SelectSendTopic(new ChatTopic(channel));
             else Log.Notice(ChannelUnavailableText(channel));
             return;
         }
@@ -1010,15 +1164,14 @@ sealed class ChatBox(PlayerInterface player)
         if ((word.Equals("/r", StringComparison.OrdinalIgnoreCase) || word.Equals("/reply", StringComparison.OrdinalIgnoreCase))
             && Log.LastWhisperFrom is { Length: > 0 } last)
         {
-            string target = last.Contains(' ') ? $"\"{last}\"" : last;
             _draft.Clear();
-            _draft.Append("/w ").Append(target).Append(' ');
+            _draft.Append(FormatWhisperPrefill(last));
             _caret = _draft.Length;
         }
     }
 
     /// <summary>
-    /// Handles channel switch shortcuts (<c>/a</c>, <c>/g</c>, <c>/t</c>, <c>/l</c>, <c>/f</c>, <c>/c</c>) and private whisper commands
+    /// Handles channel switch shortcuts (<c>/a</c>, <c>/g</c>, <c>/l</c>, <c>/f</c>, <c>/c</c>) and private whisper commands
     /// (<c>/w</c>, <c>/whisper</c>, <c>/tell</c>, <c>/r</c>, <c>/reply</c>) on submit; returns true when consumed.
     /// </summary>
     bool TryHandleShortcutOrWhisper(string text, int lead, List<ChatItemLink>? links, ReplicaConnection? conn)
@@ -1039,7 +1192,7 @@ sealed class ChatBox(PlayerInterface player)
                 return true;
             }
 
-            Topic = new ChatTopic(channel);
+            SelectSendTopic(new ChatTopic(channel));
             if (restStart >= text.Length) return true;
 
             string body = text[restStart..];
@@ -1163,7 +1316,7 @@ sealed class ChatBox(PlayerInterface player)
     }
 
     /// <summary>
-    /// Maps a channel switch slash command (<c>/a</c>, <c>/g</c>, <c>/t</c>, <c>/l</c>, <c>/f</c>, <c>/c</c> and full names) to its channel.
+    /// Maps a channel switch slash command (<c>/a</c>, <c>/g</c>, <c>/l</c>, <c>/f</c>, <c>/c</c> and full names) to its channel.
     /// </summary>
     static bool TryParseChannelShortcut(string cmd, out ChatChannel channel)
     {
@@ -1171,9 +1324,6 @@ sealed class ChatBox(PlayerInterface player)
         {
             case "/a" or "/all" or "/g" or "/global":
                 channel = ChatChannel.Global;
-                return true;
-            case "/t" or "/trade":
-                channel = ChatChannel.Trade;
                 return true;
             case "/l" or "/local":
                 channel = ChatChannel.Local;
@@ -1212,6 +1362,27 @@ sealed class ChatBox(PlayerInterface player)
         string rest = parts.Length > 1 ? parts[1] : "";
         switch (cmd)
         {
+            case "/granttitle" or "/revoketitle":
+                if (Connection is not { IsAdmin: true } admin) Log.Notice(Loc.Tr("Only the server's host and its admins can do this."));
+                else if (player.Viewer.Projects is not { Titles: true }) Log.Notice(Loc.Tr("Disabled"));
+                else
+                {
+                    var kind = cmd == "/granttitle" ? HostRequestKind.GrantTitle : HostRequestKind.RevokeTitle;
+                    if (!admin.SendHostRequest(kind, rest)) Log.Notice(Loc.Tr("Disabled"));
+                }
+                return true;
+            case "/arena":
+                if (player.Viewer.Projects?.Arena != null) player.ArenaWindow.Send(rest);
+                else Log.Notice(Loc.Tr("Disabled"));
+                return true;
+            case "/hub":
+                if (player.Viewer.Projects is { Hub: true }) player.HubWindow.Open();
+                else Log.Notice(Loc.Tr("Disabled"));
+                return true;
+            case "/titles":
+            case "/title":
+                player.TitlesWindow.Open();
+                return true;
             case "/players":
                 player.Players.Open();
                 return true;
@@ -1225,6 +1396,9 @@ sealed class ChatBox(PlayerInterface player)
                 player.Frontend.RequestUnstuck();
                 return true;
             case "/help":
+                if (player.Viewer.Projects is { Hub: true }) Log.Guide(Loc.Tr("/hub opens the restoration board."));
+                if (player.Viewer.Projects is { Titles: true }) Log.Guide(Loc.Tr("/titles opens chat badges."));
+                if (player.Viewer.Projects is { Titles: true } && Connection?.IsAdmin == true) Log.Guide(ChatLog.TitleUsage);
                 foreach (string line in ChatHelp.Lines(Connection?.IsAdmin == true)) Log.Guide(line);
                 return true;
             case "/ignore" when rest.Length > 0:

@@ -46,6 +46,32 @@ sealed class ContextMenuWindow(PlayerInterface player)
     internal const string AdminPickUpCaption = "Pick Up (Admin only)";
 
     /// <summary>
+    /// The caption of the map context menu's move-here verb.
+    /// </summary>
+    internal static readonly string MapMoveHereCaption = Loc.Mark("Move Here");
+
+    /// <summary>
+    /// The caption of the admin-only map teleport verb.
+    /// </summary>
+    internal static readonly string AdminTeleportCaption = Loc.Mark("Teleport (Admin only)");
+
+    /// <summary>
+    /// Captions of the player pick-up request verbs, placed at the top of the menu away from faction buttons.
+    /// </summary>
+    const string OfferPickUpCaption = "Offer to Pick Up",
+        CancelPickUpOfferCaption = "Cancel Pick Up Offer";
+
+    /// <summary>
+    /// Extra vertical gap (in option heights) inserted before the faction action section.
+    /// </summary>
+    const float FactionSeparatorFraction = 0.45f;
+
+    /// <summary>
+    /// Horizontal divider colour between regular verbs and faction actions in the Faithful UI.
+    /// </summary>
+    static readonly Vector4 FactionSeparatorColour = new(0.65f, 0.58f, 0.44f, 0.45f);
+
+    /// <summary>
     /// The property key marking a context-menu verb row for the blue admin highlight (<see cref="Hud.MeitouContextMenu"/>).
     /// </summary>
     internal const string AdminHighlightProperty = "AdminHighlight";
@@ -72,6 +98,11 @@ sealed class ContextMenuWindow(PlayerInterface player)
         /// caged character's own rows beside its cage's (<see cref="CharacterMenu"/>); null for none.
         /// </summary>
         public ContextMenu? Beside { get; init; }
+
+        /// <summary>
+        /// Width requested by rows with prices and progress counters.
+        /// </summary>
+        internal float MinimumWidth { get; init; } = 200;
     }
 
     /// <summary>
@@ -261,9 +292,21 @@ sealed class ContextMenuWindow(PlayerInterface player)
     internal static bool IsGameVerb(string caption) => OrderOf(caption) is not null;
 
     /// <summary>
-    /// The menu for <paramref name="verbs"/>, as the original fills it: an animals-only selection keeps only its orders, the rest sorted by order
-    /// number. Then <paramref name="offered"/>, the rows of the code mods' job offers (<see cref="Building.BuildMode.OfferedJobs"/>): an offer
-    /// names who it is for, so its row stays for an animals-only selection too. Null when no row is left.
+    /// Sort key for a context-menu row: pick-up request rows first (away from the faction section), original game verbs in ascending order number,
+    /// other Meitou character verbs next, and faction actions last.
+    /// </summary>
+    static int MenuSortOrder((string Caption, Action Give) verb)
+    {
+        if (IsFaction(verb.Give)) return int.MaxValue;
+        if (SplitChance(verb.Caption).Caption is OfferPickUpCaption or CancelPickUpOfferCaption) return 0;
+
+        return OrderOf(verb.Caption) ?? int.MaxValue - 1;
+    }
+
+    /// <summary>
+    /// The menu for <paramref name="verbs"/>, as the original fills it: an animals-only selection keeps only its orders, the rest sorted by
+    /// <see cref="MenuSortOrder"/>. Then <paramref name="offered"/>, the rows of the code mods' job offers (<see cref="Building.BuildMode.OfferedJobs"/>):
+    /// an offer names who it is for, so its row stays for an animals-only selection too. Null when no row is left.
     /// </summary>
     internal ContextMenu? Menu(string title, Vector2 at, List<(string Caption, Action Give)> verbs,
         IReadOnlyList<(string Caption, Action Give)>? offered = null)
@@ -273,7 +316,7 @@ sealed class ContextMenuWindow(PlayerInterface player)
         if (selected.Count > 0 && selected.All(TradeWindows.IsAnimal))
             kept = kept.Where(v => OrderOf(v.Caption) is { } o && AnimalVerbOrders.Contains(o));
 
-        var list = kept.Select((v, i) => (v, i)).OrderBy(x => OrderOf(x.v.Caption) ?? int.MaxValue).ThenBy(x => x.i).Select(x => x.v).ToList();
+        var list = kept.Select((v, i) => (v, i)).OrderBy(x => MenuSortOrder(x.v)).ThenBy(x => x.i).Select(x => x.v).ToList();
         if (offered is not null) list.AddRange(offered);
 
         var target = RowsTarget;
@@ -500,13 +543,41 @@ sealed class ContextMenuWindow(PlayerInterface player)
     sealed class UnavailableVerb(PlayerInterface player, Action give)
     {
         /// <summary>
+        /// The wrapped verb action.
+        /// </summary>
+        public Action Give { get; } = give;
+
+        /// <summary>
         /// The row chosen: its action with Shift held, else nothing.
         /// </summary>
         public void Choose()
         {
-            if (player.SlowModifier) give();
+            if (player.SlowModifier) Give();
         }
     }
+
+    /// <summary>
+    /// Marks a context-menu row as a faction action (clan invitation or diplomacy) so the menu separates it at the bottom away from character
+    /// actions such as pick-up requests.
+    /// </summary>
+    sealed class FactionVerb(Action give)
+    {
+        /// <summary>
+        /// The wrapped verb action.
+        /// </summary>
+        public Action Give { get; } = give;
+
+        /// <summary>
+        /// The row chosen: its wrapped action.
+        /// </summary>
+        public void Choose() => Give();
+    }
+
+    /// <summary>
+    /// Marks <paramref name="row"/> as a faction action placed in the menu's bottom group.
+    /// </summary>
+    internal static (string Caption, Action Give) Faction((string Caption, Action Give) row) =>
+        (row.Caption, new FactionVerb(row.Give).Choose);
 
     /// <summary>
     /// A row as it is when <paramref name="available"/> or the setting is off, else its unavailable form (<see cref="UnavailableVerb"/>).
@@ -515,9 +586,26 @@ sealed class ContextMenuWindow(PlayerInterface player)
         available || !player.GreyUnavailableVerbs ? (caption, give) : (caption, new UnavailableVerb(player, give).Choose);
 
     /// <summary>
-    /// Whether a row's action is an unavailable row's (<see cref="Available"/>), itself or under its colour (<see cref="Inked"/>).
+    /// Whether a row's action is an unavailable row's (<see cref="Available"/>), itself or under another verb wrapper.
     /// </summary>
-    static bool IsUnavailable(Action give) => give.Target is UnavailableVerb || give.Target is InkedVerb inked && IsUnavailable(inked.Give);
+    static bool IsUnavailable(Action give) => give.Target switch
+    {
+        UnavailableVerb => true,
+        InkedVerb inked => IsUnavailable(inked.Give),
+        FactionVerb faction => IsUnavailable(faction.Give),
+        _ => false,
+    };
+
+    /// <summary>
+    /// Whether a row's action belongs to the separated faction section (<see cref="Faction"/>).
+    /// </summary>
+    static bool IsFaction(Action give) => give.Target switch
+    {
+        FactionVerb => true,
+        InkedVerb inked => IsFaction(inked.Give),
+        UnavailableVerb unavail => IsFaction(unavail.Give),
+        _ => false,
+    };
 
     /// <summary>
     /// A row whose caption takes a colour of its own (a code mod's row's <see cref="UiMenuVerb.Colour"/>, a row override's, or an admin-only
@@ -562,7 +650,13 @@ sealed class ContextMenuWindow(PlayerInterface player)
     /// <summary>
     /// Whether a row's action carries the blue admin-only highlight (<see cref="InkedVerb.Highlight"/>).
     /// </summary>
-    static bool IsHighlighted(Action give) => give.Target is InkedVerb { Highlight: true };
+    static bool IsHighlighted(Action give) => give.Target switch
+    {
+        InkedVerb inked => inked.Highlight || IsHighlighted(inked.Give),
+        FactionVerb faction => IsHighlighted(faction.Give),
+        UnavailableVerb unavail => IsHighlighted(unavail.Give),
+        _ => false,
+    };
 
     /// <summary>
     /// Whether the viewer is a multiplayer server admin and <paramref name="target"/> is another player's character not already carried by the
@@ -573,14 +667,19 @@ sealed class ContextMenuWindow(PlayerInterface player)
         && !player.OrderTakers().Any(c => c.Carrying == target.Id);
 
     /// <summary>
+    /// Wraps <paramref name="give"/> in the blue admin-only highlight (<see cref="AdminVerbInk"/>).
+    /// </summary>
+    internal static (string Caption, Action Give) AdminVerb(string caption, Action give) =>
+        (caption, new InkedVerb(AdminVerbInk, give, highlight: true).Choose);
+
+    /// <summary>
     /// The admin-only pick-up verb for another player's character, highlighted in blue: sends <see cref="PickUpOrder"/> with
     /// <see cref="PickUpOrder.Admin"/> set so it lifts in any state.
     /// </summary>
     internal (string Caption, Action Give) AdminPickUpVerb(CharacterSnapshot target)
     {
         var id = target.Id;
-        Action give = () => player.Say(new PickUpOrder([], id) { Tick = player.Session.CommandTick, Admin = true });
-        return (AdminPickUpCaption, new InkedVerb(AdminVerbInk, give, highlight: true).Choose);
+        return AdminVerb(AdminPickUpCaption, () => player.Say(new PickUpOrder([], id) { Tick = player.Session.CommandTick, Admin = true }));
     }
 
     /// <summary>
@@ -606,14 +705,16 @@ sealed class ContextMenuWindow(PlayerInterface player)
     /// <summary>
     /// Offer a match with exactly one selected fighter, or withdraw that fighter's pending challenge.
     /// </summary>
-    (string Caption, Action Give)? SparVerb(CharacterSnapshot target)
+    internal (string Caption, Action Give)? SparVerb(CharacterSnapshot target)
     {
         var snapshot = player.Session.CurrentSnapshot;
-        if (!snapshot.Viewer.SparringEnabled || target.Animal || target.Down || !CanOfferPickUp(target)) return null;
+        if (!snapshot.Viewer.SparringEnabled || target.Animal || target.Down || target.Prison is not null || !OfferTarget(target)) return null;
         if (player.SelectedIds().Count != 1
             || player.Selected().FirstOrDefault() is not { Animal: false, Down: false, Prison: null } fighter
-            || !fighter.CarriedBy.IsNone || !fighter.Carrying.IsNone)
+            || !fighter.CarriedBy.IsNone)
             return null;
+
+        if (CarryOfferBanner.IsSparring(snapshot, fighter.Id) || CarryOfferBanner.IsSparring(snapshot, target.Id)) return null;
 
         if (player.CarryOffers.OutgoingFor(snapshot, target.Id, sparring: true) is { } open && open.Carrier == fighter.Id)
             return (Loc.Mark("Withdraw offer"), () => player.CarryOffers.Decline(open));
@@ -630,10 +731,10 @@ sealed class ContextMenuWindow(PlayerInterface player)
 
         var snapshot = player.Session.CurrentSnapshot;
         if (player.CarryOffers.OutgoingFor(snapshot, target.Id) is { } open)
-            return ("Cancel Pick Up Offer", () => player.CarryOffers.Decline(open));
+            return (CancelPickUpOfferCaption, () => player.CarryOffers.Decline(open));
 
         var id = target.Id;
-        return ("Offer to Pick Up", () => player.CarryOffers.Offer(id));
+        return (OfferPickUpCaption, () => player.CarryOffers.Offer(id));
     }
 
     /// <summary>
@@ -647,7 +748,18 @@ sealed class ContextMenuWindow(PlayerInterface player)
     /// A row's caption colour: greyed when unavailable, its own (<see cref="Inked"/>), else <paramref name="ink"/>.
     /// </summary>
     static Vector4 RowInk(Action give, Vector4 ink) =>
-        IsUnavailable(give) ? UnavailableInk : give.Target is InkedVerb inked ? inked.Ink : ink;
+        IsUnavailable(give) ? UnavailableInk : TryInk(give) ?? ink;
+
+    /// <summary>
+    /// Extracts a row's custom ink colour through any verb wrappers, or null when none is set.
+    /// </summary>
+    static Vector4? TryInk(Action give) => give.Target switch
+    {
+        InkedVerb inked => inked.Ink,
+        FactionVerb faction => TryInk(faction.Give),
+        UnavailableVerb unavail => TryInk(unavail.Give),
+        _ => null,
+    };
 
     /// <summary>
     /// Whether the lead (the last selected) regards <paramref name="target"/> as an enemy (<see cref="World.RegardsEnemy"/>). A replica has no world
@@ -897,7 +1009,7 @@ sealed class ContextMenuWindow(PlayerInterface player)
         if (hostile)
         {
             // Fighting back at someone attacking the squad is defence, not an assault on its faction (as the quick order).
-            verbs.Add(("Attack All", () => AttackAll(selection, target)));
+            verbs.Add(("Attack All", () => player.Say(new AttackOrder(selection, id) { Tick = player.Session.CommandTick, All = true })));
             verbs.Add(("Attack Target",
                 () => player.Say(new AttackOrder(selection, id) { Tick = player.Session.CommandTick, Picked = true, Defensive = target.FightsPlayer })));
             return;
@@ -922,44 +1034,6 @@ sealed class ContextMenuWindow(PlayerInterface player)
         {
             // A plain 225 here: never Kidnap (FUN_1407a6bc0).
             verbs.Add(("Pick Up", () => player.Say(new PickUpOrder([], id) { Tick = player.Session.CommandTick })));
-        }
-    }
-
-    /// <summary>
-    /// How far from the clicked enemy Attack All looks for the others (an engine choice: the original's order 16 is "Attacking enemies", whose reach
-    /// is <b>Unknown</b>).
-    /// </summary>
-    const float AttackAllRadius = 800;
-
-    /// <summary>
-    /// Attack All (16, "Attacking enemies"; <b>engine</b> reading): every standing hostile character within <see cref="AttackAllRadius"/> of the
-    /// clicked one is a target, and each selected character attacks the nearest of them to itself.
-    /// </summary>
-    void AttackAll(IReadOnlyList<CharacterId> selection, CharacterSnapshot clicked)
-    {
-        var snapshot = player.Session.CurrentSnapshot;
-        var foes = snapshot.Characters
-            .Where(c => c.Id == clicked.Id
-                || player.PointerPanel.StandingHostile(c) && Vector3.Distance(c.Position, clicked.Position) <= AttackAllRadius)
-            .ToList();
-        if (foes.Count == 0) return;
-
-        var groups = new Dictionary<CharacterId, List<CharacterId>>();
-
-        foreach (var id in selection)
-        {
-            if (snapshot.Characters.FirstOrDefault(c => c.Id == id) is not { } mine) continue;
-            if (foes.MinBy(f => Vector3.DistanceSquared(f.Position, mine.Position)) is not { } foe) continue;
-
-            if (!groups.TryGetValue(foe.Id, out var list)) groups[foe.Id] = list = [];
-
-            list.Add(id);
-        }
-
-        foreach (var (foeId, attackers) in groups)
-        {
-            bool defensive = foes.First(f => f.Id == foeId).FightsPlayer;
-            player.Say(new AttackOrder(attackers, foeId) { Tick = player.Session.CommandTick, Defensive = defensive });
         }
     }
 
@@ -1047,7 +1121,7 @@ sealed class ContextMenuWindow(PlayerInterface player)
 
     /// <summary>
     /// A door (the original's door branch): unlocked, the player's own gets Lock (77), every one Open (72) or Close (73); locked, the player's Unlock
-    /// (140), another faction's Pick Lock (76). Lock and Unlock are task orders on this one door
+    /// (140), another faction's Pick Lock (76), and first Open when it lets the viewer in (<see cref="FurnitureUse.DoorLetsIn"/>, engine). Lock and Unlock are task orders on this one door
     /// (<see cref="Meitou.Simulation.Locks.DoorLockOrder"/>: the nearest selected character walks there and works 3.3 s); the panel's buttons toggle
     /// the building. A locked one also has Use Tools, Use Strength and Smash (285, 286, 226: <see cref="Meitou.Simulation.Locks.ForceLockOrder"/>).
     /// The player's broken door has Repair (95) alone; a damaged one Repair first, then the rest.
@@ -1092,6 +1166,9 @@ sealed class ContextMenuWindow(PlayerInterface player)
                 verbs.Add(("Unlock", () => player.Say(new DoorLockOrder([], door.Id, false) { Tick = player.Session.CommandTick })));
             else
             {
+                if (player.Furniture.DoorLetsIn(door))
+                    verbs.Add(("Open", () => player.Say(new DoorOrder([], door.Id) { Tick = player.Session.CommandTick })));
+
                 int level = player.Session.CurrentSnapshot.Doors.GetValueOrDefault((door.Building, door.Door)).Level;
                 verbs.Add((PickLockCaption(door.Position, level, true),
                     () => player.Say(new DoorOrder([], door.Id, true) { Tick = player.Session.CommandTick })));
@@ -1235,10 +1312,21 @@ sealed class ContextMenuWindow(PlayerInterface player)
     {
         if (OpenMenu is not { } menu) return;
 
-        float w = MathF.Max(200, player.Width * 0.125f);
+        float w = MathF.Min(player.Width, MathF.Max(menu.MinimumWidth, player.Width * 0.125f));
         float x = Math.Clamp(menu.At.X + 12, 0, Math.Max(0, player.Width - w));
         if (menu.Verbs.Count > 0) AddMenuPanel(controls, menu, x, w, "context-", "");
         if (menu.Beside is { Verbs.Count: > 0 } beside) AddMenuPanel(controls, beside, x - w, w, "context-beside-", BesideRow);
+    }
+
+    /// <summary>
+    /// Index of the first faction verb in <paramref name="verbs"/>, or -1 when the menu has none.
+    /// </summary>
+    static int FirstFactionIndex(IReadOnlyList<(string Caption, Action Give)> verbs)
+    {
+        for (int i = 0; i < verbs.Count; i++)
+            if (IsFaction(verbs[i].Give)) return i;
+
+        return -1;
     }
 
     /// <summary>
@@ -1250,7 +1338,10 @@ sealed class ContextMenuWindow(PlayerInterface player)
         // Kenshi_ContextMenu: Root 0.125 x 0.0685 of the screen for the title and one option, the title 47.3 % of that height, an option the rest; in
         // an option the button at x 0.0208 w 0.7917 and the Value box at x 0.8125 w 0.1875, both y 0.0513 h 0.8974.
         float full = MathF.Max(64, player.Height * 0.0685185f);
-        float titleH = full * 0.472973f, optionH = full - titleH, h = titleH + optionH * menu.Verbs.Count + 6;
+        float titleH = full * 0.472973f, optionH = full - titleH;
+        int factionSplit = FirstFactionIndex(menu.Verbs);
+        float sepGap = factionSplit > 0 ? optionH * FactionSeparatorFraction : 0f;
+        float h = titleH + optionH * menu.Verbs.Count + sepGap + 6;
         float y = Math.Clamp(menu.At.Y, 0, Math.Max(0, player.Height - h));
         var ink = new Vector4(0.86f, 0.82f, 0.71f, 1);
         bool chances = menu.Verbs.Any(v => SplitChance(v.Caption).Chance is not null);
@@ -1260,10 +1351,19 @@ sealed class ContextMenuWindow(PlayerInterface player)
         controls.Add(new(names + "title", "TextBox", new(x + 6, y + 2, w - 12, titleH), menu.Title, "", "", true,
             new Dictionary<string, string> { ["FontName"] = "Kenshi_StandardFont_Medium", ["TextAlign"] = "Center" }, default, ink));
 
+        if (factionSplit > 0)
+        {
+            float sepY = y + titleH + factionSplit * optionH + sepGap * 0.5f;
+            float inset = w * 0.06f;
+            controls.Add(new(names + "sep", "Widget", new(x + inset, sepY - 0.5f, w - inset * 2f, 1f), "", "", "", true,
+                new Dictionary<string, string>(), FactionSeparatorColour, Pickable: false));
+        }
+
         for (int i = 0; i < menu.Verbs.Count; i++)
         {
             var (caption, chance) = SplitChance(menu.Verbs[i].Caption);
-            float rowY = y + titleH + i * optionH + optionH * 0.0512821f, rowH = optionH * 0.897436f;
+            float extraY = factionSplit > 0 && i >= factionSplit ? sepGap : 0f;
+            float rowY = y + titleH + i * optionH + extraY + optionH * 0.0512821f, rowH = optionH * 0.897436f;
             var rowInk = RowInk(menu.Verbs[i].Give, ink);
             bool admin = IsHighlighted(menu.Verbs[i].Give);
             string row = i.ToString(CultureInfo.InvariantCulture);

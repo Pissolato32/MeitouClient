@@ -200,6 +200,7 @@ public sealed partial class DialogueSystem
         Player.PlayerOrders.Interrupt(mc);
         Leave(world, me, mc);
         mc.Faction = faction;
+        world.GroundItems.OwnerMoved(mc);
         mc.RoadPreference = data.RoadPreferenceOf(mc.Faction);
         mc.SquadId = squad.Id;
         mc.Role = (int)SquadRole.Squad1;
@@ -327,7 +328,8 @@ public sealed partial class DialogueSystem
     /// <summary>
     /// The notice of a talk that opens no conversation with <paramref name="npc"/>.
     /// </summary>
-    static string NothingToSay(World world, CharacterCold npc) => $"{world.ShownName(npc, ShownPlace.Notice)} has nothing to say.";
+    static string NothingToSay(World world, CharacterCold npc) => 
+        Loc.Tr("{1} has nothing to say.", world.ShownName(npc, ShownPlace.Notice));
 
     /// <summary>
     /// The end of the talk of <paramref name="talker"/>, who waited while <paramref name="npc"/> was in another player's window and finds it a player

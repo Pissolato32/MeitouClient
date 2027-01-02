@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Meitou.Data;
 using Meitou.Data.Gameplay.Construction;
 using Meitou.Data.World;
+using Meitou.Simulation.Population;
 
 namespace Meitou.Simulation.Construction;
 
@@ -33,6 +34,11 @@ public sealed class MaterialSlot(string item, float required)
 /// </summary>
 public sealed class BuildSite
 {
+    /// <summary>
+    /// Fast membership check for the owning registry. A second registry sharing this instance looks up the id instead.
+    /// </summary>
+    internal BuildingRegistry? Registry { get; set; }
+
     /// <summary>
     /// The site's instance id (<c>&lt;n&gt;-zone&lt;X&gt;.&lt;Y&gt;-INGAME</c> for a player-built one).
     /// </summary>
@@ -85,26 +91,29 @@ public sealed class BuildSite
     /// Meitou: carried in a carrier's closed space (<see cref="Carried"/>): out of the static world (the renderer, the navmesh, the fixtures),
     /// drawn with its carrier; only a storage's inventory and a turret are used meanwhile. Set by the carrier's mod.
     /// </summary>
-    public bool Stowed { get; set; }
+    public bool Stowed { get; set => SetField(ref field, value, layout: null); }
     /// <summary>
     /// Meitou: parked off-map by a streaming or floating-origin mod (<see cref="BuildingRegistry.SetHibernated"/>). Retains its exact
     /// <see cref="Id"/>, <see cref="Town"/>, <see cref="Parent"/> and machine storage across saves while staying out of rendering, navigation,
     /// fixtures and gameplay loops.
     /// </summary>
-    public bool Hibernated { get; internal set; }
+    public bool Hibernated { get; internal set => SetField(ref field, value, layout: null); }
 
     /// <summary>
     /// Moves it with the carrier that carries it (<see cref="BuildingRegistry.Move"/>).
     /// </summary>
-    internal void MoveTo(Vector3 position, Quaternion rotation) => (_position, _rotation) = (position, rotation);
+    internal void MoveTo(Vector3 position, Quaternion rotation)
+    {
+        (_position, _rotation) = (position, rotation);
+        FieldChanged?.Invoke(this, null);
+    }
 
     /// <summary>
     /// Relocates a player-placed building or furniture piece in build mode (<see cref="MoveBuilding"/>).
     /// </summary>
     internal void Relocate(Vector3 position, Quaternion rotation, int floor, string? parent, bool outside)
     {
-        _position = position;
-        _rotation = rotation;
+        MoveTo(position, rotation);
         _floor = floor;
         Parent = parent;
         Outside = outside;
@@ -131,7 +140,7 @@ public sealed class BuildSite
     /// Whether this parented building sits outside its parent (such as an exterior wall light snapped to a building's light node): stays visible
     /// while the parent's interior is closed and writes <c>flags</c> bit 0 (<c>is outside</c>).
     /// </summary>
-    public bool Outside { get; set; }
+    public bool Outside { get; set => SetField(ref field, value, layout: null); }
     /// <summary>
     /// The id of the building a loaded turret is mounted on (the save's <c>mounted</c> handle, TurretBuilding <c>+0x478</c>; a placed building's
     /// id or a town building's key), null with none. One placed in Meitou names what it stands on as <see cref="Parent"/>.
@@ -221,9 +230,10 @@ public sealed class BuildSite
     internal event Action? AccessChanged;
 
     /// <summary>
-    /// Direct edits to published site fields, including writes by mods. The flag marks changes to seat targets or grid membership.
+    /// Direct edits, including writes by mods. True marks changes to seat targets or grid membership, false other published fields.
+    /// Null records changes for structural readers only, leaving publication to the existing explicit change notification.
     /// </summary>
-    internal event Action<BuildSite, bool>? FieldChanged;
+    internal event Action<BuildSite, bool?>? FieldChanged;
 
     /// <summary>
     /// Invalidates derived layouts only when the field changes.
@@ -233,7 +243,7 @@ public sealed class BuildSite
     /// <summary>
     /// Schedules this site for publication without invalidating unrelated layouts on a name or privacy edit.
     /// </summary>
-    void SetField<T>(ref T current, T value, bool layout = false)
+    void SetField<T>(ref T current, T value, bool? layout = false)
     {
         bool changed = !EqualityComparer<T>.Default.Equals(current, value);
         current = value;
@@ -251,6 +261,18 @@ public sealed class BuildSite
     /// The doors of a building at one <see cref="Locks.FixtureRegistry.IdsRevision"/>.
     /// </summary>
     internal sealed record KnownDoors(long Revision, Locks.Fixture[] Fixtures);
+
+    /// <summary>
+    /// The level building last found for its bare instance id (<see cref="TownLookup.HostKeyOf"/>'s memory: every worker at a machine in a house
+    /// asks each tick).
+    /// </summary>
+    internal KnownHost? Host { get; set; }
+
+    /// <summary>
+    /// The building <paramref name="Key"/> found for <paramref name="Container"/> with the piece at <paramref name="At"/>, at one
+    /// <see cref="Population.PopulationData.BuildingsRevision"/> and <see cref="Locks.FixtureRegistry.IdsRevision"/>.
+    /// </summary>
+    internal sealed record KnownHost(string Container, Vector3 At, int Buildings, long Ids, string Key);
 
     /// <summary>
     /// The material entries.
@@ -353,7 +375,7 @@ public sealed class BuildSite
     /// Being built up to a new record by an upgrade or downgrade: its doors stay meanwhile (the original keeps the door objects). Engine state, not
     /// saved; hashed while set.
     /// </summary>
-    public bool Upgrading { get; set; }
+    public bool Upgrading { get; set => SetField(ref field, value, layout: null); }
     /// <summary>
     /// The save's <c>destroyed</c> flag; the first tick on a player-built site, or explicit Repair on a town house, turns it back into a half-built
     /// site (<see cref="ConstructionSystem"/>).
@@ -376,9 +398,40 @@ public sealed class BuildSite
     /// </summary>
     internal SiteSnapshots.Kept? Published { get; set; }
     /// <summary>
-    /// The zone the site stands in (its id and save file).
+    /// The zone the site stands in (its position's). The one whose file lists it can be another
+    /// (<see cref="TownLookup.FileZoneOf"/>).
     /// </summary>
     public ZoneCoordinate Zone => WorldLayout.ZoneOf(Position.X, Position.Z);
+
+    /// <summary>
+    /// The zone whose file listed the site in the loaded save, and the zone it stood in then; null for a site not read from a save. The original
+    /// lists a building in the zone it was built from, which is the next one's for a piece across a zone border (docs/formats/save.md "Zone files").
+    /// Not game state: not hashed.
+    /// </summary>
+    internal (ZoneCoordinate File, ZoneCoordinate Stood)? Listed { get; private set; }
+
+    /// <summary>
+    /// Notes the zone whose file lists the site in the save it is read from.
+    /// </summary>
+    internal void ListedIn(ZoneCoordinate zone) => Listed = (zone, Zone);
+
+    /// <summary>
+    /// The zone whose file holds the site in the save the world was loaded from, wherever it has been moved since.
+    /// </summary>
+    internal ZoneCoordinate LoadedZone => Listed?.File ?? Zone;
+
+    /// <summary>
+    /// The site's <see cref="BuildingKey"/> in the save the world was loaded from (<see cref="LoadedZone"/>): what its state is under in
+    /// <c>FixtureRegistry.Saved</c>.
+    /// </summary>
+    internal string LoadedKey => BuildingKey.Of(LoadedZone, Id);
+
+    /// <summary>
+    /// The zone whose file lists a site that is in no building: the one that listed it in the loaded save while it still stands in the same zone (its
+    /// handle names that file's container, and so does everything that refers to it), else the zone it stands in. A save asks
+    /// <see cref="TownLookup.FileZoneOf"/>, which puts a site in a building with that building.
+    /// </summary>
+    internal ZoneCoordinate OwnFileZone => Listed is { } listed && listed.Stood == Zone ? listed.File : Zone;
 
     /// <summary>
     /// The materials are all delivered and built: <c>sum(min(delivered, required))</c>, what progress may reach (<b>Verified</b>,
@@ -497,17 +550,16 @@ public sealed class PlayerTown
     /// </summary>
     internal TownSnapMemo LastSnap { get; } = new();
     /// <summary>
-    /// Its radius (<c>Town::getRadius</c> of a player town, <b>Verified</b>, <c>FUN_140926eb0</c>): a twin's is its placed town's
-    /// (<see cref="PlacedRadius"/>, whatever an older save's refit left in <see cref="Override"/>); else <see cref="Override"/>, or 2500 while that
-    /// is at most 1.
+    /// Its radius (<c>Town::getRadius</c> of a player town, <b>Verified</b>, <c>FUN_140926eb0</c>): <see cref="Override"/>, or 2500 while that is at
+    /// most 1. Engine choice: a twin not refitted yet keeps its placed town's (<see cref="PlacedRadius"/>) instead of the 2500.
     /// </summary>
     public float Radius =>
-        PlacedRadius > 0 ? PlacedRadius
-        : Override > 1 ? Override
+        Override > 1 ? Override
+        : PlacedRadius > 0 ? PlacedRadius
         : 2500;
     /// <summary>
-    /// The radius of the placed town it stands for (<c>Population.TownTwins</c>: one town, whose radius is the placed one's); 0 for an outpost the
-    /// player built. Fitted again after each load, not saved.
+    /// The radius the placed town it stands for has by its TOWN record (<c>Population.TownTwins</c>), its own until the first refit; 0 for an
+    /// outpost the player built. Fitted again after each load, not saved.
     /// </summary>
     public float PlacedRadius { get; set => SetField(ref field, value); }
     /// <summary>
@@ -687,6 +739,16 @@ public sealed partial class BuildingRegistry
     long _layoutEdits;
 
     /// <summary>
+    /// Registered sites' ownership and use changes that may leave <see cref="Revision"/> alone.
+    /// </summary>
+    long _accessChanges;
+
+    /// <summary>
+    /// Changes of the last miner's faction on natural rocks outside the registry.
+    /// </summary>
+    long _rockClaims;
+
+    /// <summary>
     /// Ordered engineer candidates, rebuilt after transfers and removals. Registration may append sites during a search.
     /// </summary>
     volatile Dictionary<int, List<BuildSite>>? _byOwner;
@@ -699,6 +761,12 @@ public sealed partial class BuildingRegistry
     /// The player towns in creation order.
     /// </summary>
     readonly List<PlayerTown> _towns = [];
+
+    /// <summary>
+    /// The centres of the player towns for status and building lookups, in town creation order.
+    /// </summary>
+    TownSiteIndex? _townIndex;
+
     /// <summary>
     /// The player towns by number.
     /// </summary>
@@ -706,7 +774,13 @@ public sealed partial class BuildingRegistry
     /// <summary>
     /// The sites by id.
     /// </summary>
-    readonly Dictionary<string, BuildSite> _byId = new(StringComparer.Ordinal);
+    readonly Dictionary<string, (BuildSite Site, long Order)> _byId = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Structural readers consume independent ranges of the same stream of edits.
+    /// </summary>
+    internal SiteJournal Journal { get; } = new();
+
     /// <summary>
     /// The next id number of each zone (see <see cref="Reserve"/>).
     /// </summary>
@@ -787,23 +861,23 @@ public sealed partial class BuildingRegistry
     void ForgetOwners()
     {
         _byOwner = null;
-        MachineAccessChanged();
+        _accessChanges++;
     }
 
     /// <summary>
-    /// Ownership and use changes that may leave <see cref="Revision"/> alone.
+    /// Changes of registered buildings and their permissions, for searches that check rock ownership live.
     /// </summary>
-    long _accessChanges;
+    internal long RegisteredAccessRevision => Revision + _accessChanges;
 
     /// <summary>
     /// The revision of the sites and their machine permissions, including worked rocks outside the registry.
     /// </summary>
-    internal long AccessRevision => Revision + _accessChanges;
+    internal long AccessRevision => RegisteredAccessRevision + _rockClaims;
 
     /// <summary>
-    /// A site changed hands or access tier, or a rock acquired a new owner.
+    /// A rock acquired a new owner.
     /// </summary>
-    internal void MachineAccessChanged() => _accessChanges++;
+    internal void RockClaimed() => _rockClaims++;
 
     /// <summary>
     /// Structural changes, carrier moves and edits affecting furniture placement or power grid membership.
@@ -811,12 +885,21 @@ public sealed partial class BuildingRegistry
     internal long LayoutRevision => Revision + Moves + _layoutEdits;
 
     /// <summary>
+    /// In-place edits reported by registered sites, including names and access tiers that do not change the layout.
+    /// </summary>
+    internal long SiteEdits { get; private set; }
+
+    /// <summary>
     /// A registered site's fields changed in place. Some layout fields, including TownSiteIndex, affect a property without ever appearing in
     /// a building snapshot.
     /// </summary>
-    void SiteChanged(BuildSite site, bool layout)
+    void SiteChanged(BuildSite site, bool? layout)
     {
-        if (layout)
+        Journal.Note(site.Id);
+        if (layout is null) return;
+
+        SiteEdits++;
+        if (layout.Value)
         {
             _layoutEdits++;
             _snapshots.TouchOwnerProperty(site.Owner);
@@ -828,7 +911,33 @@ public sealed partial class BuildingRegistry
     /// <summary>
     /// The site with id <paramref name="id"/>; null when there is none.
     /// </summary>
-    public BuildSite? Find(string id) => _byId.GetValueOrDefault(id);
+    public BuildSite? Find(string id) => Find(id, out _);
+
+    /// <summary>
+    /// Resolves the live site and its creation order together when rebuilding a changed subset.
+    /// </summary>
+    internal BuildSite? Find(string id, out long order)
+    {
+        var entry = _byId.GetValueOrDefault(id);
+        order = entry.Order;
+        return entry.Site;
+    }
+
+    /// <summary>
+    /// An id removed and added back may belong to a different object.
+    /// </summary>
+    internal bool IsCurrent(BuildSite site) => site.Registry == this || Find(site.Id) == site;
+
+    /// <summary>
+    /// Stable creation order of a live site. Every registration advances the revision, even on id reuse.
+    /// </summary>
+    internal long OrderOf(BuildSite site) =>
+        _byId.TryGetValue(site.Id, out var entry) && entry.Site == site ? entry.Order : long.MinValue;
+
+    /// <summary>
+    /// The order of two sites in <see cref="All"/>.
+    /// </summary>
+    internal int CompareOrder(BuildSite left, BuildSite right) => OrderOf(left).CompareTo(OrderOf(right));
 
     /// <summary>
     /// The save instance ids loaded as player towns; a save removes only these when their town is gone (bookkeeping, not hashed).
@@ -843,6 +952,36 @@ public sealed partial class BuildingRegistry
     /// The player town numbered <paramref name="number"/>; null when there is none.
     /// </summary>
     public PlayerTown? FindTown(int number) => number > 0 ? _townsByNumber.GetValueOrDefault(number) : null;
+
+    /// <summary>
+    /// Nearest player town in X/Z, preferring the first of a tie. Owner-specific contract searches consider only that employer's towns.
+    /// </summary>
+    internal (PlayerTown? Town, float D2) NearestTown(Vector2 at, int? owner = null)
+    {
+        if (_towns.Count == 0) return (null, float.MaxValue);
+        if (owner is null)
+        {
+            var (i, d2) = TownSiteIndex.Nearest(ref _townIndex, TownsRevision, _towns, Centre, at);
+            return (i < 0 ? null : _towns[i], d2);
+        }
+
+        PlayerTown? best = null;
+        float distance = float.MaxValue;
+        foreach (var town in _towns)
+        {
+            if (town.Owner != owner) continue;
+
+            float d = Vector2.DistanceSquared(at, Centre(town));
+            if (d < distance) (best, distance) = (town, d);
+        }
+
+        return (best, distance);
+    }
+
+    /// <summary>
+    /// A player town's centre on the ground plane.
+    /// </summary>
+    static Vector2 Centre(PlayerTown town) => new(town.Position.X, town.Position.Z);
 
     /// <summary>
     /// The highest town number ever given in this world; numbers of removed towns are never reused (the AI's campaign state holds them).
@@ -866,8 +1005,7 @@ public sealed partial class BuildingRegistry
         _towns.Add(town);
         _townsByNumber[number] = town;
         TownsRevision++;
-        Revision++;
-        Version++;
+        Changed();
         return town;
     }
 
@@ -881,8 +1019,7 @@ public sealed partial class BuildingRegistry
         town.Changed -= TouchTown;
         _townsByNumber.Remove(town.Number);
         TownsRevision++;
-        Revision++;
-        Version++;
+        Changed();
         return true;
     }
 
@@ -1003,7 +1140,8 @@ public sealed partial class BuildingRegistry
     public void Add(BuildSite site)
     {
         ArgumentNullException.ThrowIfNull(site);
-        if (!_byId.TryAdd(site.Id, site)) throw new InvalidOperationException($"site {site.Id} exists");
+        if (!_byId.TryAdd(site.Id, (site, Revision))) throw new InvalidOperationException($"site {site.Id} exists");
+        site.Registry ??= this;
         _sites.Add(site);
         if (site.Hibernated) _hibernatedCount++;
         site.AccessChanged += ForgetOwners;
@@ -1011,8 +1149,7 @@ public sealed partial class BuildingRegistry
         if (_byOwner is { } groups) IndexOwner(groups, site);
 
         Reserve(site.Id);
-        Revision++;
-        Version++;
+        ChangedSite(site);
     }
 
     /// <summary>
@@ -1020,15 +1157,17 @@ public sealed partial class BuildingRegistry
     /// </summary>
     public bool Remove(BuildSite site)
     {
-        if (!_byId.Remove(site.Id)) return false;
+        if (!_byId.Remove(site.Id, out var entry)) return false;
+
+        site = entry.Site;
+        if (site.Registry == this) site.Registry = null;
         _sites.Remove(site);
         if (site.Hibernated) _hibernatedCount--;
         site.AccessChanged -= ForgetOwners;
         site.FieldChanged -= SiteChanged;
         ForgetOwners();
 
-        Revision++;
-        Version++;
+        ChangedSite(site);
         return true;
     }
 
@@ -1119,13 +1258,13 @@ public sealed partial class BuildingRegistry
 
         if (site.Hibernated == hibernated)
         {
-            if (position is not null) Changed();
+            if (position is not null) ChangedSite(site);
             return;
         }
 
         site.Hibernated = hibernated;
         _hibernatedCount += hibernated ? 1 : -1;
-        Changed();
+        ChangedSite(site);
     }
 
     /// <summary>
@@ -1152,6 +1291,24 @@ public sealed partial class BuildingRegistry
     /// Notes a change the host must act on (completed, turned back into a site, destroyed).
     /// </summary>
     public void Changed()
+    {
+        Journal.Invalidate();
+        BumpRevision();
+    }
+
+    /// <summary>
+    /// A known structural change to one site. An id also covers removal or replacement of that site.
+    /// </summary>
+    internal void ChangedSite(BuildSite site)
+    {
+        Journal.Note(site.Id);
+        BumpRevision();
+    }
+
+    /// <summary>
+    /// Structural edits affect both the host and the published snapshot.
+    /// </summary>
+    void BumpRevision()
     {
         Revision++;
         Version++;

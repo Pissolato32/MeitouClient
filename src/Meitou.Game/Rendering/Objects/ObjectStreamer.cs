@@ -66,6 +66,12 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
         public long CasterChanged;
 
         /// <summary>
+        /// Whether this instance is a real world object (false for placement ghosts, offscreen icon props and stage props, which must stay out of
+        /// GI ray tracing and surface queries).
+        /// </summary>
+        public bool InWorld = true;
+
+        /// <summary>
         /// World bounding sphere (the placement point and a guess until resolved).
         /// </summary>
         public Vector3 Centre;
@@ -82,6 +88,11 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
         public float Limit = float.MaxValue;
 
         /// <summary>
+        /// <see cref="Limit"/> in multiples of <see cref="PartReach"/> (1, a turret's half), <see cref="float.MaxValue"/>: no part distance.
+        /// </summary>
+        public float PartShare = float.MaxValue;
+
+        /// <summary>
         /// A map feature drawn with the terrain material.
         /// </summary>
         public bool TerrainMode;
@@ -96,6 +107,12 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
         /// the true world radius from the start, so <see cref="ScanLandmarks"/> asks for its mesh as soon as its bounds could be in range.
         /// </summary>
         public bool Landmark;
+
+        /// <summary>
+        /// The landmark is the Ashland Skylink (<see cref="LandmarkClass.IsSkylink"/>), which has a switch of its own
+        /// (<see cref="WorldObjectRenderer.SkylinkFar"/>).
+        /// </summary>
+        public bool Skylink;
 
         /// <summary>
         /// A door part: the open amount its <see cref="Transform"/> was last posed at (-1: not yet; <c>DoorPoses.Pose</c>).
@@ -244,6 +261,21 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
         public List<Instance> Real { get; } = [];
 
         /// <summary>
+        /// The animated full-detail instances of <see cref="Real"/> (doors, turret joints and rotating parts; <see cref="IsAnimated"/>), so shadow
+        /// mover passes walk only them without scanning static buildings.
+        /// </summary>
+        public List<Instance> Animated { get; } = [];
+
+        /// <summary>
+        /// Adds <paramref name="inst"/> to <see cref="Real"/> and, when animated, to <see cref="Animated"/>.
+        /// </summary>
+        public void AddReal(Instance inst)
+        {
+            Real.Add(inst);
+            if (IsAnimated(inst.Placed)) Animated.Add(inst);
+        }
+
+        /// <summary>
         /// The distant stand-ins (buildings' distant meshes) drawn past the object distance.
         /// </summary>
         public List<Instance> Stand { get; } = [];
@@ -370,6 +402,12 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
     static ZoneCoordinate ZoneOf(PlacedMesh p) => WorldLayout.ZoneOf(p.Transform.M41, p.Transform.M43);
 
     /// <summary>
+    /// Whether <paramref name="placed"/> is an animated building part (a door, a turret joint or a rotating part) whose transform can change
+    /// between frames.
+    /// </summary>
+    internal static bool IsAnimated(PlacedMesh placed) => placed.DoorIndex >= 0 || placed.Joints is not null;
+
+    /// <summary>
     /// Makes the landmark pseudo-zone from the collected placements (the render thread, once) and lets the zones be laid out without them.
     /// </summary>
     public void SetLandmarks(List<(PlacedMesh Placed, float Radius)> placements)
@@ -380,8 +418,9 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
         {
             var inst = Make(placed, stand: false, zone);
             inst.Landmark = true;
+            inst.Skylink = LandmarkClass.IsSkylink(placed);
             inst.Radius = radius;
-            zone.Real.Add(inst);
+            zone.AddReal(inst);
         }
         LandmarkZone = zone;
     }
@@ -447,6 +486,7 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
             foreach (var inst in z.Real)
                 if (Match(inst)) removed(inst);
         z.Real.RemoveAll(Match);
+        z.Animated.RemoveAll(Match);
         z.Stand.RemoveAll(Match);
         z.Unresolved.RemoveAll(Match);
         z.Parked.RemoveAll(Match);
@@ -505,7 +545,7 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
             // the zone's own layout already had it (a level-editor building's parts are named by its instance id, not its key)
             else if (z.Real.Any(inst => inst.Placed.PlacementId == id
                 || laid.Items.Count > 0 && inst.Placed.PlacementId == laid.Items[0].PlacementId)) continue;
-            foreach (var item in laid.Items) z.Real.Add(Make(item, stand: false, z));
+            foreach (var item in laid.Items) z.AddReal(Make(item, stand: false, z));
             foreach (var item in laid.Stand) z.Stand.Add(Make(item, stand: true, z));
             if (laid.Interiors.Count > 0)
             {
@@ -845,7 +885,7 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
             while (f.Index < total)
             {
                 int i = f.Index++;
-                if (i < real) f.Zone.Real.Add(Make(f.Laid.Items[i], stand: false, f.Zone));
+                if (i < real) f.Zone.AddReal(Make(f.Laid.Items[i], stand: false, f.Zone));
                 else f.Zone.Stand.Add(Make(f.Laid.Stand[i - real], stand: true, f.Zone));
                 if ((f.Index & 63) == 0 && watch.Elapsed.TotalMilliseconds >= budgetMs) return;
             }
@@ -868,6 +908,42 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
             Stand = stand };
         zone.Unresolved.Add(inst);
         return inst;
+    }
+
+    #endregion
+
+    #region Part distances
+
+    /// <summary>
+    /// How far small building parts are drawn: what every <see cref="Instance.Limit"/> was worked out with.
+    /// </summary>
+    public float PartReach { get; private set; } = ObjectRanges.ObjectsViewRange;
+
+    /// <summary>
+    /// Works out the instance's <see cref="Instance.Limit"/> from its <see cref="Instance.PartShare"/>.
+    /// </summary>
+    public void SetLimit(Instance inst) => inst.Limit = Math.Min(inst.PartShare * PartReach, float.MaxValue);
+
+    /// <summary>
+    /// Changes <see cref="PartReach"/>: the instances' limits are worked out again, the parked ones' too, so a longer reach brings them back. Nothing
+    /// while it stays the same; it changes with the settings and the VRAM guard's steps.
+    /// </summary>
+    public void SetPartReach(float reach)
+    {
+        if (reach == PartReach) return;
+
+        PartReach = reach;
+        foreach (var zone in _zones.Values)
+        {
+            foreach (var inst in zone.Real) SetLimit(inst);
+            zone.ParkedLimit = 0;
+            foreach (var inst in zone.Parked)
+                if (!inst.Stand) zone.ParkedLimit = Math.Max(zone.ParkedLimit, inst.Limit);
+            zone.ParkedEpoch = -1;
+        }
+        if (LandmarkZone is { } landmarks)
+            foreach (var inst in landmarks.Real) SetLimit(inst);
+        foreach (var inst in Loose.Real) SetLimit(inst);
     }
 
     #endregion
@@ -1074,11 +1150,13 @@ sealed class ObjectStreamer(WorldObjects objects, ObjectMeshCache meshes) : IDis
     public Zone Loose { get; } = new() { Coordinate = new ZoneCoordinate(-2, -2) };
 
     /// <summary>
-    /// A new instance in <see cref="Loose"/> (resolved by <see cref="ScanLoose"/> once its mesh is resident).
+    /// A new instance in <see cref="Loose"/> (resolved by <see cref="ScanLoose"/> once its mesh is resident). Set <paramref name="inWorld"/> to
+    /// false for non-world previews (ghosts, offscreen icons, stage props) so GI and surface queries ignore them.
     /// </summary>
-    public Instance MakeLoose(PlacedMesh placed)
+    public Instance MakeLoose(PlacedMesh placed, bool inWorld = true)
     {
         var inst = Make(placed, stand: false, Loose);
+        inst.InWorld = inWorld;
         Loose.Real.Add(inst);
         return inst;
     }

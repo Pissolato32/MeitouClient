@@ -144,7 +144,7 @@ sealed class PointerView(PlayerInterface player)
     /// </summary>
     CharacterSnapshot? CharacterWithinOutlineReach(CharacterId id)
     {
-        if (player.Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.Id == id) is not { } c) return null;
+        if (player.Session.CharacterOf(id) is not { } c) return null;
 
         return Vector3.DistanceSquared(player.Eye, player.Where(c)) <= OutlineReach * OutlineReach ? c : null;
     }
@@ -237,7 +237,7 @@ sealed class PointerView(PlayerInterface player)
         if (player.GroundItemPicks.KeptNameAt(player.Mouse, covered: chosen.Target is not null) is { } kept) _pointedItem = kept;
 
         player.Session.Pointed = chosen.Target ?? CharacterId.None;
-        var pointed = chosen.Target is { } id ? snapshot.Characters.FirstOrDefault(c => c.Id == id) : null;
+        var pointed = chosen.Target is { } id ? player.Session.CharacterOf(id, snapshot) : null;
         _pointerSnapshot = snapshot;
         _pointerCanTalk = pointed?.CanTalk ?? false;
         _pointerRegardsFriendly = pointed?.RegardsLeadFriendly ?? false;
@@ -260,7 +260,7 @@ sealed class PointerView(PlayerInterface player)
 
         if (_pointer.Target is { } id && !ReferenceEquals(snapshot, _pointerSnapshot))
         {
-            var pointed = snapshot.Characters.FirstOrDefault(c => c.Id == id);
+            var pointed = player.Session.CharacterOf(id, snapshot);
             if ((pointed?.CanTalk ?? false) != _pointerCanTalk || (pointed?.RegardsLeadFriendly ?? false) != _pointerRegardsFriendly)
                 return false;
         }
@@ -289,15 +289,12 @@ sealed class PointerView(PlayerInterface player)
     }
 
     /// <summary>
-    /// The pointer for what a right click would act on with characters selected: search over a downed one Alt takes all from
-    /// (<see cref="PlayerInterface.TakesAll"/>), lift over a downed one with Ctrl, else the nearest target's (character, item, container, door,
-    /// furniture, rock, site).
+    /// The pointer for what a right click would act on with characters selected: lift over a downed one with Ctrl, else the nearest target's
+    /// (character, item, container, door, furniture, rock, site).
     /// </summary>
     (string Name, CharacterId? Target) PickWithSelection()
     {
-        var downed = player.CtrlHeld || player.AltHeld ? player.Picking.PickDowned(player.Mouse) : null;
-        if (player.AltHeld && downed is { } loot && player.TakesAll(loot)) return ("search", loot);
-        if (player.CtrlHeld && downed is { } lift) return ("lift", lift);
+        if (player.CtrlHeld && player.Picking.PickDowned(player.Mouse) is { } lift) return ("lift", lift);
 
         // The nearest target, as the right click takes it (PickAt).
         switch (player.Picking.PickAt(player.Mouse).Kind)
@@ -343,7 +340,7 @@ sealed class PointerView(PlayerInterface player)
         var cage = player.Furniture.PickCageAt(player.Mouse)?.Cage;
         if (cage is not { OccupantSelection: true, Occupant: { IsNone: false } occupant }) return null;
 
-        var held = player.Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.Id == occupant);
+        var held = player.Session.CharacterOf(occupant);
         return held is { IsPlayer: true } ? cage : null;
     }
 
@@ -351,11 +348,6 @@ sealed class PointerView(PlayerInterface player)
     /// Whether <paramref name="c"/> is hostile to the player.
     /// </summary>
     internal bool Hostile(CharacterSnapshot c) => c.HostileToPlayer;
-
-    /// <summary>
-    /// Another faction's hostile character on its feet (not downed, dead or carried): a target of Attack All.
-    /// </summary>
-    internal bool StandingHostile(CharacterSnapshot c) => !player.IsViewers(c) && c.Conscious && c.HostileToPlayer;
 
     #endregion
 
@@ -458,7 +450,7 @@ sealed class PointerView(PlayerInterface player)
     /// The character the pointer is over (<paramref name="target"/>) in the current snapshot; null: none.
     /// </summary>
     CharacterSnapshot? PointedCharacter(CharacterId? target) =>
-        target is { } id ? player.Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.Id == id) : null;
+        target is { } id ? player.Session.CharacterOf(id) : null;
 
     /// <summary>
     /// The pick chance of the lock under the <c>lockpick</c> pointer, for the selected character nearest it: another faction's caged
@@ -509,7 +501,7 @@ sealed class PointerView(PlayerInterface player)
 
         var lines = new List<TooltipLine>
         {
-            new(Loc.Tr("Refills in:"), FactionWindow.TotalTime(hours)),
+            new(Loc.Tr("Refills in:"), Loc.Tr("{1} (in-game)", FactionWindow.TotalTime(hours))),
             new(Loc.Tr("Items left inside are removed."), Paragraph: true),
         };
         var corner = new Vector2(player.Mouse.X - PointerRefillGap * player.UiScale, player.Mouse.Y);

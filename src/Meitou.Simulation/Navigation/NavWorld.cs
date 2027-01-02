@@ -54,21 +54,46 @@ public sealed class NavWorld
     /// changed once the world is made, and a world made from this one shares those of the zones the change did not reach.
     /// </summary>
     readonly Dictionary<int, NavLink[]>?[] _links;
+
     /// <summary>
-    /// Each slot's stamp (<see cref="StampOf"/>).
+    /// Each slot's mesh revision and the revision including its border links (<see cref="StampOf"/>).
     /// </summary>
-    readonly long[] _stamps;
+    readonly (long Mesh, long Links)[] _stamps;
 
     /// <summary>
     /// A world of <paramref name="meshes"/> with their slots, links and stamps, made by <see cref="Empty"/> and the add and remove snapshots.
     /// </summary>
-    NavWorld(ZoneNavMesh[] meshes, Dictionary<ZoneCoordinate, int> slots, Dictionary<int, NavLink[]>?[] links, long[] stamps)
+    NavWorld(ZoneNavMesh[] meshes, Dictionary<ZoneCoordinate, int> slots, Dictionary<int, NavLink[]>?[] links, (long Mesh, long Links)[] stamps)
     {
-        this._meshes = meshes;
-        this._slots = slots;
-        this._links = links;
-        this._stamps = stamps;
+        _meshes = meshes;
+        _slots = slots;
+        _links = links;
+        _stamps = stamps;
     }
+
+    /// <summary>
+    /// Backing flag for <see cref="PlansSquares"/>.
+    /// </summary>
+    volatile bool _plansSquares;
+
+    /// <summary>
+    /// Whether long searches over this world are planned by map square first (<see cref="SquarePlan"/>), and the goal's ground is followed through
+    /// every zone (<see cref="NavFrontier.OfGoal"/>). Set by <see cref="NavmeshWalkability.PlansFinely"/>.
+    /// </summary>
+    internal bool PlansSquares { get => _plansSquares; set => _plansSquares = value; }
+
+    /// <summary>
+    /// Whether a map remembered weakly is this one. What only remembers which map it saw last holds it so: a replaced map keeps every mesh it had
+    /// alive, the unloaded zones' too.
+    /// </summary>
+    internal static bool Is(WeakReference<NavWorld>? seen, NavWorld world) =>
+        seen is not null && seen.TryGetTarget(out var known) && ReferenceEquals(known, world);
+
+    /// <summary>
+    /// Identity of this entire snapshot for road exit checks. Unlike a reference to the snapshot, a stamp keeps no unloaded meshes alive.
+    /// Zero is reserved for a missing proof.
+    /// </summary>
+    internal long Stamp { get; } = NextStamp();
 
     /// <summary>
     /// The number of loaded zones (slots).
@@ -99,9 +124,20 @@ public sealed class NavWorld
     /// The stamp of <paramref name="zone"/> as it is in this world, 0 when it is not loaded: a number no other state of any zone has, new
     /// whenever the zone or one of the four zones next to it is added, replaced or removed. While a zone's stamp holds, its mesh, the meshes
     /// next to it (or their absence) and the links between them are the same, whatever slots they have: all that a search reads while it
-    /// expands the zone's polygons (<see cref="GateConnectionMemo"/>).
+    /// expands the zone's polygons (<see cref="GateConnectionMemo"/>). With <paramref name="meshOnly"/>, changes to neighbours alone
+    /// leave the stamp intact. Gate searches track the neighbours of reached border polygons separately in that case.
     /// </summary>
-    internal long StampOf(ZoneCoordinate zone) => _slots.TryGetValue(zone, out int slot) ? _stamps[slot] : 0;
+    internal long StampOf(ZoneCoordinate zone, bool meshOnly)
+    {
+        if (!_slots.TryGetValue(zone, out int slot)) return 0;
+
+        return meshOnly ? _stamps[slot].Mesh : StampAt(slot);
+    }
+
+    /// <summary>
+    /// The globally unique zone stamp by slot. Unloading another zone can renumber a slot without changing its stamp.
+    /// </summary>
+    internal long StampAt(int slot) => _stamps[slot].Links;
 
     /// <summary>
     /// A stamp never handed out before.
@@ -120,6 +156,48 @@ public sealed class NavWorld
         (uint)p.Zone < (uint)_links.Length && _links[p.Zone] is { } table && table.TryGetValue(p.Polygon, out var l) ? l : [];
 
     /// <summary>
+    /// A component id per zone slot. Every border link joins its two zones, even a narrow exit or one usable in only one direction.
+    /// Different ids rule out a path. Equal ids still require a search because a zone can contain several disconnected surfaces.
+    /// </summary>
+    internal int[] LinkedComponents()
+    {
+        var parent = new int[ZoneCount];
+        for (int i = 0; i < parent.Length; i++) parent[i] = i;
+
+        for (int slot = 0; slot < _links.Length; slot++)
+        {
+            if (_links[slot] is not { } table) continue;
+
+            int root = LinkedRoot(parent, slot);
+            foreach (var (_, links) in table)
+            {
+                foreach (var link in links)
+                {
+                    int other = link.To.Zone;
+                    if (parent[other] != root) parent[LinkedRoot(parent, other)] = root;
+                }
+            }
+        }
+
+        for (int i = 0; i < parent.Length; i++) parent[i] = LinkedRoot(parent, i);
+        return parent;
+    }
+
+    /// <summary>
+    /// Follows a zone's links to its current representative, shortening the chain for subsequent border edges.
+    /// </summary>
+    static int LinkedRoot(int[] parent, int slot)
+    {
+        while (parent[slot] != slot)
+        {
+            parent[slot] = parent[parent[slot]];
+            slot = parent[slot];
+        }
+
+        return slot;
+    }
+
+    /// <summary>
     /// A new world with <paramref name="mesh"/> added (or replacing the zone's), linked to its loaded neighbours where the borders' heights differ by
     /// at most <paramref name="maxStep"/> (<see cref="BorderStep"/>).
     /// </summary>
@@ -134,17 +212,19 @@ public sealed class NavWorld
         // Only the replaced zone's links and its neighbours' are made again, and they get new stamps; the other zones' tables and stamps carry
         // over.
         var links = new Dictionary<int, NavLink[]>?[meshes.Length];
-        var stamps = new long[meshes.Length];
+        var stamps = new (long Mesh, long Links)[meshes.Length];
         Array.Copy(_links, links, _links.Length);
         Array.Copy(_stamps, stamps, _stamps.Length);
         var world = new NavWorld(meshes, slots, links, stamps);
         var neighbours = world.NeighbourSlots(zone);
         links[slot] = null;
-        stamps[slot] = NextStamp();
+        long stamp = NextStamp();
+        stamps[slot] = (stamp, stamp);
+
         foreach (var (_, other) in neighbours)
         {
             links[other] = WithoutLinksTo(_links[other], slot);
-            stamps[other] = NextStamp();
+            stamps[other].Links = NextStamp();
         }
 
         foreach (var ((dx, dz), other) in neighbours)
@@ -159,7 +239,7 @@ public sealed class NavWorld
     List<((int Dx, int Dz) Side, int Slot)> NeighbourSlots(ZoneCoordinate zone)
     {
         var found = new List<((int, int), int)>();
-        foreach (var (dx, dz) in new[] { (-1, 0), (1, 0), (0, -1), (0, 1) })
+        foreach (var (dx, dz) in ZoneKeptClosure.SideOffsets)
         {
             if (_slots.TryGetValue(new ZoneCoordinate(zone.X + dx, zone.Y + dz), out int other)) found.Add(((dx, dz), other));
         }
@@ -201,7 +281,7 @@ public sealed class NavWorld
         var meshes = new ZoneNavMesh[kept];
         var slots = new Dictionary<ZoneCoordinate, int>(kept);
         var links = new Dictionary<int, NavLink[]>?[kept];
-        var stamps = new long[kept];
+        var stamps = new (long Mesh, long Links)[kept];
         for (int old = 0; old < _meshes.Length; old++)
         {
             int slot = remap[old];
@@ -228,7 +308,7 @@ public sealed class NavWorld
         foreach (var zone in removed)
         {
             foreach (var (_, neighbour) in NeighbourSlots(zone))
-                _stamps[neighbour] = NextStamp();
+                _stamps[neighbour].Links = NextStamp();
         }
     }
 
@@ -277,14 +357,16 @@ public sealed class NavWorld
     {
         var ma = _meshes[a];
         var mb = _meshes[b];
-        var edgesA = ma.BorderEdges(dx, dz, skipLinked: false);
-        var edgesB = mb.BorderEdges(-dx, -dz, skipLinked: false);
+        var edgesA = ma.BorderEdges(dx, dz);
+        var edgesB = mb.BorderEdges(-dx, -dz);
         bool alongX = dz != 0; // the shared border line runs along X when the zones are stacked in Z
         foreach (var ea in edgesA)
         {
+            if (!ma.Kept[ea.Polygon]) continue;
+
             foreach (var eb in edgesB)
             {
-                if (!EdgesMeet(ma, ea, mb, eb, alongX, maxStep)) continue;
+                if (!mb.Kept[eb.Polygon] || !EdgesMeet(ma, ea, mb, eb, alongX, maxStep)) continue;
 
                 Add(new NavRef(a, ea.Polygon), new NavLink(ea.Edge, new NavRef(b, eb.Polygon)));
                 Add(new NavRef(b, eb.Polygon), new NavLink(eb.Edge, new NavRef(a, ea.Polygon)));
@@ -513,8 +595,18 @@ public sealed class NavWorld
     public bool TryFindPolygon(Vector3 p, float maxDistance, out NavRef polygon, out Vector3 snapped, Func<NavRef, bool>? skip = null,
         float heightSlack = float.PositiveInfinity)
     {
+        bool found = TryFindPolygon(p, maxDistance, out polygon, skip, heightSlack);
+        snapped = found ? ClosestPoint(_meshes[polygon.Zone], polygon.Polygon, p) : p;
+        return found;
+    }
+
+    /// <summary>
+    /// Finds the winning polygon in zone order. Reachability needs only its key, so snapping is left to callers that need the point.
+    /// </summary>
+    internal bool TryFindPolygon(Vector3 p, float maxDistance, out NavRef polygon, Func<NavRef, bool>? skip = null,
+        float heightSlack = float.PositiveInfinity, bool skipDoors = false)
+    {
         polygon = default;
-        snapped = p;
         var zone = WorldLayout.ZoneOf(p.X, p.Z);
         float bestScore = float.MaxValue;
         bool found = false;
@@ -527,7 +619,7 @@ public sealed class NavWorld
                 if (!_slots.TryGetValue(new ZoneCoordinate(zone.X + dx, zone.Y + dz), out int slot)) continue;
 
                 var m = _meshes[slot];
-                int poly = m.Nearest(p.X, p.Y, p.Z, maxDistance, out float d, null, heightSlack, slot, skip);
+                int poly = m.Nearest(p.X, p.Y, p.Z, maxDistance, out float d, null, heightSlack, slot, skip, skipDoors);
                 if (poly < 0) continue;
 
                 float y = m.HeightAt(poly, Math.Clamp(p.X, m.BoundsMin.X, m.BoundsMax.X), Math.Clamp(p.Z, m.BoundsMin.Y, m.BoundsMax.Y));
@@ -537,7 +629,6 @@ public sealed class NavWorld
                 bestScore = score;
                 found = true;
                 polygon = new NavRef(slot, poly);
-                snapped = ClosestPoint(m, poly, p);
             }
         }
 

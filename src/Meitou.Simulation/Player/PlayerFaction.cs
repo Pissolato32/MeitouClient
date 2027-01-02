@@ -191,7 +191,8 @@ public sealed class PlayerFaction
 
     /// <summary>
     /// The faction's position in <see cref="PlayerRoster.Factions"/> (0 for the first): what the per-faction tables of the simulation are keyed by,
-    /// stable for a game, where <see cref="Index"/> is the world's faction list place.
+    /// stable for a session, where <see cref="Index"/> is the world's faction list place. Never a key in a save: a save leaves dissolved clans
+    /// out, so a later clan's ordinal changes with the next load.
     /// </summary>
     public int Ordinal { get; internal set; }
 
@@ -330,6 +331,27 @@ public sealed class PlayerFaction
     internal void ForgetCamp(int site)
     {
         if (Camps.Any(c => c.Site == site)) Camps = [.. Camps.Where(c => c.Site != site)];
+    }
+
+    /// <summary>
+    /// Numbers the camps read from a save anew: <paramref name="siteOf"/> gives the wild site of a camp's nest, null for one that is gone (wiped out,
+    /// docs/formats/save.md "Wiped-out nests"), which is forgotten, and <paramref name="placeOf"/> where that nest is known to stand, null when only
+    /// its first load tells. A camp without a place takes it, so the next save names it by place and not by a number of this load.
+    /// </summary>
+    internal void RefindCamps(Func<CampView, int?> siteOf, Func<CampView, System.Numerics.Vector3?> placeOf)
+    {
+        if (Camps.Count == 0) return;
+
+        var found = new List<CampView>();
+        foreach (var camp in Camps)
+        {
+            if (siteOf(camp) is not { } site || found.Any(c => c.Site == site)) continue;
+
+            var next = camp with { Site = site };
+            found.Add(next with { Position = next.Position ?? placeOf(next) });
+        }
+
+        Camps = found;
     }
 
     /// <summary>

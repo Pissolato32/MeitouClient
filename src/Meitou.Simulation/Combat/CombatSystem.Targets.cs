@@ -111,16 +111,23 @@ public sealed partial class CombatSystem
     /// selection"), scored by <see cref="TargetScore"/>: the best over its lists that scores above <see cref="PickFloor"/>. The lists: the attackers
     /// of its AI task's target, which the original holds only for the goals 45 Bodyguard, 17, 87, 152 and 124 (<c>FUN_14050ca70</c>; Meitou: a
     /// bodyguard's protectee), the chooser's own attackers (both engaged lists: those fighting it, then the melee alert's entries,
-    /// <see cref="AlertedAttackers"/>) and its threats (<see cref="SenseBlock.Threats"/>); a candidate must be sensed by the
-    /// chooser or the protectee (<see cref="CharacterFacts.Knows"/>) and not crippled. When none qualifies, the sensed-enemy finder
-    /// (<c>FUN_14059fa70</c>, gated on <c>numEnemies</c>; the aggro mode it also tests is 0 by construction): the entries tagged enemy, not down or
-    /// imprisoned, seen or heard at the last look. The current target is scored as any other (its stubbornness keeps it). Reads the last tick's state
-    /// and the senses of the last look; -1 when none qualifies.
+    /// <see cref="AlertedAttackers"/>) and its threats (<see cref="SenseBlock.Threats"/>); a candidate must not be crippled, and when a protectee is
+    /// present must be sensed by the chooser or the protectee (<see cref="CharacterFacts.Knows"/>; without a protectee <c>FUN_140666ee0</c> skips
+    /// the awareness filter). When none qualifies, the sensed-enemy finder (<c>FUN_14059fa70</c>, gated on <c>numEnemies</c>; the aggro mode it also
+    /// tests is 0 by construction): the entries tagged enemy, not down or imprisoned, seen or heard at the last look. The current target is scored as
+    /// any other (its stubbornness keeps it). Reads the last tick's state and the senses of the last look; -1 when none qualifies.
     /// </summary>
     int ChooseTarget(World world, int i, in CombatSlot s, CharacterCold cold)
     {
         var table = world.Characters;
         var prev = table.Previous;
+        if (s.Picked && ValidTarget(table, prev, s.TaskSlot, s.TaskGeneration)
+            && !PursuitSystem.PathImpossible(cold, new CharacterId(s.TaskSlot, s.TaskGeneration), world.Tick)
+            && world.CombatEngageFilters.Allows(world, i, s.TaskSlot, EngageKind.Choice, true, false))
+        {
+            return s.TaskSlot;
+        }
+
         bool hold = Orders.Holding(cold) && !s.Ranged;
         int protectee = cold.Guarding && table.TryResolveNext(cold.FollowOrder, out int p) && p != i ? p : -1;
         var q = new Choice
@@ -143,8 +150,10 @@ public sealed partial class CombatSystem
 
         bool Known(int a)
         {
+            if (protectee < 0) return true;
+
             var id = new CharacterId(a, table.Previous[a].Generation);
-            return CharacterFacts.Knows(world, i, id) || protectee >= 0 && CharacterFacts.Knows(world, protectee, id);
+            return CharacterFacts.Knows(world, i, id) || CharacterFacts.Knows(world, protectee, id);
         }
 
         if (protectee >= 0) ConsiderEngaged(world, ref q, protectee, Known);
@@ -309,24 +318,37 @@ public sealed partial class CombatSystem
             Pending = pending,
         };
 
+        int generation = prev[subject].Generation;
         int? sparOpponent = world.Players.Sparring.Opponent(subject);
-        bool Joinable(int c)
+        bool hasSenses = CharacterFacts.Senses(world, looker) is not null;
+        bool Joinable(int c, bool checkSenses)
         {
             if (c == sparOpponent) return false;
             if (table.Cold(c) is not { } tc) return false;
             if (looker != subject && !ReachesSubject(world, c, tc, subject)) return false;
 
-            return Relations is null
-                || !CharacterFacts.RegardsFriendly(world, Memory, Relations, table.IdOf(looker), cold, table.IdOf(c), tc, disguise: true);
+            var cId = new CharacterId(c, table.Previous[c].Generation);
+            if (checkSenses && hasSenses && !CharacterFacts.Knows(world, looker, cId)
+                && (looker == subject || !CharacterFacts.Knows(world, subject, cId)))
+                return false;
+
+            if (Relations is null) return true;
+            if (CharacterFacts.RegardsFriendly(world, Memory, Relations, table.IdOf(looker), cold, cId, tc, disguise: true)) return false;
+
+            bool targetsSubject = _read[c].TargetSlot == subject && _read[c].TargetGeneration == generation;
+            return targetsSubject
+                || CharacterFacts.RegardsEnemy(world, Memory, Relations, c, tc, looker, cold, disguise: true)
+                || CharacterFacts.RegardsEnemy(world, Memory, Relations, looker, cold, c, tc, disguise: true);
         }
 
         // The subject's engaged list first (FUN_1405cb150): the fighters it lets close in, then those the melee alert put there.
-        int generation = prev[subject].Generation;
         foreach (var (_, _, _, a) in _index.AttackersOf(subject))
-            if (_read[a].TargetGeneration == generation && Joinable(a)) Consider(world, ref q, a, looker != subject);
+            if (_read[a].TargetGeneration == generation && Joinable(a, checkSenses: !Listed(in _read[a], in _read[subject])))
+                Consider(world, ref q, a, looker != subject);
 
         for (int k = 0; k < _alerted.Count(subject); k++)
-            if (AlertedAt(world, subject, k) is >= 0 and var a && Joinable(a)) Consider(world, ref q, a, looker != subject);
+            if (AlertedAt(world, subject, k) is >= 0 and var a && Joinable(a, checkSenses: true))
+                Consider(world, ref q, a, looker != subject);
 
         // Then the subject's threats list (FUN_1405cb150's second list, AI +0x78) as its last look rebuilt it: those whose fight targets it, and the
         // culprits it witnesses as their crime's victim (SenseBlock.Witnessed). Another FUN_1405cb0a0 push is not there: the sense pass clears it
@@ -334,15 +356,13 @@ public sealed partial class CombatSystem
         if (CharacterFacts.Senses(world, subject) is { } senses)
         {
             foreach (var t in senses.Threats)
-                if ((uint)t.Slot < (uint)prev.Length && prev[t.Slot].Generation == t.Generation && Joinable(t.Slot))
+                if ((uint)t.Slot < (uint)prev.Length && prev[t.Slot].Generation == t.Generation && Joinable(t.Slot, checkSenses: false))
                     Consider(world, ref q, t.Slot, looker != subject);
         }
 
         int own = _read[subject].TargetSlot;
-        if (own >= 0 && own != looker && (uint)own < (uint)prev.Length && prev[own].Generation == _read[subject].TargetGeneration && Joinable(own)
-            && table.Cold(own) is { } oc
-            && (CharacterFacts.RegardsEnemy(world, Memory, Relations, own, oc, looker, cold, disguise: true)
-                || CharacterFacts.RegardsEnemy(world, Memory, Relations, looker, cold, own, oc, disguise: true)))
+        if (own >= 0 && own != looker && (uint)own < (uint)prev.Length && prev[own].Generation == _read[subject].TargetGeneration
+            && Joinable(own, checkSenses: true))
             Consider(world, ref q, own, looker != subject);
 
         return q.Best;
@@ -352,14 +372,14 @@ public sealed partial class CombatSystem
     /// <c>findAttackerOf</c>'s reach test for a looker other than the subject (<c>FUN_14099c3b0</c>, <b>Verified</b>): a candidate shooting at a
     /// target that is not down (<c>FUN_1404366b0</c>: its ranged controller active, which manning a turret and the shooting task set) reaches the
     /// subject while the subject is within its gun's range (<c>FUN_140436860</c>, <see cref="ShooterReaches"/>); any other one within
-    /// <see cref="RetaliationSystem.ProtectReach"/> of it (on the ground plane, an engine reading). Reads the last tick's state.
+    /// <see cref="RetaliationSystem.ProtectReach"/> of it in 3D. Reads the last tick's state.
     /// </summary>
     bool ReachesSubject(World world, int c, CharacterCold tc, int subject)
     {
         if (ShooterReaches(world, c, tc, subject) is { } shooter) return shooter;
 
         var gap = world.Characters.Previous[c].Position - world.Characters.Previous[subject].Position;
-        return gap.X * gap.X + gap.Z * gap.Z <= RetaliationSystem.ProtectReach * RetaliationSystem.ProtectReach;
+        return gap.LengthSquared() <= RetaliationSystem.ProtectReach * RetaliationSystem.ProtectReach;
     }
 
     /// <summary>
@@ -399,6 +419,19 @@ public sealed partial class CombatSystem
     }
 
     /// <summary>
+    /// Whether <paramref name="slot"/> (<paramref name="cold"/>) is in ranged combat mode with a living, conscious target
+    /// (<c>Character::isInRangedCombatMode</c> <c>FUN_1404366b0</c>, <b>Verified</b>): either manning a turret aimed at a live target or aiming a
+    /// crossbow in ranged combat mode at one. Reads the last tick's state; any thread after Schedule.
+    /// </summary>
+    internal bool IsRangedCombat(World world, int slot, CharacterCold cold)
+    {
+        if (cold.Gunning is { } key)
+            return _turretManning.TryGet(key, out var t) && t.Manned && t.Gunner == slot && ShootsAt(world, t.Target, t.TargetGeneration);
+
+        return cold.RangedCombatMode && (uint)slot < (uint)_read.Length && ShootsAt(world, _read[slot].TargetSlot, _read[slot].TargetGeneration);
+    }
+
+    /// <summary>
     /// The crippled flag of the target score (<c>FUN_14059e300</c> :249-252): vslot 0x360 (<c>isCrippled</c>: crawling, or unable to attack,
     /// stand-in) or the maimed test <c>FUN_140644170</c> (<see cref="Bodies.MedicalState.Maimed"/>).
     /// </summary>
@@ -417,7 +450,7 @@ public sealed partial class CombatSystem
         if (c == i || (uint)c >= (uint)prev.Length || !prev[c].Alive || _read[c].Down) return;
         if (table.Cold(c) is not { Medical.Incapacitated: false, IsImprisoned: false, CarriedBy.IsNone: true } tc) return;
 
-        if (world.BossLeash.Refuses(q.Cold, prev[i].Position, prev[c].Position)) return;
+        if (world.ResidentLeash.Refuses(world, prev, q.Cold, c)) return;
 
         // A carried one is dropped by Act's target test. One it found no path to lately is left out (AITaskSytem::isPathImpossible).
         if (PursuitSystem.PathImpossible(q.Cold, new CharacterId(c, prev[c].Generation), world.Tick)) return;
@@ -479,7 +512,7 @@ public sealed partial class CombatSystem
     TargetCandidate CandidateOf(World world, in Choice q, int c, CharacterCold tc, bool protect)
     {
         ref readonly var o = ref _read[c];
-        int attackers = AttackerCount(world, c) + (q.Pending is { } pending ? pending.GetValueOrDefault(c) : 0);
+        int attackers = FightersAt(world, c) + (q.Pending is { } pending ? pending.GetValueOrDefault(c) : 0);
 
         // +10 for one on the AI task's target (the protectee) that does not fight it back, with under two attackers (FUN_14059e300).
         bool guards = (protect || q.Protectee >= 0 && o.TargetSlot == q.Protectee && _read[q.Protectee].TargetSlot != c) && attackers < 2;
@@ -496,6 +529,8 @@ public sealed partial class CombatSystem
     {
         var prev = world.Characters.Previous;
         ref readonly var o = ref _read[c];
+        bool rangedCombat = IsRangedCombat(world, c, tc);
+        bool fighting = o.TargetSlot >= 0 || rangedCombat;
         float dx = prev[c].Position.X - prev[chooser].Position.X;
         float dz = prev[c].Position.Z - prev[chooser].Position.Z;
         return new TargetCandidate
@@ -509,10 +544,10 @@ public sealed partial class CombatSystem
             Passive = Orders.Has(tc, CharacterOrders.Passive),
             Protect = protect,
             Distance = MathF.Sqrt(dx * dx + dz * dz),
-            Fighting = o.TargetSlot >= 0,
-            Gunner = tc.Gunning is not null,
+            Fighting = fighting,
+            Gunner = rangedCombat,
             Crippled = IsCrippled(tc),
-            Peaceful = o.TargetSlot < 0 && Relations is { } relations && !AggroSystem.IsEnemy(relations, tc.Faction, chooserCold.Faction),
+            Peaceful = !fighting && Relations is { } relations && !AggroSystem.IsEnemy(relations, tc.Faction, chooserCold.Faction),
             GettingUp = CharacterFacts.GettingUp(tc, world.Tick),
         };
     }
@@ -677,19 +712,19 @@ public sealed partial class CombatSystem
 
     /// <summary>
     /// Whether attacker <paramref name="a"/> taking <paramref name="t"/> as its target alerts it (<c>AI::underMeleeAttack</c> from the targeting
-    /// path, docs/game/combat.md "Fight lifecycle and orders"): always, unless the target is the player's, or the attacker is and the target is not
-    /// aware of it (fighting it, or hit by it); then only when both stand in the same place (<see cref="SightMap.PlaceOf"/>), on the same floor
-    /// (<see cref="SameFloorHeight"/>) and with a clear line between their eyes (terrain and buildings, <see cref="SolidHits"/>). A blow landed by
-    /// the attacker alerts in any case (the hit path). Reads the last tick's state; any thread after Schedule.
+    /// path, <c>0x140999f42</c>, <b>Verified</b>; docs/game/combat.md "Fight lifecycle and orders"): always, unless the target is the player's, or
+    /// the attacker is and the target does not know it in its senses (<see cref="CharacterFacts.Knows"/>); then only when both stand in the same
+    /// place (<see cref="SightMap.PlaceOf"/>), on the same floor (<see cref="SameFloorHeight"/>) and with a clear line between their eyes (terrain
+    /// and buildings, <see cref="SolidHits"/>). A blow landed by the attacker alerts in any case (the hit path). Reads the last tick's state; any
+    /// thread after Schedule.
     /// </summary>
     public bool Alerts(World world, int a, int t)
     {
         var table = world.Characters;
         if (table.Cold(a) is not { } ac || table.Cold(t) is not { } tc) return false;
 
-        ref readonly var o = ref _read[t];
-        if (o.HitFrom == a) return true;
-        if (!world.Players.Includes(tc) && !(world.Players.Includes(ac) && o.TargetSlot != a)) return true;
+        bool aware = CharacterFacts.Knows(world, t, table.IdOf(a));
+        if (!world.Players.Includes(tc) && !(world.Players.Includes(ac) && !aware)) return true;
 
         var prev = table.Previous;
         if (world.Sight.PlaceOf(a) != world.Sight.PlaceOf(t)) return false;
@@ -732,6 +767,8 @@ public sealed partial class CombatSystem
 
         var table = world.Characters;
         var prev = table.Previous;
+        if (OtherFloor(world, a, prev[a].Position, t, prev[t].Position)) return false;
+
         float swing = CombatTuning.SwingDistance(SwingReach(in _read[a], table.Cold(a)), table.Cold(a), table.Cold(t));
         return ClearLine(world, prev[a].Position, together, t, prev[t].Position, swing);
     }
@@ -827,7 +864,7 @@ public sealed partial class CombatSystem
         s.Approaching = false;
         s.AskTick = 0;
         s.LastTech = -1;
-        s.Picked = false;
+        s.Picked = s.Picked && target == s.TaskSlot && generation == s.TaskGeneration;
     }
 
     #endregion

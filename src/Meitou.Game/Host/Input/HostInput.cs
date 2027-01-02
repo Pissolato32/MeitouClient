@@ -38,7 +38,7 @@ sealed class HostInput(GameHost host)
     /// <summary>
     /// Only a single-player session can use the local save browser and local save slots.
     /// </summary>
-    internal bool CanUseLocalSaves() => host.Replica is null && !host.GameOptions.Server;
+    internal bool CanUseLocalSaves() => host.Session.HasWorld && host.Replica is null && !host.GameOptions.Server;
 
     /// <summary>
     /// What a game screen's action leaves to the loop (<see cref="TakeScreenAction"/>).
@@ -75,7 +75,7 @@ sealed class HostInput(GameHost host)
         else if (e.Action == "new-game") host.NewGame.NewGameRequested = e.Text;
         else if (e.Action.StartsWith("feedback-", StringComparison.Ordinal)) host.FeedbackCapture.FeedbackAction(e);
         else if (e.Action == "main-menu") host.NewGame.MainMenuRequested = true;
-        else if (e.Widget is "OptionsButton" or "ExtrasButton") return ScreenActionRest.Options;
+        else if (e.Widget == "OptionsButton") return ScreenActionRest.Options;
         else if (e.Widget == "ExitGameButton" || e.Action == "exit")
         {
             host.GameOptions.TitleOnServerMods = false;   // the run ends here: no title after it
@@ -114,10 +114,10 @@ sealed class HostInput(GameHost host)
     }
 
     /// <summary>
-    /// Whether <paramref name="physical"/> is the Select or the Command button (<see cref="PlayerButton"/>): those are the interface's and the
+    /// Whether <paramref name="physical"/> is the Select or the Command button (<see cref="WorldButton"/>): those are the interface's and the
     /// world's clicks, never a host action's.
     /// </summary>
-    internal bool ClickButton(EngineButton physical) => PlayerButton(physical) is EngineButton.Left or EngineButton.Right;
+    internal bool ClickButton(EngineButton physical) => WorldButton(physical) is EngineButton.Left or EngineButton.Right;
 
     /// <summary>
     /// After a control tick, its game actions every loop takes: quicksave and quickload, the viewed floor's keys and the code mods' key actions.
@@ -177,10 +177,16 @@ sealed class HostInput(GameHost host)
     internal bool MouseLook() => BuildMouseHeld() || OrbitHeld() || host.Session.Camera.IsFree && !host.PhotoLook && !host.Player.ModalOpen;
 
     /// <summary>
-    /// A building ghost takes Ctrl or Alt mouse movement before the camera; both physical keys of each modifier work.
+    /// A building ghost takes Ctrl or Alt mouse movement before the camera, the gizmo's selected piece Ctrl; both physical keys of each modifier work.
     /// </summary>
-    internal bool BuildMouseHeld() => !host.Transitions.Covered && !host.PhotoLook && host.Player.Build.MouseAdjustmentAvailable
-        && (Held(Key.LeftControl, Key.RightControl) || Held(Key.LeftAlt, Key.RightAlt));
+    internal bool BuildMouseHeld() => !host.Transitions.Covered && !host.PhotoLook
+        && host.Player.Build.MouseAdjusts(Held(Key.LeftControl, Key.RightControl), Held(Key.LeftAlt, Key.RightAlt));
+
+    /// <summary>
+    /// The build gizmo is dragging in precision mode: the pointer slows down with what it drags (<see cref="BuildGizmo.PrecisionScale"/>).
+    /// </summary>
+    internal bool SlowGizmoDrag() => !host.Transitions.Covered && host.Player.Build.Gizmo is { Dragging: true } gizmo
+        && gizmo.IsPrecision(Held(Key.LeftShift, Key.RightShift));
 
     /// <summary>
     /// Whether either physical key of a modifier is held.
@@ -210,18 +216,89 @@ sealed class HostInput(GameHost host)
     internal bool PushToTalkHeld() => host.Player is { UiEditing: false, ModalOpen: false }
         && host.Session.Bindings.IsHeld(InputAction.PushToTalk, host.Session.Input);
 
+    #region Pointer buttons
+
     /// <summary>
-    /// The button the interface sees for a physical one: the Select button is its left, the Command button its right (each falls back to its own
-    /// default while unbound, so the interface stays reachable). Any other of the three, such as the Orbit button, is its middle (which the map pans
-    /// with and which stops no click reaching the world under the interface); the extra buttons stay as they are.
+    /// What each held button's press arrived as (<see cref="PressedButton"/>), for its release.
     /// </summary>
-    internal EngineButton PlayerButton(EngineButton physical)
+    readonly Dictionary<EngineButton, EngineButton> _pressedAs = [];
+
+    /// <summary>
+    /// The button <see cref="PlayerInterface"/> sees for a press of <paramref name="physical"/> at <paramref name="at"/>: over the interface
+    /// <see cref="InterfaceButton"/>, over the world <see cref="WorldButton"/>. Kept for the release (<see cref="ReleasedButton"/>).
+    /// </summary>
+    internal EngineButton PressedButton(EngineButton physical, Vector2 at) =>
+        _pressedAs[physical] = host.Player.InterfaceTakesPress(at) ? InterfaceButton(physical) : WorldButton(physical);
+
+    /// <summary>
+    /// The button <see cref="PlayerInterface"/> sees for the release of <paramref name="physical"/>: what its press was, wherever the pointer went
+    /// since, so a drag begun over the interface or the world ends there; <see cref="WorldButton"/> for a press it never saw.
+    /// </summary>
+    internal EngineButton ReleasedButton(EngineButton physical) =>
+        _pressedAs.Remove(physical, out var pressed) ? pressed : WorldButton(physical);
+
+    /// <summary>
+    /// <see cref="InputBindings.InterfaceButton"/>: the button the interface sees for a physical one.
+    /// </summary>
+    internal EngineButton InterfaceButton(EngineButton physical) => host.Session.Bindings.InterfaceButton(physical);
+
+    /// <summary>
+    /// <see cref="InputBindings.WorldButton"/>: the button the world sees for a physical one.
+    /// </summary>
+    EngineButton WorldButton(EngineButton physical) => host.Session.Bindings.WorldButton(physical);
+
+    #endregion
+
+    /// <summary>
+    /// The settings panel, over everything else also while it is minimized; null before it is made.
+    /// </summary>
+    internal SettingsMenu? Settings { private get; set; }
+
+    /// <summary>
+    /// The loop's own panels (the free camera's editor): takes a Select click at a point; null when the loop has none.
+    /// </summary>
+    internal Func<Vector2, bool>? LoopPanelClick { private get; set; }
+
+    /// <summary>
+    /// A Select click at <paramref name="at"/> by a key (<c>GameHotkeys.ClickKey</c>) on what the host draws over the interface: the settings
+    /// panel, then <see cref="PanelClick"/> and the loop's own panels. True when taken; the click is over at once (no drag).
+    /// </summary>
+    internal bool KeyClick(Vector2 at)
     {
-        var select = host.Session.Bindings.Get(InputAction.Select);
-        var command = host.Session.Bindings.Get(InputAction.Command);
-        if (select.Count == 0 ? physical == EngineButton.Left : select.Contains(Binding.Of(physical))) return EngineButton.Left;
-        if (command.Count == 0 ? physical == EngineButton.Right : command.Contains(Binding.Of(physical))) return EngineButton.Right;
-        return physical is EngineButton.Left or EngineButton.Right ? EngineButton.Middle : physical;
+        bool shown = !host.AgentChannel.InterfaceHidden;
+        if (shown && Settings is { } settings && settings.Contains(at))
+        {
+            settings.MouseDown(at, EngineButton.Left);
+            settings.MouseUp(at, EngineButton.Left);
+            return true;
+        }
+
+        if (PanelClick(at, shown)) return true;
+        if (!shown || host.Config.SandboxPanelCollapsed || host.Sandbox.SandboxPicker?.MouseDown(at) != true)
+            return shown && host.Sandbox.SandboxToggleClick(at) || LoopPanelClick?.Invoke(at) == true;
+
+        host.Sandbox.SandboxPicker.MouseUp(at);
+        return true;
+    }
+
+    /// <summary>
+    /// A Select click on the debug panels: the open debug menu (<paramref name="menuDrawn"/>: it is on the picture), whose open dropdown a click
+    /// elsewhere closes, F12's legend rows and F11's character boxes and paths. True when one took it.
+    /// </summary>
+    internal bool PanelClick(Vector2 at, bool menuDrawn)
+    {
+        if (menuDrawn && host.DebugMenu.DebugMenuOpen)
+        {
+            if (host.DebugMenu.DebugMenuContains(at))
+            {
+                host.DebugMenu.DebugMenuClick(at);
+                return true;
+            }
+
+            if (host.DebugMenu.ClosePopup()) return true;
+        }
+
+        return host.DebugMenu.Profiler?.Click(at) == true || host.DebugOverlays.StatsToggleClick(at);
     }
 
     /// <summary>
@@ -274,12 +351,17 @@ sealed class HostInput(GameHost host)
     SharedPress? _sharedPress;
 
     /// <summary>
-    /// Handles a pointer press on a button shared by <see cref="InputAction.Command"/> and <see cref="InputAction.Orbit"/>. Returns false when
-    /// <paramref name="button"/> is not shared, leaving normal handling unchanged.
+    /// Handles a pointer press on a button shared by <see cref="InputAction.Command"/> and <see cref="InputAction.Orbit"/>, which arrived as
+    /// <paramref name="seen"/> (<see cref="PressedButton"/>). Returns false when <paramref name="button"/> is not shared or is another button of the
+    /// interface's there, leaving normal handling unchanged.
     /// </summary>
-    internal bool SharedPointerDown(EngineButton button, Vector2 at, bool shift, bool ctrl, bool alt)
+    internal bool SharedPointerDown(EngineButton button, EngineButton seen, Vector2 at, bool shift, bool ctrl, bool alt)
     {
-        if (!host.Session.Bindings.SharedCommandOrbit(button)) return false;
+        if (seen != EngineButton.Right || !host.Session.Bindings.SharedCommandOrbit(button))
+        {
+            if (_sharedPress?.Button == button) (_sharedState, _sharedPress) = (SharedPressState.Idle, null);   // its release never came
+            return false;
+        }
 
         // Interface presses, drag cancels, menu closes and build cancels act immediately and never start orbiting.
         if (host.Player.TryConsumeSharedRightDown(at, shift, ctrl, alt))

@@ -17,7 +17,7 @@ namespace Meitou.Game.Administration;
 /// Dedicated server dashboard. Only the frame thread reads the hub or runs operator commands.
 /// </summary>
 sealed class AdminSite(WebApplication app, ReplicationHub hub, AdminMap map, AdminProperty property, CharacterHistory history, ServerLoad load,
-    ServerLive live, EconomyMonitor? economy, AdminSaves saves) : IDisposable
+    ServerLive live, EconomyMonitor? economy, AdminSaves saves, AdminTickets tickets, AdminHub hubProgress) : IDisposable
 {
     #region Hosting
 
@@ -45,11 +45,15 @@ sealed class AdminSite(WebApplication app, ReplicationHub hub, AdminMap map, Adm
         var live = new ServerLive(host, hub.Stats, workload);
         var chat = new AdminChat(hub);
         var saves = new AdminSaves(() => host.Saves.Busy() || host.Saves.RequestPending);
-        var site = new AdminSite(web, hub, map, property, history, load, live, host.ServerHub?.Economy, saves);
+        var tickets = new AdminTickets(hub);
+        var hubProgress = new AdminHub(() => RconCommands.Scope(host)?.World,
+            () => options.ServerSettings()?.Progression is { Enabled: true, Hub: true });
+        var site = new AdminSite(web, hub, map, property, history, load, live, host.ServerHub?.Economy, saves, tickets, hubProgress);
 
-        site.MapRoutes(new OperatorLogin(password), chat);
+        site.MapRoutes(new OperatorLogin(password), chat, tickets, hubProgress);
         ListenFailure.Guard("admin", port, web.Start);
         hub.Published = chat.Record;
+        hub.AdminAction = site.Audit;
 
         return site;
     }
@@ -74,7 +78,7 @@ sealed class AdminSite(WebApplication app, ReplicationHub hub, AdminMap map, Adm
     /// <summary>
     /// Requires operator authentication for every route, including the page and its assets.
     /// </summary>
-    void MapRoutes(OperatorLogin login, AdminChat chat)
+    void MapRoutes(OperatorLogin login, AdminChat chat, AdminTickets tickets, AdminHub hubProgress)
     {
         app.Use((context, next) => Authenticate(context, next, login));
         app.MapGet("/", Page);
@@ -82,6 +86,9 @@ sealed class AdminSite(WebApplication app, ReplicationHub hub, AdminMap map, Adm
         app.MapGet("/api/languages", AdminLanguages.ForBrowser);
         app.MapGet("/api/history", history.Search);
         app.MapGet("/api/chat", chat.Lines);
+        app.MapGet("/api/tickets", tickets.List);
+        app.MapPost("/api/tickets/{id:int}/reply", tickets.Reply);
+        app.MapGet("/api/hub", hubProgress.Progress);
         app.MapGet("/api/map.png", map.Image);
         app.MapGet("/api/locations", map.Locations);
         app.MapGet("/api/property", property.Groups);
@@ -135,7 +142,9 @@ sealed class AdminSite(WebApplication app, ReplicationHub hub, AdminMap map, Adm
     public void Dispose()
     {
         hub.Published = null;
+        hub.AdminAction = null;
         history.Dispose();
+        tickets.Dispose();
         _pending.Writer.TryComplete();
         while (_pending.Reader.TryRead(out var item)) item.Reply.TrySetCanceled();
 
@@ -191,6 +200,11 @@ sealed class AdminSite(WebApplication app, ReplicationHub hub, AdminMap map, Adm
     internal void Audit(Meitou.Simulation.World world, string line) => history.Admin(world, line);
 
     /// <summary>
+    /// Records an admin action sent by a connected client in the history (<see cref="ReplicationHub.AdminAction"/>).
+    /// </summary>
+    internal void Audit(AdminAuditEvent entry) => history.Admin(entry.World, entry.Actor, entry.Faction, entry.X, entry.Z, entry.Detail);
+
+    /// <summary>
     /// Samples what the page shows of the world, then runs a bounded batch of the same commands as the TCP listener.
     /// </summary>
     internal void Poll(RconCommands commands)
@@ -199,11 +213,14 @@ sealed class AdminSite(WebApplication app, ReplicationHub hub, AdminMap map, Adm
         property.Update();
         load.Measure();
         live.Update();
+        tickets.Poll();
+        hubProgress.Update();
 
         for (int i = 0; i < 4 && _pending.Reader.TryRead(out var item); i++)
         {
             var reply = item.Reply;
-            commands.Execute(item.Line, reply.SetResult, log: item.Line is not ("players --json" or "bans --json" or "warnings --json"));
+            bool poll = item.Line is "players --json" or "players --json --total" or "bans --json" or "warnings --json";
+            commands.Execute(item.Line, reply.SetResult, log: !poll);
         }
     }
 

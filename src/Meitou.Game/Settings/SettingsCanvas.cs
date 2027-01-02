@@ -51,17 +51,22 @@ sealed class SettingsCanvas(SettingsMenu menu)
     /// <summary>
     /// Clear, legible muted ink for one-line setting descriptions.
     /// </summary>
-    static readonly Vector4 HintInk = new(0.62f, 0.59f, 0.53f, 1);
+    internal static readonly Vector4 HintInk = new(0.62f, 0.59f, 0.53f, 1);
 
     /// <summary>
     /// Vertical breathing room inserted before each top-level feature card (except the first).
     /// </summary>
-    const float FeatureGap = 3;
+    internal const float FeatureGap = 3;
 
     /// <summary>
     /// Symmetric horizontal inner padding inside setting cards, the Look bar and the page title strip.
     /// </summary>
     internal const float CardPadX = 12;
+
+    /// <summary>
+    /// The standard setting row's vertical padding, label, hint and button sizes.
+    /// </summary>
+    internal const float RowPadY = 3, RowLabelSize = 14, RowHintSize = 12, RowControlHeight = 22;
 
     /// <summary>
     /// The brass ink (the Meitou mark).
@@ -242,10 +247,11 @@ sealed class SettingsCanvas(SettingsMenu menu)
     /// A button with its hover fade and press offset; a hit is added when it is not clipped.
     /// </summary>
     internal void Button(string label, UiRect at, Action action, bool selected = false, bool primary = false, UiRect? clip = null,
-        float textInset = 0, bool uppercase = false, string? prefix = null, bool disabled = false)
+        float textInset = 0, bool uppercase = false, string? prefix = null, bool disabled = false, bool translate = true,
+        string? hoverId = null)
     {
         bool hovered = !disabled && at.Contains(menu.Pointer.X, menu.Pointer.Y) && (clip is null || clip.Value.Contains(menu.Pointer.X, menu.Pointer.Y));
-        float hover = disabled ? 0 : menu.Motion.Hover(label, hovered);
+        float hover = disabled ? 0 : menu.Motion.Hover(hoverId ?? label, hovered);
         var drawn = at with { Y = at.Y + (hovered && menu.PointerDown ? menu.Scale : 0) };
         bool pressed = hovered && menu.PointerDown;
         Surface(drawn, primary ? "primary" : "button", selected || pressed, false, clip);
@@ -258,7 +264,8 @@ sealed class SettingsCanvas(SettingsMenu menu)
 
         var ink = disabled ? MutedInk : primary && Meitou ? PaperInk.On(menu.Player) : Vector4.Lerp(MainInk, LightInk, selected ? 1 : hover);
         var textAt = new UiRect(drawn.X + 8 * menu.Scale, drawn.Y, drawn.Width - (16 + textInset) * menu.Scale, drawn.Height);
-        string caption = uppercase ? Loc.Tr(label).ToUpperInvariant() : Loc.Tr(label);
+        string text = translate ? Loc.Tr(label) : label;
+        string caption = uppercase ? text.ToUpperInvariant() : text;
         if (prefix is not null) caption = prefix + caption;
         Text(caption, textAt, primary ? 14 : 13, ink, "Center", clip, translate: false);
         if (!disabled && (clip is null || at.Intersect(clip.Value).Height >= at.Height - 1))
@@ -544,10 +551,16 @@ sealed class SettingsCanvas(SettingsMenu menu)
     float RowHeight(SettingsMenu.Entry entry)
     {
         float indent = Indent(entry);
-        float label = TextHeight(Loc.Tr(entry.Label), Math.Max(80, LabelColumnWidth - indent), entry.Depth > 0 ? 13.5f : 14f);
-        if (entry.Hint.Length == 0) return Math.Max(28, label + 6);
-        return Math.Max(28, 3 + label + 1 + TextHeight(Loc.Tr(entry.Hint), HintWidth(entry), 12) + 3);
+        float label = TextHeight(Loc.Tr(entry.Label), Math.Max(80, LabelColumnWidth - indent), entry.Depth > 0 ? 13.5f : RowLabelSize);
+        float? hint = entry.Hint.Length > 0 ? TextHeight(Loc.Tr(entry.Hint), HintWidth(entry), RowHintSize) : null;
+        return RowHeight(label, hint);
     }
+
+    /// <summary>
+    /// Native setting row height from measured text, including the padding and optional hint.
+    /// </summary>
+    internal static float RowHeight(float labelHeight, float? hintHeight = null) =>
+        Math.Max(28, 2 * RowPadY + labelHeight + (hintHeight is { } hint ? 1 + hint : 0));
 
     /// <summary>
     /// A row's height with its picture.
@@ -559,12 +572,12 @@ sealed class SettingsCanvas(SettingsMenu menu)
     /// </summary>
     internal void DrawEntry(SettingsMenu.Entry entry, float y, bool lastInCard = true)
     {
-        float row = RowHeight(entry), buttonY = y + (row - 22) / 2;
+        float row = RowHeight(entry), buttonY = y + (row - RowControlHeight) / 2;
         DrawFeatureBand(entry, y, row, lastInCard);
         if (!lastInCard && entry.Depth > 0)
             Rect(C(CardPadX + 12, y + EntryHeight(entry) - 1, menu.ContentWidth - CardPadX * 2 - 12, 1), MainInk with { W = 0.08f }, menu.Viewport);
         DrawPicture(entry, y, row);
-        float indent = Indent(entry), labelSize = entry.Depth > 0 ? 13.5f : 14f;
+        float indent = Indent(entry), labelSize = entry.Depth > 0 ? 13.5f : RowLabelSize;
         float labelW = Math.Max(80, LabelColumnWidth - indent);
         string translatedLabel = Loc.Tr(entry.Label);
         float labelHeight = TextHeight(translatedLabel, labelW, labelSize);
@@ -605,9 +618,25 @@ sealed class SettingsCanvas(SettingsMenu menu)
             return;
         }
 
-        var card = C(0, y, menu.ContentWidth, EntryHeight(entry));
-        Rect(card, new(20 / 255f, 16 / 255f, 14 / 255f, 0.68f), menu.Viewport);
-        Frame(card, MainInk with { W = 0.12f }, menu.Viewport);
+        DrawFeatureCard(C(0, y, menu.ContentWidth, EntryHeight(entry)), menu.Viewport);
+    }
+
+    /// <summary>
+    /// The background and rim of a standalone settings row.
+    /// </summary>
+    internal void DrawFeatureCard(UiRect card, UiRect? clip = null)
+    {
+        Rect(card, new(20 / 255f, 16 / 255f, 14 / 255f, 0.68f), clip);
+        Frame(card, MainInk with { W = 0.12f }, clip);
+    }
+
+    /// <summary>
+    /// The background and rim of a settings feature group or one band within it.
+    /// </summary>
+    internal void DrawGroupCard(UiRect band, UiRect? clip = null, bool top = true, bool bottom = true)
+    {
+        Rect(band, GroupTint, clip);
+        Frame(band, GroupRim, clip, top: top, bottom: bottom);
     }
 
     /// <summary>
@@ -618,8 +647,7 @@ sealed class SettingsCanvas(SettingsMenu menu)
     {
         bool header = entry.Depth == 0;
         var band = C(0, y, menu.ContentWidth, header ? row : EntryHeight(entry));
-        Rect(band, GroupTint, menu.Viewport);
-        Frame(band, GroupRim, menu.Viewport, top: header, bottom: lastInCard);
+        DrawGroupCard(band, menu.Viewport, top: header, bottom: lastInCard);
 
         if (header && !lastInCard)
         {
@@ -656,7 +684,8 @@ sealed class SettingsCanvas(SettingsMenu menu)
             : entry.Changed ? Brass
             : entry.Depth == 0 ? LightInk
             : ChildInk;
-        Text(entry.Label, C(CardPadX + indent, y + 3, Math.Max(80, LabelColumnWidth - indent), entry.Hint.Length > 0 ? labelHeight + 1 : row - 6),
+        float nameHeight = entry.Hint.Length > 0 ? labelHeight + 1 : row - 2 * RowPadY;
+        Text(entry.Label, C(CardPadX + indent, y + RowPadY, Math.Max(80, LabelColumnWidth - indent), nameHeight),
             labelSize, nameInk, clip: menu.Viewport, wrap: labelWrap);
 
         // The restart tag at the column's right end, a guide's link and the impact left of it.
@@ -739,8 +768,8 @@ sealed class SettingsCanvas(SettingsMenu menu)
         if (entry.Hint.Length > 0)
         {
             float hintW = HintWidth(entry);
-            float hintHeight = TextHeight(Loc.Tr(entry.Hint), hintW, 12);
-            Text(entry.Hint, C(CardPadX + indent, y + 3 + labelHeight + 1, hintW, hintHeight + 1), 12, HintInkOf(entry),
+            float hintHeight = TextHeight(Loc.Tr(entry.Hint), hintW, RowHintSize);
+            Text(entry.Hint, C(CardPadX + indent, y + RowPadY + labelHeight + 1, hintW, hintHeight + 1), RowHintSize, HintInkOf(entry),
                 "Left Top", menu.Viewport, wrap: true);
         }
     }
@@ -820,7 +849,7 @@ sealed class SettingsCanvas(SettingsMenu menu)
         {
             string label = menu.Bindings.Format(binding);
             Button(label.Length > 0 ? label : "Unbound", C(innerRight - ControlColumnWidth, buttonY, ControlColumnWidth, 22),
-                () => menu.BeginBinding(binding), clip: menu.Viewport);
+                () => menu.BeginBinding(binding), clip: menu.Viewport, translate: label.Length == 0);
         }
         else if (entry.Run is { } run)
         {
@@ -956,8 +985,9 @@ sealed class SettingsCanvas(SettingsMenu menu)
     /// </summary>
     void DrawSliderRow(SettingsMenu.Entry entry, Rendering.Frame.Slider slider, float y, float row, float innerRight)
     {
-        bool faithfulLook = menu.Page == SettingsMenu.GraphicsPageIndex && menu.LookPresets.FaithfulLook;
-        bool hasQuickSwitch = !faithfulLook && slider.Faithful is not null && slider.Meitou is not null && entry.Depth == 0;
+        bool faithfulLook = (menu.Page == SettingsMenu.GraphicsPageIndex || menu.Search.Active) && menu.LookPresets.FaithfulLook;
+        bool hasQuickSwitch = !faithfulLook && slider.Faithful is not null && slider.Meitou is not null
+            && (entry.Depth == 0 || menu.Search.Active);
         float boxW = Compact ? 62 : 76, boxH = 20;
         float valueX = innerRight - boxW;
         var valueAt = C(valueX, y + (row - boxH) / 2, boxW, boxH);
@@ -1046,7 +1076,7 @@ sealed class SettingsCanvas(SettingsMenu menu)
         SliderControls.ValueBox(menu.Controls, valueAt, hovered, menu.Scale, menu.Viewport);
 
         var textAt = valueAt with { X = valueAt.X + 5 * menu.Scale, Width = valueAt.Width - 10 * menu.Scale };
-        Text(slider.Display, textAt, 13, entry.Locked ? MutedInk : LightInk, "Right VCenter", menu.Viewport, translate: false);
+        Text(Loc.TrCatalog(slider.Display), textAt, 13, entry.Locked ? MutedInk : LightInk, "Right VCenter", menu.Viewport, translate: false);
     }
 
     /// <summary>
@@ -1180,7 +1210,7 @@ sealed class SettingsCanvas(SettingsMenu menu)
             // An option that cannot be chosen is greyed text with no click target.
             if (!choice.Allows(index))
             {
-                Text(options[index], optionAt, 13, MutedInk, "Center", translate: false);
+                Text(Loc.TrCatalog(options[index]), optionAt, 13, MutedInk, "Center", translate: false);
                 continue;
             }
 

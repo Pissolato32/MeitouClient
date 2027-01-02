@@ -151,14 +151,16 @@ static class ClanBuildingSave
 
     /// <summary>
     /// The level buildings the loaded save gave the clan whose towns have not registered since (the fixtures hold a property only once its town
-    /// does), kept as loaded; one whose town registered is the fixtures' to write, or gone from the clan.
+    /// does), kept as loaded; one whose town registered is the fixtures' to write, or gone from the clan, as is one that went with its town
+    /// (<see cref="Locks.FixtureRegistry.WentWithTown"/>).
     /// </summary>
     static IEnumerable<SaveClanProperty> UnvisitedProperties(World world, PopulationData data, SaveClan clan, SaveClan? loaded)
     {
         if (loaded is null) return [];
 
         var written = clan.Properties.Select(p => p.Building).ToHashSet(StringComparer.Ordinal);
-        return loaded.Properties.Where(p => !written.Contains(p.Building) && world.Fixtures.Unregistered(data, p.Building)).ToList();
+        return loaded.Properties.Where(p => !written.Contains(p.Building) && world.Fixtures.Unregistered(data, p.Building)
+            && !world.Fixtures.WentWithTown(p.Building)).ToList();
     }
 
     /// <summary>
@@ -223,7 +225,7 @@ static class ClanBuildingSave
         {
             var state = LoadedState(world, site);
             WriteSiteState(world, data, site, saved.Id, state);
-            states[BuildingKey.Of(site.Zone, site.Id)] = state;
+            states[TownLookup.FileKeyOf(world, site)] = state;
             written.Add((site, state, MachineItems(world, site, state)));
         }
 
@@ -237,10 +239,19 @@ static class ClanBuildingSave
     /// new one: a key no writer sets now keeps its loaded value, as in the player's patched zone record (the contents of containers whose fixtures
     /// are not registered yet, the shots of a turret nobody manned).
     /// </summary>
-    static FcsRecord LoadedState(World world, BuildSite site) =>
-        world.Fixtures.Saved?.GetValueOrDefault(BuildingKey.Of(site.Zone, site.Id)) is { } loaded
-            ? SaveKeys.Of(loaded).ToRecord(FcsRecordType.GamestateBuilding, site.Id)
-            : new FcsRecord();
+    static FcsRecord LoadedState(World world, BuildSite site)
+    {
+        if (world.Fixtures.Saved?.GetValueOrDefault(site.LoadedKey) is not { } loaded) return new FcsRecord();
+
+        // The sidecar orders its four field maps at serialization. No intermediate sorted copy is needed to patch these keys.
+        var state = new FcsRecord { RecordType = FcsRecordType.GamestateBuilding, Name = "0", StringId = site.Id };
+        state.Reserve(loaded.Ints.Count, loaded.Floats.Count, loaded.Bools.Count, loaded.Strings.Count);
+        foreach (var (key, value) in loaded.Ints) state.Ints.Add(key, value);
+        foreach (var (key, value) in loaded.Floats) state.Floats.Add(key, value);
+        foreach (var (key, value) in loaded.Bools) state.Bools.Add(key, value);
+        foreach (var (key, value) in loaded.Strings) state.Strings.Add(key, value);
+        return state;
+    }
 
     /// <summary>
     /// Writes a site's keys, doors, containers, parent and outpost into its state, preserving <see cref="BuildSite.ForeignTown"/> (such as
@@ -282,13 +293,12 @@ static class ClanBuildingSave
     /// </summary>
     static SaveClanSite SiteOf(BuildSite site, FcsRecord state, List<SaveClanItem> items)
     {
-        var saved = new SaveClanSite
+        var saved = new SaveClanSite(state)
         {
             Id = site.Id,
-            Target = site.Record,
+            Target = StockBuildings.WithoutFullSize(site.Record),
             Position = site.Position,
             Rotation = site.Rotation,
-            State = SaveKeys.Of(state),
         };
         saved.Items.AddRange(items);
         return saved;
@@ -378,12 +388,14 @@ static class ClanBuildingSave
         }
 
         var townOf = OutpostNumbers(world);
+        var unsized = new List<BuildSite>();
         foreach (var (clan, index) in restored)
         {
-            RestoreSites(world, data, clan, index, townOf);
+            RestoreSites(world, data, clan, index, townOf, unsized);
             RestoreRocks(world, clan, index, townOf);
         }
 
+        FullSizeWalls.Restore(world.Buildings, data.Db, unsized);
         BuildingSave.AttachWalls(world, data.Db);
         TownRefit.ClampInflatedOutposts(world, world.SystemOf<ConstructionSystem>());
         world.Machines.RecountPriorities();
@@ -425,9 +437,9 @@ static class ClanBuildingSave
     /// The clan's buildings, in its outposts, with their machines. Preserves <see cref="BuildSite.ForeignTown"/> / <see cref="BuildSite.InNoTown"/>
     /// from the <c>town</c> handle, recovers wilderness <c>NO_TOWN</c> sites from legacy clan saves that dropped it, and detaches foreign outdoor camp
     /// items erroneously joined to another clan's outpost (#3234). A <see cref="BuildSite.TownBuilt"/> house takes its level town back, the nearest
-    /// one in a save written without it (#3425).
+    /// one in a save written without it (#3425). Tier V walls saved without their size go into <paramref name="unsized"/>.
     /// </summary>
-    static void RestoreSites(World world, PopulationData data, SaveClan clan, int index, Dictionary<string, int> townOf)
+    static void RestoreSites(World world, PopulationData data, SaveClan clan, int index, Dictionary<string, int> townOf, List<BuildSite> unsized)
     {
         var production = world.SystemOf<ProductionSystem>();
         foreach (var saved in clan.Sites)
@@ -440,8 +452,10 @@ static class ClanBuildingSave
             int townSite = state.Bools.GetValueOrDefault(BuildingSave.TownBuiltKey) ? BuildingSave.ResolveTownSite(state, saved.Position, data) : -1;
             var levelTown = (uint)townSite < (uint)data.Sites.Count ? data.Sites[townSite].Town : null;
             var site = BuildingSave.SiteFrom(saved.Id, record, saved.Position, saved.Rotation, state, index, links, levelTown, data.Db);
+            site.ListedIn(site.Zone);   // the key Overlay puts its state under
             if (site.TownBuilt) site.TownSiteIndex = townSite;
             world.Buildings.Add(site);
+            if (FullSizeWalls.Unsized(data.Db, site, state)) unsized.Add(site);
             if (production is not null) RestoreMachine(world, production, data, site, state, saved.Items);
         }
     }

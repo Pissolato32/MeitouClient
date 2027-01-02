@@ -70,12 +70,12 @@ sealed class TitleScreen(GameHost host)
     WorldWeather? _spotWeather;
 
     /// <summary>
-    /// Empty interior-view dictionary used when restoring gameplay or leaving an interior title spot.
+    /// Empty interior-view dictionary used when restoring gameplay and for a title spot that opens no building.
     /// </summary>
     static readonly Dictionary<string, int> EmptyInteriorView = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Whether this title session set <see cref="Rendering.Objects.WorldObjectRenderer.InteriorView"/> for an interior title spot.
+    /// Whether this title session set <see cref="Rendering.Objects.WorldObjectRenderer.InteriorView"/>.
     /// </summary>
     bool _appliedInteriorView;
 
@@ -462,16 +462,10 @@ sealed class TitleScreen(GameHost host)
         if (host.ActiveObjects is { } objects)
         {
             if (objects.Staged != title.Staged) objects.Staged = title.Staged;
-            if (_titleActors?.InteriorView is { } interior)
-            {
-                objects.InteriorView = interior;
-                _appliedInteriorView = true;
-            }
-            else if (_appliedInteriorView)
-            {
-                objects.InteriorView = EmptyInteriorView;
-                _appliedInteriorView = false;
-            }
+
+            // The scene's own opened building or none: the game left for the title may have left the squad's open.
+            objects.InteriorView = _titleActors?.InteriorView ?? EmptyInteriorView;
+            _appliedInteriorView = true;
         }
         TitleComposition.Place(host.Camera);
     }
@@ -697,6 +691,14 @@ sealed class TitleScreen(GameHost host)
     void ResetSpot(string code)
     {
         TitleComposition.Spot = code;
+        DropStaging();
+    }
+
+    /// <summary>
+    /// Disposes the title's fight and drops the actors, weather, looks and composition staged for the spot.
+    /// </summary>
+    void DropStaging()
+    {
         TitleBattle?.Dispose();
         TitleBattle = null;
         _titleActors = null;
@@ -712,12 +714,7 @@ sealed class TitleScreen(GameHost host)
     {
         _titleParticles?.Dispose();
         _titleParticles = null;
-        TitleBattle?.Dispose();
-        TitleBattle = null;
-        _titleActors = null;
-        _spotWeather = null;
-        _titleAppearances = [];
-        _titleComposition = null;
+        DropStaging();
         _savedCharacterLoaded = false;
         _savedAppearance = null;
         _savedBuild = null;

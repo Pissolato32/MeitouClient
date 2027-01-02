@@ -25,6 +25,8 @@ down to the smallest that holds the request (`CreateBlockOrSmaller`; #1477: at 9
 textures, impostor atlases) never share blocks with long-lived images: each is made on a worker (`CreateTextureOffThread`: the world texture
 caches' decode, `ImpostorTextures.MakeOffThread`), so new memory costs no frame; one of 4 MB or more gets memory of its own, freed the moment it is unloaded; the rest take slots in pools of one size each
 (rounded to 64 KB, blocks of about 16 MB, filled fullest first, given back once empty), so a freed slot fits the next texture of its size.
+The supersampled target the item icons are drawn into (48 MB) is marked streamed too, so its memory goes back whole once no icon waits to be drawn: at once
+under the memory guard's pressure, else after 60 s (`CharacterRenderer.IdleIconTargets`).
 Texture sizes cluster (2026-11-01 town: 541 world textures in 15 sizes, 216 atlas maps in 8). **Observed** (VRAM dump, 2026-11-01, ~40 min
 of play): with variable-size carving in shared 64 MB blocks, 1286 MB was free but scattered over 64 blocks that long-lived images pinned.
 On an integrated GPU with a device-local budget of 512 MB or less and a separate system heap, textures that are only sampled and copied (streamed
@@ -52,6 +54,28 @@ new driver version starts clean. Only the game's device guards (tests' devices d
 made). `Prepare` has no caller: the loading warm-up draws what makes them, with the reflection (water in view or not) and cloud passes forced on and the portraits requested though the interface is hidden; parts a view may not draw (the terrain resolve's, the see-through items', the build menu's icons) make theirs at the first frame ([bench](bench.md) "Play benchmark").
 CommandList records bindings/draw/dispatch/transfer/dynamic rendering, preserving host pass order.
 
+In-process pipeline metrics (`VK_KHR_pipeline_executable_properties`, `PipelineExecutableMetrics`) are strictly opt-in
+(`VulkanDeviceOptions.PipelineExecutableProperties`, `--bench-shader-stats`, or `MEITOU_PIPELINE_STATS=1|<path.json>`); normal runs do not
+enable the extension or change pipeline creation flags.
+- **Cache isolation** (**Observed**, RADV Mesa 26.3.3, `MESA_SHADER_CACHE_DISABLE=true`, 4 CS + 2 GFX): `CreateCaptureStatisticsBitKhr` adds
+  ~0.22% inside its own cache (405,752 -> 406,652 B) with unchanged generated code, but changes the `VkPipelineCache` key so mixing flagged
+  and unflagged runs triggers full recompiles and ~2x cache bloat (812,368 B). `CreateCaptureInternalRepresentationsBitKhr` stays decoupled and
+  off by default because it inflates cache size ~51x (20.9 MB for the same 6 pipelines). `VulkanDevice` alone owns the bypass policy
+  (`ShouldBypassDiskPipelineCache`): whenever either flag is active it uses an in-memory cache only, never reading or writing
+  `PipelineCachePath`.
+- **Diagnostic I/O safety**: `VulkanDisplay.Dispose()` flushes `MEITOU_PIPELINE_STATS` output inside a guard before `finally`-protected GPU
+  teardown so file-system failures log to stderr without skipping resource release or masking an unwinding exception.
+- **Cross-vendor & CI**: typed `AcoExecutableStats` populates only on `DriverId.MesaRadv`. **Observed** (RTX 5070 Ti Laptop GPU, NVIDIA
+  620.85.02): NVIDIA returns 5-6 different stats without occupancy/spills/ISA mix and adds a `0x10_0000_0000` upper-bit sentinel to
+  `Local Memory Size`, so non-RADV stats remain verbatim raw strings. **Observed** (Mesa 26.3.3 `llvmpipe`): lacks the extension and falls
+  back cleanly; Metal/MoltenVK do not expose it. Keep `ShaderComplexityTests` as the GPU-free cross-platform gate; GPU tests assert portable
+  zero-spill/scratch invariants rather than architecture-specific VGPR/wave ceilings.
+- **GPL invariant** (**Observed**, RADV Mesa 26.3.3): when using `VK_EXT_graphics_pipeline_library`, every `CreateLibraryBitKhr` sub-library
+  linked into a flagged pipeline must also pass `PipelineFactory.PipelineExecutableFlags(device)`. Flagging only the link call returns
+  `Result.Success` with `Instructions`, `Latency`, `VALU`, `Hash` and `Pre-Sched` silently zeroed; linked GPL handles report
+  `Driver pipeline hash = 0` and differ in codegen from monolithic pipelines, so records tag `CompilationMode` (`monolithic`,
+  `gpl-fast-link`, `gpl-lto`).
+
 Lost device: submissions, fence waits, acquire and present go through `VulkanDevice.Check`, which writes `DeviceFault`'s report to the log once
 before the call throws (`vulkan    device lost at ...`: frames, video memory, then VK_EXT_device_fault's description, fault addresses and vendor
 codes where the device has the extension). `MEITOU_DIAG_FAULT=1` adds what the addresses need to be read: `GpuAddressLog` (the ranges the driver
@@ -78,9 +102,10 @@ reason in the row's hint. A software renderer is still used when nothing else is
 log.txt names the device in use (`vulkan    <name>, driver <its name and info> (<version>), Vulkan <API version>`), lists
 every device (`gpu       1: <name>, <kind>, <GB> (in use | skipped: <why>)`), why an asked-for card is not in use, and a
 `warning` line on a software renderer; the game then shows the player a notice after every load and new game (`SoftwareRendererNotice`), and the
-launcher's preset detection names it and recommends Potato. When no device is usable or there is none (`NoUsableGpuException`), the game exits
-with code 1 instead of crashing: log.txt's `error` line names the requirement with the same `gpu` lines, and a run with the splash tells the
-player in a message box to update the graphics driver. Metal (macOS) has one GPU and no such choice.
+launcher's preset detection names it and recommends Potato. When there is no usable device, no driver or no Vulkan loader (`NoUsableGpuException`),
+the game exits with code 1 instead of crashing: log.txt's `error` line names the requirement with the same `gpu` lines, and on Windows a run with
+the splash tells the player in a message box to update the graphics driver, on a laptop with two chips also that of the processor's own (#4174: an
+old AMD one left neither listed, with a new NVIDIA one installed). Metal (macOS) has one GPU and no such choice.
 The driver's version is `driverVersion` unpacked the vendor's way (`PackedVersion.Driver`): NVIDIA 10, 8, 8 and 6 bits, Intel on Windows 18 and
 14, else a Vulkan version. **Observed**: vulkan.gpuinfo.org's HD Graphics 620 report 50395 (plain unpacking 0.404.2140) gives Intel's
 101.2140, and an RTX 4070 on Linux gives 620.85.2.0 beside the driver's own "620.85.02".
@@ -124,6 +149,11 @@ Metal keeps `discard`.
   characters and cut-out cloth in both shadow modes, and of opaque objects (a barrel, a pole's straps) with the Meitou shadows, whose
   receiver plane (`cross(dFdx(world), dFdy(world))`) is taken after the `discard`; terrain, whose shaders have no `discard`, is clean.
   With FSR every edge kept its render-resolution steps; with TAA edges were smooth.
+- **Observed** (#4114, #4123, #4142, releases 0.54.0–0.55.0, NVIDIA RTX 30/40/50 series on Windows, drivers 610.88–621.47): adding an early
+  `return;` right after `discard` (`{ discard; return; }`) under `DemoteDiscard` in `TerrainShaders.ResolvePartTest` causes
+  `VK_ERROR_DEVICE_LOST` in `'terrain resolve, shading'` (invalid read at `0x0`, NVIDIA Event 13 `Illegal Instruction Encoding` / `PC Overflow`)
+  on zoom-out; plain `discard;` avoids it. Keep `{ discard; return; }` only where a helper lane cannot safely run on (e.g. visibility-buffer
+  empty-id guards with no rasteriser derivatives).
 - **Unknown**: whether that driver renders the demote build correctly (no AMD hardware to test on), and why FSR did not accumulate there.
 
 ### Unculled draws
@@ -160,15 +190,14 @@ them to Vulkan (the front face flips: GL's counter-clockwise is Vulkan's clockwi
 depth is a 32-bit float). A second backend maps them to itself.
 Depth: clip depth is 0..1 on both backends (no `VK_EXT_depth_clip_control`, no vertex remap); the stored depth is z/w. The scene
 targets (scene depth, reflection, hover mask, markers, the particle and water depth copies derived from the scene's) are one
-reversed 32-bit float buffer on Vulkan: cleared to 0, near plane 1, far plane (the view distance) 0, compared GREATER/GEQUAL.
+reversed 32-bit float buffer on both Vulkan and Metal: cleared to 0, near plane 1, far plane (the view distance) 0, compared GREATER/GEQUAL.
 `DepthConvention` is the one place for the clear, the compare, the projection (`Perspective`, `Apply`), the wireframe bias
 (`TowardViewer`) and the GLSL helper (`Glsl`: `depthIsSky`, `depthViewZ`, `depthOf`, `depthStep`, `DEPTH_SKY`/`DEPTH_NEAREST`, selected
-by the `MEITOU_DEPTH_REVERSED` define the Vulkan compiler adds). Renderers keep stating GL compare semantics; `GlConventions` maps them
-literally. Shadow maps, previews, icons and bakes stay conventional (clear 1, Less). Metal is conventional (`DepthConvention.Reversed`
-false). View-depth step of one float ulp, derived: reversed `1.2e-7 z` at any distance; conventional `1.2e-7 z^2 / near`.
-The scene's near clip plane is `WorldCamera.ClipNear` = `n f / (2 f - n)` (about half of `Near`): **Verified** (swamp-low screenshot,
+by the `MEITOU_DEPTH_REVERSED` define both backends' compilers add). Renderers keep stating GL compare semantics; `GlConventions` / `MetalConventions` map them
+literally. Shadow maps, previews, icons and bakes stay conventional (clear 1, Less). View-depth step of one float ulp, derived: reversed `1.2e-7 z` at any distance; conventional `1.2e-7 z^2 / near`.
+The scene's near clip plane is `WorldCamera.ClipNear` = `n f / (2 f - n)` (about half of `Near`) on both backends: **Verified** (swamp-low screenshot,
 master against the branch, mean difference 4.0 -> 0.04) that the former -1..1 clip volume over a 0..1 depth matrix drew down to there, and a
-near chimney vanished when the reversed scene clipped at `Near`. Metal (always 0..1) keeps `Near`. `Near` stays the rule for the shadows'
+near chimney vanished when the reversed scene clipped at `Near`. `Near` stays the rule for the shadows'
 fit and the close particles.
 The resources and the commands below them are the same question: [resource-layer](resource-layer.md).
 

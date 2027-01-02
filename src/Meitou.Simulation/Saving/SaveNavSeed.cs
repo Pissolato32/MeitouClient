@@ -139,7 +139,7 @@ public static class SaveNavSeed
 
         foreach (var site in data.Sites)
         {
-            var (effectiveTown, hasReplacement) = EffectiveTown(site, townStates, data.Db, guests);
+            var (effectiveTown, hasReplacement, furnished) = EffectiveTown(site, townStates, data, guests);
             int townFaction = effectiveTown.Faction is { } fid ? data.FactionIndex(fid) : -1;
 
             if (playerIndex >= 0 && townFaction == playerIndex
@@ -153,11 +153,11 @@ public static class SaveNavSeed
 
             var stock = SwappedStock(data, site, effectiveTown, hasReplacement, save, townStates, states, playerIndex,
                 list => HomesIn(data, site, effectiveTown, townFaction, list, PlayerOwned(data, list, states, playerIndex), guests, playerIndex));
-            var buildings = stock?.Standing ?? site.BootedBuildings();
             var swapped = SwappedKeys(site, stock, placements);
+            var buildings = WithSavedFurniture(stock?.Standing ?? site.BootedBuildings(), states, swapped);
             var relaid = CollectSaveLayouts(data, buildings, states, savedZones, resident, playerIndex);
-            var ruins = CollectSaveRuins(data, buildings, states, playerIndex);
-            if (hasReplacement)
+            var ruins = CollectSaveRuins(data, buildings, states, playerIndex, playerId);
+            if (furnished)
                 ApplyReplacementRuins(data, site, effectiveTown, townFaction, buildings, states, guests, playerIndex, playerId, relaid, ruins);
 
             EmitSiteOverlays(data, levels, townFaction, playerIndex, playerId, buildings, states, relaid, ruins, swapped, buildCache, functions,
@@ -209,6 +209,25 @@ public static class SaveNavSeed
     }
 
     /// <summary>
+    /// <paramref name="buildings"/> with the furniture owners their saved states name (<see cref="FixtureRegistry.FurnitureOwnerKey"/>), matching
+    /// <see cref="FixtureRegistry.LayoutsFromSave"/>; their keys join <paramref name="swapped"/>.
+    /// </summary>
+    static List<TownBuilding> WithSavedFurniture(IReadOnlyList<TownBuilding> buildings, Dictionary<string, FcsRecord> states,
+        HashSet<string> swapped) =>
+        buildings
+            .Select(b =>
+            {
+                if (b.Resolved is not { } resolved) return b;
+
+                string? owner = states.GetValueOrDefault(b.Key)?.Strings.GetValueOrDefault(FixtureRegistry.FurnitureOwnerKey);
+                if (owner is not { Length: > 0 }) return b;
+
+                swapped.Add(b.Key);
+                return b with { Resolved = resolved with { Placement = resolved.Placement with { FurnitureOwner = owner } } };
+            })
+            .ToList();
+
+    /// <summary>
     /// Non-nest town states of <paramref name="save"/> by placement instance id (first wins, matching <c>SaveLoader.NewContext</c>).
     /// </summary>
     static Dictionary<string, FcsRecord> TownStates(SaveGame save)
@@ -233,18 +252,30 @@ public static class SaveNavSeed
     }
 
     /// <summary>
-    /// The save's effective <see cref="TownData"/> for <paramref name="site"/> (with its saved <c>replacementTown</c> if any), reading its guest flag
-    /// into <paramref name="guests"/>.
+    /// The save's effective <see cref="TownData"/> for <paramref name="site"/> (with its saved <c>replacementTown</c> and claim if any), whether it
+    /// is replaced and whether its homes were furnished for new residents, reading its guest flag into <paramref name="guests"/>.
     /// </summary>
-    static (TownData Town, bool Replaced) EffectiveTown(
+    static (TownData Town, bool Replaced, bool Furnished) EffectiveTown(
         TownSite site,
         Dictionary<string, FcsRecord> townStates,
-        GameDatabase db,
+        PopulationData data,
         GuestResidents guests)
     {
-        if (site.InstanceId.Length == 0 || !townStates.TryGetValue(site.InstanceId, out var state)) return (site.Record, false);
+        if (site.InstanceId.Length == 0 || !townStates.TryGetValue(site.InstanceId, out var state)) return (site.Record, false, false);
 
         guests.Read(site.Index, state);
+        var (town, replaced) = SavedVersion(site, state, data.Db);
+        if (TownClaims.Read(state) is not { } held) return (town, replaced, replaced);
+
+        bool known = held.Claim.Faction is { } id && data.FactionIndex(id) >= 0;
+        return (held.Claim.Over(town, known), replaced, replaced || held.Furnished);
+    }
+
+    /// <summary>
+    /// The version a town's saved state names (<c>replacementTown</c>), else its own record, and whether it is replaced.
+    /// </summary>
+    static (TownData Town, bool Replaced) SavedVersion(TownSite site, FcsRecord state, GameDatabase db)
+    {
         if (state.Strings.GetValueOrDefault("replacementTown") is not { Length: > 0 } replacement) return (site.Record, false);
         if (db.Find(replacement) is not { Type: FcsRecordType.Town } record) return (site.Record, false);
 
@@ -287,16 +318,20 @@ public static class SaveNavSeed
         PopulationData data,
         IReadOnlyList<TownBuilding> buildings,
         Dictionary<string, FcsRecord> states,
-        int playerIndex)
+        int playerIndex,
+        string? playerId)
     {
         var ruins = new Dictionary<string, bool>(StringComparer.Ordinal);
         foreach (var b in buildings)
         {
             if (states.GetValueOrDefault(b.Key) is not { } saved || IsPlayerSaved(data, b, states, playerIndex)) continue;
 
-            if (!b.Destroyed && saved.Bools.GetValueOrDefault("destroyed") && !FixtureRegistry.SavedLevelRuin(b, saved))
+            if (FixtureRegistry.HasRebuildSite(saved))
+                ruins[b.Key] = FixtureRegistry.SavedDestroyed(b, saved, playerId);
+            else if (!b.Destroyed && saved.Bools.GetValueOrDefault("destroyed") && !FixtureRegistry.SavedLevelRuin(b, saved))
                 ruins[b.Key] = true;
-            else if (FixtureRegistry.SavedStanding(data.Db, b, saved))
+            else if (FixtureRegistry.SavedStanding(data.Db, b, saved)
+                     || b.Destroyed && saved.Bools.GetValueOrDefault(BuildingConditions.StoodKey))
                 ruins[b.Key] = false;
         }
 
@@ -353,6 +388,8 @@ public static class SaveNavSeed
 
             bool inOwnZone = b.Zone == site.Zone;
             var saved = states.GetValueOrDefault(b.Key);
+            if (saved is not null && BuildingConditions.SetByMod(saved)) continue;   // the mod's state holds (FixtureRegistry.ChangedSince)
+
             bool home = homes.TryGetValue(b.Key, out var template);
             if (inOwnZone && data.Layouts is not null && b.Resolved is not null && b.LevelState is not null
                 && saved?.Strings.ContainsKey(ResidentRuins.InteriorKey) != true)
@@ -364,6 +401,8 @@ public static class SaveNavSeed
                 else
                     RecordRelay(relaid, b, b.LevelLayouts.Interior, b.LevelLayouts.Exterior);
             }
+
+            if (FixtureRegistry.HasRebuildSite(saved)) continue;   // left since the replacement (FixtureRegistry.ChangedSince)
 
             bool ruined = home && ResidentRuins.Ruins(data.Db, template!, b);
             if (inOwnZone) ruins[b.Key] = home ? ruined : b.LevelDestroyed;
@@ -395,11 +434,11 @@ public static class SaveNavSeed
             bool hasRelay = relaid.TryGetValue(b.Key, out var layout);
             bool hasRuin = ruins.TryGetValue(b.Key, out bool ruinDestroyed);
 
-            if (TryEmitPlayerProperty(data, levels, townFaction, playerIndex, playerId, b, saved, hasRelay, layout, hasRuin, ruinDestroyed,
+            bool another = swapped.Contains(b.Key);
+            if (TryEmitPlayerProperty(data, levels, townFaction, playerIndex, playerId, b, saved, another, hasRelay, layout, hasRuin, ruinDestroyed,
                     buildCache, functions, placements))
                 continue;
 
-            bool another = swapped.Contains(b.Key);
             if (!hasRuin && !hasRelay && !another) continue;
             if (b.Resolved is not { } resolved) continue;
 
@@ -428,6 +467,7 @@ public static class SaveNavSeed
         string? playerId,
         TownBuilding b,
         FcsRecord? saved,
+        bool another,
         bool hasRelay,
         (string Interior, string Exterior) layout,
         bool hasRuin,
@@ -443,7 +483,7 @@ public static class SaveNavSeed
         if (data.Db.Find(b.BuildingId) is not { } record || record.GetBool("is wall gate") || record.GetBool("links together")) return false;
 
         bool players = owner != levelOwner && owner == data.PlayerFaction;
-        bool takenOver = owner == data.PlayerFaction && saved?.Bools.GetValueOrDefault("meitou taken over") == true;
+        bool takenOver = owner == data.PlayerFaction && saved?.Bools.GetValueOrDefault(FixtureRegistry.TakenOverKey) == true;
         if (!takenOver && !FixtureRegistry.IsHouse(data.Db, record, functions)) return false;
 
         bool purchased = players && !takenOver;
@@ -454,7 +494,7 @@ public static class SaveNavSeed
         bool complete = SavedBool(saved, b.LevelState, "is complete", true);
         float progress = Math.Clamp(SavedFloat(saved, b.LevelState, "construction progress", build.Target), 0, build.Target);
         bool isSite = destroyed || !complete || progress < build.Target || b.Destroyed
-            || saved?.Bools.GetValueOrDefault("meitou town construction") == true;
+            || FixtureRegistry.HasRebuildSite(saved);
 
         if (isSite)
         {
@@ -466,10 +506,11 @@ public static class SaveNavSeed
             return true;
         }
 
-        if (purchased && b.Resolved is { } resolved)
+        // A bought house stands emptied; one taken over with other layouts or furniture than the level's is listed with them (FixtureRegistry.Ruins).
+        if ((purchased || hasRelay || another) && b.Resolved is { } resolved)
         {
             var placement = ApplyLayout(resolved.Placement, hasRelay, layout);
-            placements[b.Key] = placement with { DestroyedOverride = false, WithoutInterior = true };
+            placements[b.Key] = placement with { DestroyedOverride = false, WithoutInterior = purchased };
         }
 
         return true;

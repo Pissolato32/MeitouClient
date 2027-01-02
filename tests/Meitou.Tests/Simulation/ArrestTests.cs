@@ -8,11 +8,13 @@ using Meitou.Data.Gameplay.Bodies;
 using Meitou.Data.World;
 using Meitou.Simulation;
 using Meitou.Simulation.Aggro;
+using Meitou.Simulation.Ai;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Carrying;
 using Meitou.Simulation.Combat;
 using Meitou.Simulation.Crime;
 using Meitou.Simulation.Factions;
+using Meitou.Simulation.Kidnap;
 using Meitou.Simulation.Locks;
 using Meitou.Simulation.Movement;
 using Meitou.Simulation.Player;
@@ -329,5 +331,169 @@ public class ArrestTests
         world.RunTicks(60);
 
         Assert.True(senses.Enemies > 0);
+    }
+
+    /// <summary>
+    /// After goal 204 finishes lifting a downed bounty, the guard's town picks are refreshed before the next tick's think so 112 FindCageAndPutIn
+    /// is chosen instead of scheduling 69 Putting down for a <c>!47</c> goal like 38 Static guard (#4032).
+    /// </summary>
+    [Fact]
+    public void Bounty_guard_refreshes_cage_pick_after_lift_instead_of_putting_down()
+    {
+        var data = Town();
+        using var population = new PopulationSystem(data);
+        using var world = BountyWorld(data, population, out var arrest);
+        var guard = BountyGuard(world, data.FactionIndex("50-a"), 0, TaskType.StandAtGuardNodeHomebuilding);
+        var target = LiftWanted(world, data, arrest, guard);
+
+        world.RunTick();
+
+        AssertCageWalk(world, guard, target);
+    }
+
+    /// <summary>
+    /// An outpost east of the town remains the guard's status town all the way home. With the fix, the guard takes the prisoner to jail
+    /// once home. The outpost still prevents a cage run outside the town or with the fix off.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Guard_with_outpost_status_can_jail_a_bounty_back_in_its_own_town(bool liftFix)
+    {
+        var data = Town();
+        using var population = new PopulationSystem(data);
+        using var world = BountyWorld(data, population, out var arrest);
+        arrest.LiftFix = liftFix;
+
+        // The outpost's normal radius is 2500. Its 1.5x retention radius reaches past the jail.
+        const float east = 3000;
+        var outpost = world.Buildings.AddTown(Centre + new Vector3(east, 0, 0), data.Relations.PlayerFaction);
+        var guard = BountyGuard(world, data.FactionIndex("50-a"), east, TaskType.PatrolTown);
+        var carrier = world.Characters.Cold(guard.Slot)!;
+        carrier.StatusTown = AiSystem.StatusTownAt(data, world, outpost.Position, CampaignTown.None);
+
+        var target = LiftWanted(world, data, arrest, guard);
+        var duties = world.SystemOf<TownDutySystem>()!;
+        var status = CampaignTown.OfPlayer(outpost.Number);
+
+        Assert.Equal(status, carrier.StatusTown);
+        Assert.Equal(0f, duties.CageDesire(world, guard.Slot, target.Slot));
+
+        // Patrol brings the guard home. The status pass keeps the outpost even after the guard reaches the town.
+        const int walkLimit = 5000;
+        for (int i = 0; i < walkLimit && carrier.Running?.Row != TaskType.FindCageAndPutIn; i++) world.RunTick();
+
+        var physicalTown = AiSystem.TownAt(data, world, world.Characters.Previous[guard.Slot].Position);
+        Assert.Equal(CampaignTown.OfSite(0), physicalTown);
+        Assert.Equal(status, carrier.StatusTown);
+
+        if (!liftFix)
+        {
+            Assert.Equal(target, carrier.Carrying);
+            Assert.NotEqual(TaskType.FindCageAndPutIn, carrier.Running?.Row);
+            Assert.Equal(0f, duties.CageDesire(world, guard.Slot, target.Slot));
+            return;
+        }
+
+        AssertCageWalk(world, guard, target);
+
+        var prisoner = world.Characters.Cold(target.Slot)!;
+        for (int i = 0; i < walkLimit && !prisoner.IsImprisoned; i++) world.RunTick();
+
+        Assert.True(prisoner.IsImprisoned);
+        Assert.True(prisoner.InWhat is "0.0:cageA" or "0.0:cageB");
+        Assert.True(carrier.Carrying.IsNone);
+    }
+
+    /// <summary>
+    /// A town with the NPC arrest chooser, the status pass, the carry system and the town's cage errands.
+    /// </summary>
+    static SimWorld BountyWorld(PopulationData data, PopulationSystem population, out ArrestSystem arrest)
+    {
+        var relations = data.Relations;
+        var carry = new CarrySystem(BaseGame, BodyOptions.Default, 1) { Relations = relations };
+        var crime = new CrimeSystem(relations);
+        carry.Crimes = crime;
+        arrest = new ArrestSystem(crime, BaseGame, new ArrestSettings { RecordLog = true }) { Carry = carry, Towns = data };
+        var townDuties = new TownDutySystem(data, population, carry);
+        var ai = new AiSystem(data);
+        var walk = new OpenGroundWalkability((_, _) => 150);
+        var world = new SimWorld(new WorldSettings { Seed = 31, Threads = 1, PublishSnapshots = false, MinPartitionSize = 1 }, walk,
+            [new PlayerSystem(), ai, new MovementSystem(new PathService(walk, true)), new BodySystem(BaseGame), carry, crime, arrest, townDuties]);
+        world.Fixtures.RegisterSite(world, data, 0);
+
+        return world;
+    }
+
+    /// <summary>
+    /// A guard whose package hunts bounties, cages captives and otherwise returns to its post or patrol.
+    /// </summary>
+    static CharacterId BountyGuard(SimWorld world, int city, float east, TaskType fallback)
+    {
+        var hunt = new AiGoal(new AiTask("h", "hunt", TaskType.HuntBounties, TaskPriority.Urgent, TaskTargetType.Specific,
+                TaskEndEvent.Nothing), 0, 100, 1);
+        var cage = new AiGoal(new AiTask("c", "cage", TaskType.FindCageAndPutIn, TaskPriority.Urgent, TaskTargetType.Specific,
+                TaskEndEvent.Nothing), 0, 100, 1);
+        var post = new AiGoal(new AiTask("g", "guard", fallback, TaskPriority.NonUrgent, TaskTargetType.Specific,
+                TaskEndEvent.Nothing), 0, 100, 1);
+        var package = new AiPackage { Id = "bounty_guard", Name = "bounty_guard", Roles = [[], [], [hunt, cage, post], [], []] };
+        var board = new Blackboard([new(0, package)]) { Town = 0 };
+        board.Update();
+
+        var guardSquad = new Squad { Id = world.Squads.NextId(), TemplateId = "g", Faction = city, Town = 0, Ai = board,
+                HomeCentre = new Vector2(Centre.X, Centre.Z), HomeRadius = 500 };
+        world.Squads.Add(guardSquad);
+
+        var guardCold = new Combatant { Name = "guard", Strength = 70 }.MakeCold();
+        guardCold.Race = Person;
+        guardCold.Faction = city;
+        guardCold.NpcClass = FundamentalType.LawEnforcement;
+        guardCold.SquadId = guardSquad.Id;
+        var at = Centre + new Vector3(east, 0, 0);
+        var guard = world.Characters.Spawn(new CharacterHot { Position = at, Health = 100, MaxSpeed = 60, WalkSpeed = 15 }, guardCold, 0);
+        guardSquad.Members.Add(guard);
+        guardSquad.Leader = guard;
+
+        return guard;
+    }
+
+    /// <summary>
+    /// Gives the guard a downed wanted character and stops on the tick the lift finishes, before the next goal is chosen.
+    /// </summary>
+    static CharacterId LiftWanted(SimWorld world, PopulationData data, ArrestSystem arrest, CharacterId guard)
+    {
+        var relations = data.Relations;
+        var guardCold = world.Characters.Cold(guard.Slot)!;
+        var offset = world.Characters.Previous[guard.Slot].Position - Centre;
+        var playerSquad = new Squad { Id = world.Squads.NextId(), TemplateId = "p", Faction = relations.PlayerFaction };
+        world.Squads.Add(playerSquad);
+
+        var target = Hero(world, relations, guardCold.Faction, playerSquad, new Vector2(offset.X, 10), "bounty", 5000, new Combatant());
+        var targetCold = world.Characters.Cold(target.Slot)!;
+        targetCold.RecentlyWanted = CrimeSystem.RecentlyWantedSeconds;
+        targetCold.Medical!.KnockOut(10000);
+
+        bool lifted = false;
+        for (int i = 0; i < 240 && !lifted; i++)
+        {
+            world.RunTick();
+            lifted = arrest.Log.Any(e => e.Kind == ArrestEventKind.Lifted && e.Target == target);
+        }
+
+        Assert.True(lifted, "guard should finish lifting the downed wanted target");
+        Assert.Equal(target, guardCold.Carrying);
+
+        return target;
+    }
+
+    /// <summary>
+    /// The guard starts a cage walk with its prisoner still attached.
+    /// </summary>
+    static void AssertCageWalk(SimWorld world, CharacterId guard, CharacterId target)
+    {
+        var guardCold = world.Characters.Cold(guard.Slot)!;
+        Assert.Equal(target, guardCold.Carrying);
+        Assert.Equal(TaskType.FindCageAndPutIn, guardCold.Running?.Row);
+        Assert.Equal(CharacterTask.GoTo, (CharacterTask)world.Characters.Previous[guard.Slot].Task);
     }
 }

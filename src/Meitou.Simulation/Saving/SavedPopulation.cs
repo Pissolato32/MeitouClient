@@ -68,6 +68,10 @@ public sealed class SavedMember
     /// </summary>
     internal bool Unconscious => Medical?.Unconscious ?? Source.Medical?.Bools.GetValueOrDefault("unconcious") == true;
     /// <summary>
+    /// The member's packed limb states (<see cref="SaveLimbs"/>), from its saved record until a medical state has been built.
+    /// </summary>
+    internal int LimbBits => Medical?.LimbBits ?? Source.Medical?.Ints.GetValueOrDefault(SaveLimbs.Key) ?? 0;
+    /// <summary>
     /// Its inventory when its platoon left the world (null: the save's).
     /// </summary>
     public Inventory? Inventory { get; set; }
@@ -96,6 +100,25 @@ public sealed class SavedMember
     /// none. Its platoon is made without it, and it stays withheld. Not saved: a save writes it as a member.
     /// </summary>
     public string? WithheldBy { get; set; }
+
+    /// <summary>
+    /// The one way a member leaving the world is kept: its place, body, kit, look, race and bounties as they are on its live character, which it no
+    /// longer names.
+    /// </summary>
+    internal void KeepFrom(CharacterCold cold, in CharacterHot hot)
+    {
+        Position = hot.Position;
+        Yaw = hot.Yaw;
+        Stats = cold.Stats;
+        Medical = cold.Medical;
+        Inventory = cold.Inventory;
+        Look = cold.Appearance;
+        Race = cold.BaseRace;
+        Bounties = cold.Bounties;
+        if (cold.DiedTick >= 0 || cold.Medical is { Dead: true }) Dead = true;
+
+        Live = CharacterId.None;
+    }
 }
 
 /// <summary>
@@ -109,26 +132,60 @@ public sealed class SavedPlatoon
     /// Set on platoons Meitou writes with the town they belong to now as <c>basetown</c> (replacement-aware, as the original's).
     /// </summary>
     public const string BaseTownKey = "meitou basetown";
+
+    /// <summary>
+    /// Stable key of a civic building created at runtime, which has no original level handle.
+    /// </summary>
+    internal const string ProjectHomeKey = "meitou project home";
+
     /// <summary>
     /// Set on a platoon a code mod moved to its town as a guest (<see cref="Platoon.Guest"/>); its <c>basetown</c> and <c>hometown</c> name the host
     /// town, so the game reads it as one of that town's.
     /// </summary>
     public const string GuestKey = "meitou guest";
     /// <summary>
-    /// On an unloaded guest (<see cref="GuestKey"/>): the platoon place, x and z, its members' saved places belong to (their old town); read back as
-    /// <see cref="Anchor"/>, so they come to the host with the platoon.
+    /// Set on a town platoon others were made in place of while it was in the world (<see cref="Platoon.Superseded"/>).
+    /// </summary>
+    internal const string SupersededKey = "meitou superseded";
+    /// <summary>
+    /// On an unloaded guest (<see cref="GuestKey"/>), and on a squad a code mod drafted (<see cref="Platoon.ModDrafted"/>) while it is out of the
+    /// world: the platoon place, x and z, its members' saved places belong to (a guest's old town, where a drafted one was last seen); read back
+    /// as <see cref="Anchor"/>, so they come along with the platoon.
     /// </summary>
     public const string GuestAnchorKey = "meitou guest anchor";
+    /// <summary>
+    /// Original spawn point of a server's wild sector patrol.
+    /// </summary>
+    internal const string PatrolOriginKey = "meitou patrol origin";
+    /// <summary>
+    /// The fixed patrol origin across loads and activations, independent of the platoon's latest position.
+    /// </summary>
+    internal Vector2? PatrolOrigin { get; set; }
     /// <summary>
     /// Set on a platoon that was split off another (<see cref="PopulationSystem.SplitOff"/>), beside its <c>separated</c> hand, which is null once
     /// the platoon it was split from is gone.
     /// </summary>
     public const string SplitOffKey = "meitou split off";
     /// <summary>
-    /// A platoon of an older Meitou save: its <c>basetown</c> is the placement's own id even in a replaced town, so it is taken to fit (the
-    /// original's test is not applied).
+    /// Backing field for <see cref="LegacyBaseTown"/>.
     /// </summary>
-    public bool LegacyBaseTown { get; init; }
+    bool _legacyBaseTown;
+
+    /// <summary>
+    /// A platoon of an older Meitou save: its <c>basetown</c> is the placement's own id even in a replaced town, so it is taken to fit (the
+    /// original's test is not applied). Cleared if a kept town change retags the platoon to an explicit TOWN version.
+    /// </summary>
+    public bool LegacyBaseTown { get => _legacyBaseTown; init => _legacyBaseTown = value; }
+
+    /// <summary>
+    /// Marks <see cref="LegacyBaseTown"/> false after a kept town change writes an explicit <c>basetown</c>.
+    /// </summary>
+    internal void ClearLegacyBaseTown() => _legacyBaseTown = false;
+    /// <summary>
+    /// TOWN id written by a kept town change (<see cref="PopulationSystem.ApplyTownVersion(World, int, string, bool)"/>) in this session; kept out
+    /// of <see cref="Source"/> so concurrent <see cref="SaveCapture.PrepareBase"/> clones stay race-free.
+    /// </summary>
+    internal string? RetaggedBaseTown { get; set; }
     /// <summary>
     /// The save's platoon.
     /// </summary>
@@ -180,7 +237,7 @@ public sealed class SavedPlatoon
     /// </summary>
     public Vector2 Anchor { get; set; }
     /// <summary>
-    /// The tick its characters last left the world (-1: never in it).
+    /// The <see cref="World.ClockTick"/> its characters last left the world (-1: never in it).
     /// </summary>
     public long StoredTick { get; set; } = -1;
     /// <summary>
@@ -189,9 +246,29 @@ public sealed class SavedPlatoon
     /// </summary>
     public bool Despawned { get; set; }
     /// <summary>
+    /// Set on a platoon created by <see cref="PopulationSystem.SplitUnloadedPlatoon"/> so reload keeps <see cref="Platoon.SlaveCreated"/> false
+    /// even when <c>canref</c> is false and <c>separated</c> is null.
+    /// </summary>
+    public const string ModSplitKey = "meitou mod split";
+    /// <summary>
     /// Its characters were in the world at least once: a capture writes them.
     /// </summary>
     public bool Touched { get; set; }
+    /// <summary>
+    /// Rehomed to another town in this session (<see cref="PopulationSystem.RehomePlatoon"/>), so a save over a pre-cloned base drops its old-town
+    /// shop, imprisoned flag and bed/cage links before any live host-town state is written back.
+    /// </summary>
+    internal bool Rehomed { get; set; }
+    /// <summary>
+    /// One or more members were split out while unloaded (<see cref="PopulationSystem.SplitUnloadedPlatoon"/>), so a capture prunes gone members
+    /// without marking the whole platoon touched.
+    /// </summary>
+    internal bool Pruned { get; set; }
+    /// <summary>
+    /// Original and current faction ids/name from an unloaded defection (<see cref="Defection.DefectPlatoon"/>); kept out of the immutable loaded
+    /// save records so concurrent <see cref="SaveCapture.PrepareBase"/> clones stay race-free.
+    /// </summary>
+    internal (string FromId, string ToId, string ToName)? UnloadedDefection { get; set; }
     /// <summary>
     /// A wild platoon (docs/formats/save.md "Wild and nest platoons"): a nest's (<see cref="Nest"/> set) or a homeless one (a sector's); null for a
     /// town's.
@@ -402,19 +479,39 @@ public sealed class SavedPopulation
         member.Gone = true;
         member.Cold = null;
         member.Live = CharacterId.None;
+        Spawned.Remove((member.Source.Handle.C, member.Source.Handle.I));
     }
 
     /// <summary>
-    /// What a platoon record's squad remembers: the record's keys (<see cref="MemorySave.Read"/>) and, from the sidecar, its memory of the clans.
+    /// What a platoon record's squad remembers: the record's keys (<see cref="MemorySave"/>)
+    /// and, from the sidecar, its memory of the clans. <see cref="ResolveMemories"/> follows once the squad has it.
     /// </summary>
     public Dialogue.SquadMemoryData? ReadMemory(FcsRecord platoon)
     {
-        var data = MemorySave.Read(platoon, CharacterOf);
+        var data = MemorySave.Read(platoon, CharacterOf, h => Remembered(h).Count > 0);
         if (!ClanMemory.TryGetValue(platoon.StringId, out var others)) return data;
 
         data ??= new();
         data.Others.AddRange(others);
         return data;
+    }
+
+    /// <summary>
+    /// The squads' memories name the people of the save who are in the world now (docs/formats/save.md "Squad memory").
+    /// </summary>
+    internal void ResolveMemories() => Memory?.Meet(h => [.. Remembered(h).Select(c => CharacterOf(c.Handle)).OfType<CharacterId>()]);
+
+    /// <summary>
+    /// The characters of the save a squad memory's handle names: the one of a character's handle, every member for the original's key of a squad
+    /// (a character handle of the platoon's container and serial with slot 0, which no character has).
+    /// </summary>
+    IReadOnlyList<SaveCharacter> Remembered(Hand h)
+    {
+        if (h.Type != (int)FcsRecordType.Character) return [];
+
+        if (h.I != 0) return Handles.Character(h) is { } one && one.Handle.Cs == h.Cs ? [one] : [];
+
+        return Handles.Platoon(h with { Type = (int)FcsRecordType.Platoon }) is { } squad && squad.Handle.Cs == h.Cs ? squad.Characters : [];
     }
 
     /// <summary>
@@ -449,6 +546,15 @@ public sealed class SavedPopulation
     /// written).
     /// </summary>
     public List<SavedNest> Nests { get; } = [];
+    /// <summary>
+    /// The save's wiped-out nests (<c>ded</c>) in list order, which do not stand in the world (docs/formats/save.md "Nests"): the wild layout rolls
+    /// others in their stead and keeps off their places.
+    /// </summary>
+    public List<SavedNest> WipedNests { get; } = [];
+    /// <summary>
+    /// <see cref="Nests"/> and <see cref="WipedNests"/> together, in list order.
+    /// </summary>
+    internal List<SavedNest> NestEntries { get; } = [];
     /// <summary>
     /// The save's town states (not nests) by their placement's instance id: the towns' pools come from them (<c>pop</c>, <c>popd</c>, <c>started</c>,
     /// ...).
@@ -504,6 +610,10 @@ public sealed class SavedPopulation
     /// (<see cref="ResolveOwners"/>).
     /// </summary>
     readonly List<(ItemInstance Item, Hand Owner, StolenMark Interim)> _owners = [];
+    /// <summary>
+    /// Loose items, by id, with no stolen mark whose <c>ownedby</c> names a character (<see cref="NoteOwner"/>).
+    /// </summary>
+    readonly List<(int Id, Hand Owner)> _groundOwners = [];
 
     /// <summary>
     /// Marks the items of a character just made that were stolen from another faction than <paramref name="holderFaction"/>: the faction of the
@@ -521,7 +631,35 @@ public sealed class SavedPopulation
             if (faction < 0 || faction == holderFaction) continue;
 
             item.Mark = StolenMark.OfFaction(faction);
-            if (owner is not null) lock (_owners) _owners.Add((item, h, item.Mark));
+            if (owner is null) continue;
+
+            item.PendingOwner = faction;
+            lock (_owners) _owners.Add((item, h, item.Mark));
+        }
+    }
+
+    /// <summary>
+    /// Notes the character of the save that the <c>ownedby</c> of the loose <paramref name="item"/> (<see cref="GroundItem.Id"/>
+    /// <paramref name="id"/>) names, for <see cref="ResolveOwners"/>: a stolen item's mark gets it, another item its
+    /// <see cref="GroundItem.Owner"/>.
+    /// </summary>
+    internal void NoteOwner(ItemInstance item, int id)
+    {
+        if (item.Saved is not { } r) return;
+
+        var h = Hand.Read(r, "ownedby");
+        if (h.Type != (int)FcsRecordType.Character || Handles.Character(h) is null) return;
+
+        lock (_owners)
+        {
+            if (item.Mark == StolenMark.None)
+            {
+                _groundOwners.Add((id, h));
+                return;
+            }
+
+            item.PendingOwner = item.StolenFrom;
+            _owners.Add((item, h, item.Mark));
         }
     }
 
@@ -537,17 +675,26 @@ public sealed class SavedPopulation
             {
                 if (o.Item.Mark != o.Interim) return true;
 
-                if (CharacterOf(o.Owner) is not { } id || !world.Characters.TryResolveNext(id, out int slot)
-                    || world.Characters.Cold(slot) is not { } cold)
-                {
-                    return false;
-                }
+                if (InWorld(world, o.Owner) is not var (id, cold)) return false;
 
-                (o.Item.Mark, o.Item.OwnerFromSave) = (StolenMark.Of(cold, id), true);
+                (o.Item.Mark, o.Item.OwnerFromSave, o.Item.PendingOwner) = (StolenMark.Of(cold, id), true, -1);
+                return true;
+            });
+            _groundOwners.RemoveAll(o =>
+            {
+                if (InWorld(world, o.Owner) is not var (_, cold)) return false;
+
+                world.GroundItems.SetOwner(o.Id, cold);
                 return true;
             });
         }
     }
+
+    /// <summary>
+    /// The character of the save <paramref name="h"/> names, once it is in the world.
+    /// </summary>
+    (CharacterId Id, CharacterCold Cold)? InWorld(World world, Hand h) =>
+        CharacterOf(h) is { } id && world.Characters.TryResolveNext(id, out int slot) && world.Characters.Cold(slot) is { } cold ? (id, cold) : null;
 
     /// <summary>
     /// Lines for the host's log (each platoon made, characters left out); taken by <see cref="TakeLog"/>.
@@ -677,7 +824,19 @@ internal static class SavedCharacters
     public static CharacterId Make(World world, SavedParts p, string platoonName, Squad squad, int fallbackFaction, int playerFaction,
         bool playerPlatoon, Vector3 position, float yaw,
         CharacterTask task, byte mode, PopulationData data, CharacterAssembly assembly, SavedPopulation context, Crime.BountyLedger? bounties,
-        List<string>? notes)
+        List<string>? notes) =>
+        Make(world, p, platoonName, squad, fallbackFaction, playerFaction, playerPlatoon, position, yaw, task, mode, data, assembly, context,
+            bounties, notes, sp: null);
+
+    /// <summary>
+    /// Internal overload of <see cref="Make(World, SavedParts, string, Squad, int, int, bool, Vector3, float, CharacterTask, byte, PopulationData,
+    /// CharacterAssembly, SavedPopulation, Crime.BountyLedger?, List{string}?)"/> that honors <paramref name="sp"/>'s rehomed held-state skip and
+    /// unloaded defection before item ownership and spawning.
+    /// </summary>
+    internal static CharacterId Make(World world, SavedParts p, string platoonName, Squad squad, int fallbackFaction, int playerFaction,
+        bool playerPlatoon, Vector3 position, float yaw,
+        CharacterTask task, byte mode, PopulationData data, CharacterAssembly assembly, SavedPopulation context, Crime.BountyLedger? bounties,
+        List<string>? notes, SavedPlatoon? sp)
     {
         var sc = p.Source;
         var race = p.Race;
@@ -705,34 +864,101 @@ internal static class SavedCharacters
         string ownerId = sc.OwnerFactionId;
         int faction = ownerId.Length > 0 && data.FactionIndex(ownerId) is var fi and >= 0 ? fi : fallbackFaction;
         bool player = faction == playerFaction && (playerPlatoon || playerFaction >= 0);
+        var cold = AssembleSavedCold(world, p, platoonName, squad, faction, player, ref hot, data, assembly, context, bounties, notes, sp,
+            clearRagdoll: seat is not null);
+        return world.Characters.Spawn(hot, cold, world.Tick);
+    }
+
+    /// <summary>
+    /// Assembles a saved character's cold state (reading state, corpse, body, shave, unloaded defection and stolen-item owners) for both
+    /// <see cref="Make"/> and <see cref="MaterializeStored"/>.
+    /// </summary>
+    static CharacterCold AssembleSavedCold(World world, SavedParts p, string platoonName, Squad squad, int faction, bool player,
+        ref CharacterHot hot, PopulationData data, CharacterAssembly assembly, SavedPopulation context, Crime.BountyLedger? bounties,
+        List<string>? notes, SavedPlatoon? sp, bool clearRagdoll)
+    {
+        var sc = p.Source;
         var cold = NewCold(p, platoonName, squad, faction, player);
-        if (seat is not null) cold.Save!.Ragdoll = null;   // the ragdoll saved where it lay is not on that floor
+        if (clearRagdoll) cold.Save!.Ragdoll = null;   // the ragdoll saved where it lay is not on that floor
 
         cold.LastingId = world.LastingIds.ForSaved(sc);
 
-        ReadState(world, sc, cold, ref hot, data, context, bounties);
-        CorpseSave.Read(sc.GameState, cold, medical, context.Clock, world.TickSeconds);
+        ReadState(world, sc, cold, ref hot, data, context, bounties, ignoreHeld: sp?.Rehomed == true);
+        CorpseSave.Read(sc.GameState, cold, p.Medical, context.Clock, world.Settings.TickSeconds);
 
         // The body: the saved stats and medical state go to the body systems, the rest of the assembly (inventory, fighter) is made as for a new
         // character.
-        if (race is not null && stats is not null && medical is not null)
+        if (p.Race is not null && p.Stats is not null && p.Medical is not null)
         {
-            assembly.AttachSaved(cold, race, stats, medical, p.Record,
-                p.Inventory ?? (sc.Inventory is not null ? SavedKit.ToInventory(p.Items, data.Items, notes, p.Record, race.StringId, cold) : null),
+            assembly.AttachSaved(cold, p.Race, p.Stats, p.Medical, p.Record,
+                p.Inventory ?? (sc.Inventory is not null ? SavedKit.ToInventory(p.Items, data.Items, notes, p.Record, p.Race.StringId, cold) : null),
                 sc.GameState is { } aged && aged.Floats.TryGetValue("age", out float age) ? age : 1,
                 CharacterAssembly.NaturalWeaponRoll(world.Seed, (ulong)(uint)sc.Handle.S << 32 | (uint)sc.Handle.I));
         }
-        else if (race is not null)
+        else if (p.Race is not null)
             notes?.Add($"{platoonName}: {cold.Name} has no stats or medical state that could be read; it has no body in the world.");
 
         // A look kept from before (a platoon back in the world) or rolled without a saved appearance shows the shave the character has.
         assembly.MatchShave(cold);
         if (cold.HiddenSlots is { Count: > 0 } || cold.HeadgearHair != HeadgearHairMode.Default) assembly.RefreshLook(cold);
 
-        // What it holds that was stolen (the save's `ownedby`).
-        if (cold.Inventory is { } carried) context.NoteOwners(carried, faction, data);
+        // Apply any unloaded defection before noting stolen-item ownership, skipping corpses (matching DefectPlatoon / DefectSquad).
+        if (sp is not null && p.Medical is not { Dead: true }) ApplyUnloadedDefection(cold, sp, data);
 
-        return world.Characters.Spawn(hot, cold, world.Tick);
+        // What it holds that was stolen (the save's `ownedby`).
+        if (cold.Inventory is { } carried) context.NoteOwners(carried, cold.Faction, data);
+        return cold;
+    }
+
+    /// <summary>
+    /// Applies an unloaded defection recorded on <paramref name="sp"/> to a freshly materialized or spawned living character whose loaded save
+    /// records were not mutated in place.
+    /// </summary>
+    internal static void ApplyUnloadedDefection(CharacterCold cold, SavedPlatoon sp, PopulationData data)
+    {
+        if (sp.UnloadedDefection is not { } def) return;
+
+        int fromIdx = def.FromId.Length > 0 ? data.FactionIndex(def.FromId) : -1;
+        int toIdx = data.FactionIndex(def.ToId);
+        if (toIdx < 0) return;
+
+        Defection.TurnDetached(cold, fromIdx, toIdx, def.FromId, def.ToId, data.RoadPreferenceOf(toIdx));
+    }
+
+    /// <summary>
+    /// Checks whether an unloaded <see cref="SavedMember"/> can be materialized without mutating <paramref name="m"/> or <paramref name="context"/>.
+    /// </summary>
+    internal static bool CanMaterializeStored(SavedMember m, GameDatabase db) =>
+        m.Cold is not null || db.Find(m.Source.RecordId) is not null
+        || (m.Source.RecordId.Length > 2 && StateCount(m.Source) > 4 && db.Find(DeletedCharacterStandIn) is not null);
+
+    /// <summary>
+    /// Materializes an unloaded <see cref="SavedMember"/> into a detached <see cref="StoredMember"/> (without spawning into the world table) so it
+    /// can be split into a fresh unloaded platoon. Returns null when the member's character record cannot be resolved. Does not mutate
+    /// <paramref name="m"/> or clear <see cref="CharacterCold.Save"/> on an existing cold state; callers clear <c>Save</c> on commit.
+    /// </summary>
+    internal static StoredMember? MaterializeStored(World world, SavedPlatoon sp, SavedMember m, int fallbackFaction, PopulationData data,
+        CharacterAssembly assembly, SavedPopulation context)
+    {
+        if (m.Cold is { } existing)
+            return new StoredMember(existing, m.Position ?? m.Source.Position, m.Yaw, m.Leader);
+
+        var races = new Dictionary<string, RaceData?>(StringComparer.Ordinal);
+        var parts = new Dictionary<string, BodyPartTemplate?>(StringComparer.Ordinal);
+        var p = m.Position is null ? Read(m.Source, sp.Name, data, context.Appearances, races, parts, context.Log) : Again(m, data, races);
+        if (p is null) return null;
+
+        var sc = p.Source;
+        var at = m.Position ?? sc.Position;
+        float yaw = m.Position is null ? SaveRotation.YawOf(sc.Rotation) : m.Yaw;
+        string ownerId = sc.OwnerFactionId;
+        int faction = ownerId.Length > 0 && data.FactionIndex(ownerId) is var fi and >= 0 ? fi : fallbackFaction;
+        var dummySquad = new Squad { Id = -1, TemplateId = "", Name = sp.Name, Faction = faction };
+        var hot = new CharacterHot { Position = at, Yaw = yaw, Health = 100 };
+        var cold = AssembleSavedCold(world, p, sp.Name, dummySquad, faction, player: false, ref hot, data, assembly, context, m.Bounties, notes: null,
+            sp, clearRagdoll: false);
+        cold.SquadId = -1;
+        return new StoredMember(cold, at, yaw, sc.IsLeader);
     }
 
     /// <summary>
@@ -775,13 +1001,14 @@ internal static class SavedCharacters
     /// portrait and a carry under way.
     /// </summary>
     static void ReadState(World world, SaveCharacter sc, CharacterCold cold, ref CharacterHot hot, PopulationData data, SavedPopulation context,
-        Crime.BountyLedger? bounties)
+        Crime.BountyLedger? bounties, bool ignoreHeld = false)
     {
         // Bounties: the ledger keys of the character's state record (docs/simulation.md "Crimes and bounties"), or the one it had when its platoon
         // left the world.
-        cold.Bounties = bounties ?? BountySave.Read(sc.GameState, data.Relations, context.Clock, 0, world.TickSeconds);
+        cold.Bounties = bounties ?? BountySave.Read(sc.GameState, data.Relations, context.Clock, 0, world.Settings.TickSeconds);
         CrimeSave.Read(sc.GameState, cold);
         FormerVendorSave.Read(sc.GameState, cold);
+        BackLoadSave.Read(sc.GameState, cold);
         FormerUniqueSave.Read(sc.GameState, cold);
         StrippedGearSave.Read(sc.GameState, cold);
         NpcRecoverySave.Read(sc.GameState, cold);
@@ -809,9 +1036,12 @@ internal static class SavedCharacters
         if ((cold.Orders & CharacterOrders.Hold) != 0) cold.HoldPoint = hot.Position;
 
         // In a bed or a cage, and the sentence (docs/simulation.md "Cages, beds and locks"); the fixture binds when its town registers.
-        HeldSave.Read(sc.GameState, cold, context.Handles, context.InstanceOf);
-        if (cold.InSomething == Locks.HeldState.Bed)
-            hot.Task = (byte)CharacterTask.Sleep;   // it lies there until an order (Locks.BedSystem)
+        if (!ignoreHeld)
+        {
+            HeldSave.Read(sc.GameState, cold, context.Handles, context.InstanceOf);
+            if (cold.InSomething == Locks.HeldState.Bed)
+                hot.Task = (byte)CharacterTask.Sleep;   // it lies there until an order (Locks.BedSystem)
+        }
 
         // Every character's job list, an NPC's too (the loader FUN_140508e10 has no faction test: an NPC robot's 57, an NPC slave's 187).
         if (sc.Ai is { } ai)
@@ -918,6 +1148,9 @@ internal static class SavedCharacters
     {
         if (world.Saved is not { } context || site.Buildings.Count == 0) return null;
 
+        if (sp.Source.Record.Strings.TryGetValue(SavedPlatoon.ProjectHomeKey, out var key))
+            return site.Buildings.FirstOrDefault(b => b.Key == key && Progression.HubDistrict.IsPublic(b));
+
         var h = Hand.Read(sp.Source.Record, "homebuilding");
         if (h.IsNull || h.Type != (int)FcsRecordType.Building) return null;
 
@@ -1016,7 +1249,7 @@ internal static class SavedCharacters
             else
             {
                 id = Make(world, p, sp.Name, squad, platoon.Faction, context.PlayerFaction, false, at, yaw, task, SpeedMode.Walk, data, assembly,
-                    context, m.Bounties, notes);
+                    context, m.Bounties, notes, sp);
 
                 // Made again after its platoon left the world: the save's ragdoll and carry link are from before that.
                 if (m.Position is not null && world.Characters.Cold(id.Slot)?.Save is { } link)
@@ -1108,6 +1341,7 @@ internal static class SavedCharacters
 
         sp.Touched = true;
         context.ResolveOwners(world);
+        context.ResolveMemories();
 
         // A caged or sleeping member takes its fixture again: its town registered (and bound) before the platoon came in.
         world.Fixtures.Bind(world);
@@ -1186,6 +1420,7 @@ internal static class SavedCharacters
 
                 m.Leader = squad is not null && squad.Leader == m.Live;
                 PopulationSystem.Detach(world, slot, cold, clearJobs: false);
+                world.Saved?.Spawned.Remove((m.Source.Handle.C, m.Source.Handle.I));
                 m.Cold = cold;
             }
             else
@@ -1193,21 +1428,11 @@ internal static class SavedCharacters
                 m.Cold = null;
             }
 
-            m.Position = hot.Position;
-            m.Yaw = hot.Yaw;
-            m.Stats = cold.Stats;
-            m.Medical = cold.Medical;
-            m.Inventory = cold.Inventory;
-            m.Look = cold.Appearance;
-            m.Race = cold.BaseRace;
-            m.Bounties = cold.Bounties;
-            if (cold.DiedTick >= 0 || cold.Medical is { Dead: true }) m.Dead = true;
-
-            m.Live = CharacterId.None;
+            m.KeepFrom(cold, hot);
         }
 
         sp.Anchor = anchor;
-        sp.StoredTick = world.Tick;
+        sp.StoredTick = world.ClockTick;
     }
 
     #endregion

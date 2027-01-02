@@ -323,13 +323,31 @@ public static class SavedKit
             Rotated = i.Rotated,
             Lock = i.Lock is { } l ? new SaveItemLock(l.Level, l.EffectivelyLocked, l.Broken, l.Hardness) : null,
             Contents = i.Contents is { } bag ? FromInventory(bag) : null,
-            OwnedBy = (ComparingUnchanged ? i.Mark.KnowsOwner != i.OwnerFromSave : i.Mark.KnowsOwner || i.OwnerFromSave) ? Hand.Null : null,
-            StolenFrom = (uint)i.StolenFrom < (uint)(Factions?.Count ?? 0) ? Factions![i.StolenFrom].Id : null,
+            OwnedBy = i.OwnerReplaced || (ComparingUnchanged ? i.Mark.KnowsOwner != i.OwnerFromSave : i.Mark.KnowsOwner || i.OwnerFromSave)
+                ? Hand.Null
+                : null,
+            StolenFrom = StolenFromId(i),
         };
         if (!ComparingUnchanged && i.Mark.KnowsOwner) OwnerNotes?.Add((saved, i.Mark));
 
         return saved;
     }
+
+    /// <summary>
+    /// Whether the stolen mark of <paramref name="i"/> is still the one its record <paramref name="saved"/> holds (true while no
+    /// <see cref="Factions"/> name it).
+    /// </summary>
+    internal static bool MarkAsSaved(ItemInstance i, FcsRecord saved)
+    {
+        if (i.OwnerReplaced || i.Mark.KnowsOwner != i.OwnerFromSave) return false;
+        return Factions is null || (saved.Strings.GetValueOrDefault(SaveItem.StolenFromKey) ?? "") == (StolenFromId(i) ?? "");
+    }
+
+    /// <summary>
+    /// The id of the faction <paramref name="i"/> was stolen from (<see cref="SaveItem.StolenFrom"/>); null for none, or while no
+    /// <see cref="Factions"/> name it.
+    /// </summary>
+    static string? StolenFromId(ItemInstance i) => (uint)i.StolenFrom < (uint)(Factions?.Count ?? 0) ? Factions![i.StolenFrom].Id : null;
 
     /// <summary>
     /// The faction a saved item's <see cref="SaveItem.StolenFromKey"/> names (-1: none, or not in the data).
@@ -427,6 +445,7 @@ public static class SavedKit
             Crossbow = loadout.Crossbow,
         };
         copy.Clothing.AddRange(loadout.Clothing);
+        copy.SpareCrossbows.AddRange(loadout.SpareCrossbows);
         copy.Weapons.AddRange(loadout.Weapons);
         copy.Carried.AddRange(loadout.Carried);
         loadout.Limbs.CopyTo(copy.Limbs, 0);
@@ -466,6 +485,7 @@ public static class SavedKit
             Crossbow = rolled.Crossbow,
         };
         loadout.Clothing.AddRange(rolled.Clothing);
+        loadout.SpareCrossbows.AddRange(rolled.SpareCrossbows);
         loadout.Weapons.AddRange(rolled.Weapons);
         rolled.Limbs.CopyTo(loadout.Limbs, 0);
         return loadout;
@@ -600,8 +620,14 @@ public static class SavedKit
             {
                 var weapon = new LoadoutWeapon(record) { Section = s.Section, Row = s.Y, Level = s.Level, Manufacturer = Find(s.CompanyId),
                     Model = Find(s.MaterialId) };
-                if (record.Type == FcsRecordType.Crossbow) loadout.Crossbow ??= weapon;
-                else loadout.Weapons.Add(weapon);
+                if (record.Type != FcsRecordType.Crossbow) loadout.Weapons.Add(weapon);
+                // the one a fight fires: the one on the back first (CharacterAssembly)
+                else if (loadout.Crossbow is null || loadout.Crossbow.Section != "back" && weapon.Section == "back")
+                {
+                    if (loadout.Crossbow is { } spare) loadout.SpareCrossbows.Add(spare);
+                    loadout.Crossbow = weapon;
+                }
+                else loadout.SpareCrossbows.Add(weapon);
             }
         }
 

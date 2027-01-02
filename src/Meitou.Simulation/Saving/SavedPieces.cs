@@ -36,20 +36,46 @@ public sealed class SavedPieces
     readonly HashSet<SavedPiece> _taken = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
+    /// Saved nest buildings by the container and serial of their town handle, as in PopulationSystem.NestSiteOf.
+    /// </summary>
+    readonly Dictionary<(int C, int Cs), List<SavedPiece>> _nestPieces = [];
+
+    /// <summary>
+    /// The buildings saved with this nest, including occupied prisoner poles.
+    /// </summary>
+    internal IReadOnlyList<SavedPiece> OfNest(Hand nest) => _nestPieces.GetValueOrDefault((nest.C, nest.Cs)) ?? [];
+
+    /// <summary>
+    /// The saved buildings a town scattered, its own and its homes' (<see cref="InteriorSave.IsScattered"/>): the poles that held somebody.
+    /// </summary>
+    readonly List<SavedPiece> _townPieces = [];
+
+    /// <summary>
+    /// The buildings saved with any town that scattered them.
+    /// </summary>
+    internal IReadOnlyList<SavedPiece> OfTowns => _townPieces;
+
+    /// <summary>
     /// Indexes every entry of the save's building lists that names a record.
     /// </summary>
-    public SavedPieces(SaveGame save)
+    public SavedPieces(SaveGame save) : this(save, indexNests: true)
     {
-        foreach (var zone in save.Zones.Values)
+    }
+
+    /// <summary>
+    /// Save writers match layout objects by record and position only. Skip reading a town handle on every building when the nest index is unused.
+    /// </summary>
+    internal SavedPieces(SaveGame save, bool indexNests)
+    {
+        foreach (var (zone, instance, state, fresh) in HeldSave.BuildingEntries(save))
         {
-            if (zone.BuildingList is not { } list) continue;
+            if (instance.Target.Length == 0) continue;
 
-            var states = new Dictionary<string, FcsRecord>(StringComparer.Ordinal);
-            foreach (var r in zone.BuildingStates) states[r.StringId] = r;
+            var piece = new SavedPiece(zone, instance, state, fresh);
+            if (!_byRecord.TryGetValue(instance.Target, out var list)) _byRecord[instance.Target] = list = [];
+            list.Add(piece);
 
-            bool fresh = list.Bools.ContainsKey("imported");
-            foreach (var i in list.Instances)
-                if (i.Target.Length > 0) Add(zone, i, states, fresh);
+            if (indexNests && !fresh && state is not null) AddToNest(piece, state);
         }
     }
 
@@ -82,14 +108,20 @@ public sealed class SavedPieces
     }
 
     /// <summary>
-    /// Indexes one entry with its building state (an inventory state can come first, docs/formats/save.md "Zone files") and whether its zone loads
-    /// fresh (<see cref="SavedPiece.Fresh"/>).
+    /// Indexes a building saved with a nest by the nest's town handle.
     /// </summary>
-    void Add(SaveZone zone, FcsInstance instance, Dictionary<string, FcsRecord> states, bool fresh)
+    void AddToNest(SavedPiece piece, FcsRecord state)
     {
-        var state = instance.States.Select(id => states.GetValueOrDefault(id)).FirstOrDefault(r => r is not null);
-        if (!_byRecord.TryGetValue(instance.Target, out var list)) _byRecord[instance.Target] = list = [];
-        list.Add(new SavedPiece(zone, instance, state, fresh));
+        var town = Hand.Read(state, "town");
+        if (town.Type != (int)FcsRecordType.Nest)
+        {
+            if (InteriorSave.IsScattered(state)) _townPieces.Add(piece);
+            return;
+        }
+
+        var key = (town.C, town.Cs);
+        if (!_nestPieces.TryGetValue(key, out var pieces)) _nestPieces[key] = pieces = [];
+        pieces.Add(piece);
     }
 }
 

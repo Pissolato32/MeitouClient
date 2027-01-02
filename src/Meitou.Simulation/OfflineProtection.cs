@@ -72,6 +72,11 @@ sealed class OfflineProtection
     public int Suspended { get; private set; }
 
     /// <summary>
+    /// The last tick's suspended slots for the activity sampler. The frame thread reads them between ticks, after the slots have resumed.
+    /// </summary>
+    internal ReadOnlySpan<int> SuspendedSlots => CollectionsMarshal.AsSpan(_before);
+
+    /// <summary>
     /// How many times other characters were suspended than in the tick before: a pass waiting for a character to be in the world runs again when this
     /// has changed, as at a spawn (<see cref="CharacterTable.Spawns"/>).
     /// </summary>
@@ -164,7 +169,7 @@ sealed class OfflineProtection
         if (_freeze || _noRaids || _noBreakIns || _noWar || _cagesOpen) FindOffline(world);
 
         if (_held.Count > 0 || _heldCharacters.Count > 0 || _freeze && _offline.Count > 0 || world.Departures.Any)
-            Suspend(world.Characters, world.TickSeconds);
+            Suspend(world.Characters, world.TickSeconds, world.MaxKoSeconds);
 
         Suspended = _slots.Count;
         CountChange();
@@ -229,21 +234,21 @@ sealed class OfflineProtection
     /// Suspends frozen, held and departed characters. Only the knockout clock runs offline. Creation holds stop it too. Scans only player
     /// characters, carried bodies, and explicitly held character ids rather than the whole character table.
     /// </summary>
-    void Suspend(CharacterTable table, float seconds)
+    void Suspend(CharacterTable table, float seconds, float maxKoSeconds)
     {
-        foreach (int i in table.Slots(ColdColumn.Player)) TrySuspendSlot(table, i, seconds);
-        foreach (int i in table.Slots(ColdColumn.Carried)) TrySuspendSlot(table, i, seconds);
+        foreach (int i in table.Slots(ColdColumn.Player)) TrySuspendSlot(table, i, seconds, maxKoSeconds);
+        foreach (int i in table.Slots(ColdColumn.Carried)) TrySuspendSlot(table, i, seconds, maxKoSeconds);
         if (_heldCharacters.Count > 0)
         {
             foreach (var id in _heldCharacters)
-                if (table.TryResolveNext(id, out int i)) TrySuspendSlot(table, i, seconds);
+                if (table.TryResolveNext(id, out int i)) TrySuspendSlot(table, i, seconds, maxKoSeconds);
         }
     }
 
     /// <summary>
     /// Suspends slot <paramref name="i"/> when alive and matching an offline, held, departed, or carried-by-suspended rule.
     /// </summary>
-    void TrySuspendSlot(CharacterTable table, int i, float seconds)
+    void TrySuspendSlot(CharacterTable table, int i, float seconds, float maxKoSeconds)
     {
         if (!table.Previous[i].Alive || table.Cold(i) is not { } cold) return;
 
@@ -251,14 +256,15 @@ sealed class OfflineProtection
         if (!held && !cold.Departed && !Frozen(cold.Faction) && !SuspendedCarrier(table, cold)) return;
 
         if (!held && cold.Medical is { Dead: false, KnockedOut: true, KoTimer: > 0 } medical)
-            medical.AdvanceKnockoutTimer(seconds);
+            medical.AdvanceKnockoutTimer(seconds, maxKoSeconds);
 
         _slots.Add(i);
         table.Suspend(i);
     }
 
     /// <summary>
-    /// Keep a carried NPC with its player even before offline departure. The carrier may already have been suspended this tick.
+    /// Keep a carried NPC or same-squad player character with its player even before offline departure. The carrier may already have been
+    /// suspended this tick.
     /// </summary>
     bool SuspendedCarrier(CharacterTable table, CharacterCold body) =>
         Population.OfflineDepartures.CarrierOf(table, body) is { } carrier

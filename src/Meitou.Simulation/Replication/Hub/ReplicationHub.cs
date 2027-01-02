@@ -5,6 +5,11 @@ using Meitou.Simulation.Replication.Transport;
 namespace Meitou.Simulation.Replication.Hub;
 
 /// <summary>
+/// An admin action sent by a connected client and recorded in the server's admin history.
+/// </summary>
+internal readonly record struct AdminAuditEvent(World World, string Actor, string Faction, int X, int Z, string Detail);
+
+/// <summary>
 /// The server side of replication (docs/replication.md "Transport and fan-out"): clients connect through an <see cref="IListener"/>, are seated, send
 /// commands and where they look, and get the world's state in frames. The host calls <see cref="Frame"/> once per loop frame on the thread that runs
 /// the world's ticks, after the ticks: it takes what the clients sent (commands into the world's queue, views into the seats), seats new clients,
@@ -79,6 +84,14 @@ public sealed class ReplicationHub : IDisposable
     }
 
     /// <summary>
+    /// Optional dedicated operator feed of admin actions accepted from connected clients on the tick thread.
+    /// </summary>
+    internal Action<AdminAuditEvent>? AdminAction
+    {
+        set => _inbound.AdminAction = value;
+    }
+
+    /// <summary>
     /// How clients get seats.
     /// </summary>
     readonly SeatJoiner _joiner;
@@ -100,6 +113,11 @@ public sealed class ReplicationHub : IDisposable
     World? _world;
 
     /// <summary>
+    /// Dedicated server support tickets.
+    /// </summary>
+    readonly HubTickets _tickets;
+
+    /// <summary>
     /// The clock at the last rate reading.
     /// </summary>
     long _ratesAt = Stopwatch.GetTimestamp();
@@ -116,15 +134,17 @@ public sealed class ReplicationHub : IDisposable
         _moderation = new HubModeration(_settings, _replies);
         var rules = new HubRules(_settings.RulesFile, _replies, _moderation);
         _host = new HubHost(_settings, _replies, _moderation);
-        var admins = new HubAdmins(_settings, _replies);
+        _tickets = new HubTickets(_settings, _replies);
+        var admins = new HubAdmins(_settings, _replies) { Tickets = _tickets };
         _chat = new HubChat(_settings, _moderation, Stats);
         _chatChannels = new HubChatChannels(_settings, _moderation);
         _chat.Channels = _chatChannels;
         admins.ChatChannels = _chatChannels;
+        _moderation.Admins = admins;
         _voice = new HubVoice(_settings, _moderation, _chat);
         _inbound = new HubInbound(_settings, Stats, new CommandWire(mods), _replies, _host, admins, _moderation, rules, _chat,
-            _chatChannels, _voice);
-        _joiner = new SeatJoiner(_settings, _replies, _moderation, rules, _chatChannels);
+            _chatChannels, _voice, _tickets);
+        _joiner = new SeatJoiner(_settings, _replies, _moderation, rules, _chatChannels, _tickets, Stats.Activity);
         int threads = Math.Max(1, Math.Max(_settings.EncodeThreads, _settings.FanOutThreads));
         _sendThreads = new ThreadScheduler("meitou-send", threads, Platform.LinuxAffinity.PinCurrentToSend);
         _sender = new HubSender(Stats, new FanOut(_settings, Stats, _sendThreads), _sendThreads, _settings);
@@ -184,6 +204,11 @@ public sealed class ReplicationHub : IDisposable
     #endregion
 
     #region Frame
+
+    /// <summary>
+    /// Reports the dedicated host's completed frame work in seconds, excluding the limiter, for the next send decision.
+    /// </summary>
+    internal void ObserveLoopWork(double seconds) => _sender.ObserveLoopWork(seconds);
 
     /// <summary>
     /// One loop frame, on the tick thread, after the world's ticks: the clients' messages and joins, then the send when one is due. Does nothing for
@@ -331,6 +356,27 @@ public sealed class ReplicationHub : IDisposable
     public IReadOnlyList<HostWarning> Warnings => _moderation.Warnings();
 
     /// <summary>
+    /// Whether this hub stores player tickets.
+    /// </summary>
+    internal bool TicketsEnabled => _tickets.Enabled;
+
+    /// <summary>
+    /// Incremented whenever a ticket is created, resolved or acknowledged.
+    /// </summary>
+    internal int TicketsVersion => _tickets.Version;
+
+    /// <summary>
+    /// Stored support tickets, oldest first, or null when disabled or unreadable.
+    /// </summary>
+    internal IReadOnlyList<SupportTicket>? Tickets => _tickets.All();
+
+    /// <summary>
+    /// Resolves an open ticket from the server's operator dashboard on the tick thread.
+    /// </summary>
+    internal SupportTicket? ResolveTicket(int id, string text, TicketAction action = TicketAction.Resolve) =>
+        _tickets.ChangeAsServer(_clients, id, text, action);
+
+    /// <summary>
     /// Whether the identity <paramref name="playerId"/> is muted in the chat.
     /// </summary>
     public bool IsMuted(string playerId) => _moderation.IsMuted(playerId);
@@ -347,8 +393,14 @@ public sealed class ReplicationHub : IDisposable
         if (Stopwatch.GetElapsedTime(_ratesAt) < RateEvery) return;
 
         _ratesAt = Stopwatch.GetTimestamp();
-        foreach (var client in _clients) client.ReadRate();
+        int seated = 0;
+        foreach (var client in _clients)
+        {
+            client.ReadRate();
+            if (client is { Connection.IsOpen: true, Phase: ClientPhase.Active, Seat.AwaitingRules: false }) seated++;
+        }
 
+        Stats.Seated = seated;
         Stats.Clients = _clients.Count;
         Stats.BytesPerSecond = _clients.Sum(c => c.BytesPerSecond);
         Stats.PerClient = _clients.Select(ClientStatsOf).ToList();

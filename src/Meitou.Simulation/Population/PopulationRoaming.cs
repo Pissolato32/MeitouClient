@@ -37,9 +37,9 @@ public sealed partial class PopulationSystem
     /// </summary>
     readonly ConcurrentQueue<BuiltRoamer> _builtRoamers = new();
     /// <summary>
-    /// The registry's platoons copied for <see cref="StepPlatoons"/> (a step may remove a platoon).
+    /// A server's roster by id slice, rebuilt on additions and removals.
     /// </summary>
-    readonly List<Platoon> _platoonBuffer = [];
+    readonly PlatoonSlices _slices = new();
     /// <summary>
     /// The player characters' places (XZ) for <see cref="FillPools"/>, listed once per look.
     /// </summary>
@@ -157,7 +157,7 @@ public sealed partial class PopulationSystem
     void StepSquads(World world)
     {
         MoveStandIns(world);
-        StepPlatoons(world, slice: 0, slices: 1);
+        StepPlatoons(world, world.Platoons.All);
     }
 
     /// <summary>
@@ -171,7 +171,7 @@ public sealed partial class PopulationSystem
             if (!world.Beat(_settings.CheckEveryTicks, TickPhases.ServerSquads + slice * TickPhases.ServerSquadGap)) continue;
 
             if (slice == 0) MoveStandIns(world);
-            StepPlatoons(world, slice, TickPhases.ServerSquadSlices);
+            StepPlatoons(world, _slices.Of(world.Platoons, slice));
         }
     }
 
@@ -181,14 +181,13 @@ public sealed partial class PopulationSystem
     void MoveStandIns(World world)
     {
         float dt = _settings.CheckEveryTicks * world.TickSeconds;
-        _platoonBuffer.Clear();
-        _platoonBuffer.AddRange(world.Platoons.All);
+        var platoons = world.Platoons.All;
 
         // The off-screen step (docs/simulation.md "Off-screen tier"): every travelling stand-in moves on, in parallel; each changes only its own
         // platoon and reads nothing another one changes, so the result does not depend on the order. What changes the registry or the world follows,
         // serially, in id order.
         _movers.Clear();
-        foreach (var p in _platoonBuffer)
+        foreach (var p in platoons)
         {
             // a campaign's are moved by it (they follow their leader, StandIn); its orphan timer counts here; a town's own moves only when hired
             if (p.State == PlatoonState.Unloaded && (!p.Pinned || PlatoonContracts.ContractOf(world, p) is not null)) _movers.Add(p);
@@ -198,26 +197,24 @@ public sealed partial class PopulationSystem
         {
             for (int i = job * MoversPerJob, end = Math.Min(_movers.Count, i + MoversPerJob); i < end; i++) StepOffscreen(world, _movers[i], dt);
         });
-        FollowMasters(world, dt);
-        foreach (var p in _platoonBuffer)
+        FollowMasters(world, platoons, dt);
+        foreach (var p in platoons)
         {
             if (p.Held) StepModHold(world, p);
         }
     }
 
     /// <summary>
-    /// The registry's part of the roaming step, in id order, for the platoons of <paramref name="slice"/> (id modulo <paramref name="slices"/>):
-    /// arrivals, loading and unloading.
+    /// Processes arrivals, loading and unloading in id order over a stable roster. A step can change the registry.
     /// </summary>
-    void StepPlatoons(World world, int slice, int slices)
+    void StepPlatoons(World world, IEnumerable<Platoon> platoons)
     {
         float dt = _settings.CheckEveryTicks * world.TickSeconds;
-        _platoonBuffer.Clear();
-        foreach (var p in world.Platoons.All)
-            if (p.Id % slices == slice) _platoonBuffer.Add(p);
 
-        foreach (var p in _platoonBuffer)
+        foreach (var p in platoons)
         {
+            if (RaidRetirement.Due(world, p) && RetireRaidSquad(world, p, world.Grid, false)) continue;
+
             switch (p.State)
             {
                 case PlatoonState.Unloaded:
@@ -244,6 +241,35 @@ public sealed partial class PopulationSystem
     }
 
     /// <summary>
+    /// The operator may skip the post-release wait. Preview uses the same eligibility and mod vetoes.
+    /// </summary>
+    internal (int Eligible, int Deferred) CleanupRaids(World world, bool preview)
+    {
+        int eligible = 0, deferred = 0;
+
+        // An operator may run before the first tick. Take one position index for the entire sweep.
+        var grid = world.NextGrid();
+        foreach (var p in world.Platoons.All.Where(RaidRetirement.Released).ToArray())
+        {
+            if (RetireRaidSquad(world, p, grid, preview)) eligible++;
+            else deferred++;
+        }
+
+        return (eligible, deferred);
+    }
+
+    /// <summary>
+    /// Remove through the regular platoon path so inventories, the save and removal observers agree.
+    /// </summary>
+    bool RetireRaidSquad(World world, Platoon p, SpatialGrid grid, bool preview)
+    {
+        if (OriginalKeeps(p) || !RaidRetirement.Safe(world, _data, p, grid) || DespawnVetoed(world, p)) return false;
+
+        if (!preview) Despawn(world, p);
+        return true;
+    }
+
+    /// <summary>
     /// The roaming check, on every <see cref="PopulationSettings.RoamCheckTicks"/>: the pools grown and filled, the respawns, the homeless squads and
     /// the off-screen fights, in this order in the check's tick or, with <paramref name="spread"/> (a server), a part at a time
     /// (<see cref="RoamPartDue"/>).
@@ -251,7 +277,11 @@ public sealed partial class PopulationSystem
     void CheckRoaming(World world, bool check, bool spread)
     {
         if (RoamPartDue(world, 0, check, spread)) CheckPools(world);
-        if (HasHomeless && RoamPartDue(world, 1, check, spread)) PatrolHomeless(world);
+        if (HasHomeless)
+        {
+            if (RoamPartDue(world, 1, check, spread)) PatrolHomeless(world);
+            else PatrolWaiting(world);
+        }
         if (HasHomeless && RoamPartDue(world, 2, check, spread)) RefillSectors(world);
         if (RoamPartDue(world, 3, check, spread)) CheckCampsAndFights(world);
     }
@@ -286,6 +316,7 @@ public sealed partial class PopulationSystem
     void CheckCampsAndFights(World world)
     {
         _vendors.Step(world);
+        _animalRestock.Step(world);
         _campLoot.Step(world);
         RemoveReplaced(world);
         if (OffscreenFights) Fights(world);
@@ -349,7 +380,8 @@ public sealed partial class PopulationSystem
         // One that has not moved has not left, wherever in the town it stood: at a gate or in a house past the reach, which a stand-in cannot test
         // with the town out of the world. Slaves are moved in the serial pass (FollowMasters).
         bool moved = p.Position != from || p.MasterPlatoon >= 0;
-        if (moved && p.Stay is { } stay && !p.Wild && LeftTown(world, stay.Town, p.Position)) p.Stay = stay.OnTheRoad;
+        if (moved && p.Stay is { } stay && (!p.Wild || p.ModDrafted) && LeftTown(world, stay.Town, p.Position))
+            p.Stay = stay.OnTheRoad;
     }
 
     /// <summary>
@@ -427,15 +459,16 @@ public sealed partial class PopulationSystem
     /// </summary>
     void StandIn(World world, Platoon p, float dt)
     {
-        // a wild one stays where it was; a campaign moves its own; a hired squad follows its employer; a town's own saved squad stays where it was
-        if (p.Wild || p.Campaign is not null) return;
-        if (FollowEmployer(world, p, dt) || p.Pinned || p.MasterPlatoon >= 0) return;
+        // a wild one stays where it was; a campaign moves its own; a hired squad follows its employer; a town's own saved squad stays where it was,
+        // and so does one a code mod drafted and holds no more
+        if (p.Wild && !p.ModDrafted || p.Campaign is not null) return;
+        if (FollowEmployer(world, p, dt) || p.Pinned || p.ModDrafted || p.MasterPlatoon >= 0) return;
 
         // GOHOME only issues a goto (FUN_1407ee790, Verified): the mover's speed is reset to 0 each step and only the platoon-handle branch (meaning
         // Unknown, none in Meitou) sets 55, so it stands still.
         if (p.Job == PlatoonJob.GoHome) return;
 
-        if (StandsStill(world, p)) return;
+        if (StandsStill(world, p) || LaidInBed(world, p)) return;
 
         // Job 0 of a persistent platoon becomes GOHOME (FUN_1407ee790, Verified): it stands still too, whatever its distance from home (9216 only
         // picks GOHOME over the idle hook); only a non-persistent one takes the engine's travel.
@@ -449,7 +482,7 @@ public sealed partial class PopulationSystem
             p.Point = null;
             var at = SiteCentre(mission);
             float left = Vector2.Distance(p.Position, at);
-            if (left > MathF.Max(_data.Sites[mission].Town.Radius, _settings.RoamArrivalRadius)) Travel(p, at, StandInSpeed(p, left) * dt);
+            if (left > MathF.Max(_data.Sites[mission].Radius, _settings.RoamArrivalRadius)) Travel(p, at, StandInSpeed(p, left) * dt);
             return;
         }
 
@@ -487,9 +520,9 @@ public sealed partial class PopulationSystem
     /// activated again (serial: reads the master platoon's updated position). Clears <see cref="Platoon.MasterPlatoon"/> once the master is gone or
     /// no living slave in the platoon still obeys it.
     /// </summary>
-    void FollowMasters(World world, float dt)
+    void FollowMasters(World world, IEnumerable<Platoon> platoons, float dt)
     {
-        foreach (var sp in _platoonBuffer)
+        foreach (var sp in platoons)
         {
             if (sp.MasterPlatoon < 0 || world.Platoons.Find(sp.Id) is null) continue;
 
@@ -599,6 +632,9 @@ public sealed partial class PopulationSystem
     /// </summary>
     void Travel(Platoon p, Vector2 goal, float step)
     {
+        // A road the squad's leader was on as it unloaded is kept on a short trip, which looks for no new one (0x14065fbf0 leaves the follower).
+        bool handed = p.RouteGoal is null && p.Route is not null && Vector2.Distance(p.Position, goal) <= RoadNetwork.MinTrip;
+        if (handed) p.RouteGoal = goal;
         if (p.RouteGoal != goal)
         {
             p.RouteGoal = goal;
@@ -1117,14 +1153,34 @@ public sealed partial class PopulationSystem
             return;
         }
 
+        var road = LeaderRoad(world, squad);
         KeepCharacters(world, p, squad);
 
         foreach (var m in squad.Members) { world.Uniques.Left(m); RemoveMember(world, m); }
         BecomeStandIn(world, p, squad);
+        p.Route = road;
     }
 
     /// <summary>
-    /// The platoon's squad, its characters gone, is released and the platoon goes on as a stand-in.
+    /// The rest of the road the squad's leader walks, which its stand-in goes on along (<c>FUN_1407ef4b0</c>, <b>Verified</b>: the leader's road
+    /// follower is handed to the new mover); null when he follows none.
+    /// </summary>
+    List<Vector2>? LeaderRoad(World world, Squad squad)
+    {
+        var table = world.Characters;
+        if (!table.TryResolveNext(EffectiveLeader(world, squad), out int slot) || table.Cold(slot) is not { } cold) return null;
+        if (MovementSystem.NextRoadWaypoints(in table.Next[slot], cold, out int start) is not { } road) return null;
+
+        // The last point is the walk's own goal, not the road's.
+        var rest = new List<Vector2>();
+        for (int i = start; i < road.Length - 1; i++) rest.Add(new Vector2(road[i].Position.X, road[i].Position.Z));
+
+        return rest.Count > 0 ? rest : null;
+    }
+
+    /// <summary>
+    /// The platoon's squad, its characters gone, is released and the platoon goes on as a stand-in from where the squad stood: the route it had
+    /// before it was loaded lies behind it, so it is dropped (<c>FUN_1407ef4b0</c>, <b>Verified</b>: each unload makes a new mover there).
     /// </summary>
     void BecomeStandIn(World world, Platoon p, Squad squad)
     {
@@ -1134,6 +1190,7 @@ public sealed partial class PopulationSystem
         p.DwellLeft = 5;
         p.SquadId = -1;
         p.UnloadAtTick = -1;
+        p.DropRoute();
     }
 
     /// <summary>
@@ -1446,7 +1503,7 @@ public sealed partial class PopulationSystem
     internal bool HomeRefused(Platoon p)
     {
         if (p.Guest || (uint)p.Origin >= (uint)_data.Sites.Count) return false;
-        if (p.Saved is not null) return !HomeFits(p);
+        if (p.Saved is not null && !p.Superseded) return !HomeFits(p);
 
         return Outdated(p, _data.Sites[p.Origin]);
     }
@@ -1455,11 +1512,11 @@ public sealed partial class PopulationSystem
     /// In Meitou mode (<see cref="OffscreenOverrides"/>), a town platoon stored this session from an older version of its town (one still in the
     /// world when the town changed: a squad chasing the player, say) goes at its activation as the others went at the change
     /// (<see cref="DropHomeless"/>), so it does not come back beside the new residents; Faithful refuses it (<see cref="RefuseReplacedHome"/>).
-    /// Whether it went.
+    /// One a code mod's claim replaced goes in either (<see cref="Platoon.Superseded"/>). Whether it went.
     /// </summary>
     bool DropOutdated(World world, Platoon p)
     {
-        if (!OffscreenOverrides || p.Saved is not null || (uint)p.Origin >= (uint)_data.Sites.Count) return false;
+        if ((!OffscreenOverrides || p.Saved is not null) && !p.Superseded || (uint)p.Origin >= (uint)_data.Sites.Count) return false;
         if (!Outdated(p, _data.Sites[p.Origin])) return false;
 
         Despawn(world, p);
@@ -1471,8 +1528,9 @@ public sealed partial class PopulationSystem
     /// replacement, else the replacement.
     /// </summary>
     bool HomeFits(Platoon p) =>
-        HomeFits(p.Saved!.LegacyBaseTown, p.Saved.Source.Record.Strings.GetValueOrDefault("basetown", ""), _data.Sites[p.Origin].Record.Id,
-            _data.Sites[p.Origin].Replacement?.Id);
+        HomeFits(p.Saved!.LegacyBaseTown,
+            p.Saved.RetaggedBaseTown ?? p.Saved.Source.Record.Strings.GetValueOrDefault("basetown", ""),
+            _data.Sites[p.Origin].Record.Id, _data.Sites[p.Origin].Replacement?.Id);
 
     /// <summary>
     /// The activation's home test: an older Meitou save's platoon always fits; else an unset or own <paramref name="home"/> fits only a town with no
@@ -1534,7 +1592,9 @@ public sealed partial class PopulationSystem
         // keeps its characters' places.
         var anchor = p.Stored?.Anchor ?? p.Saved?.Anchor;
         bool travelled = anchor is not { } a || Vector2.DistanceSquared(a, p.Position) > 1;
-        if (travelled && !TownBound(world, p) && !p.Wild) p.Position = ActivationSpot(world.Walkability, p.Position);
+        if (travelled && !TownBound(world, p) && (!p.Wild || p.ModDrafted))
+            p.Position = ActivationSpot(world.Walkability, p.Position);
+        if (world.RaidGateFix) EvictFromPlayerBase(world, p);
 
         ulong seed = world.Seed;
         var position = p.Position;
@@ -1556,23 +1616,31 @@ public sealed partial class PopulationSystem
             return;
         }
 
-        // A town's or nest's squad that lost too many: made afresh (its characters are gone). Not behind the loading screen, where the original's
-        // Loading... panel shows: it then brings the squad in as it is and keeps the mark for its next activation (FUN_1404ffad0), so a save's
-        // squad loads with its saved characters (#1744).
+        // A town's or nest's squad that lost too many: made afresh (its characters are gone), or with the fix only its missing members return while
+        // someone survives. Not behind the loading screen, where the original's Loading... panel shows: it then brings the squad in as it is and
+        // keeps the mark for its next activation (FUN_1404ffad0), so a save's squad loads with its saved characters (#1744).
         if (p.Regenerate && !_preparingLoad)
         {
-            bool bossReturned = _bosses.BeforeRegenerate(world, p);
-            p.Regenerate = false;
-            using var setup = world.BeginCharacterSetup();
-            var remade = p.Origin < 0 ? RegenerateWild(world, p)
-                : p.Pinned ? Regenerate(world, p)
-                : RenewRoamer(world, p);
-            setup.Complete();
-            if (remade is not null)
+            if (world.RegenerateMembersOnlyFix && HasLivingToKeep(world, p))
             {
-                if (bossReturned) _bosses.ResetLoot(world, remade.Town, remade.HomeBuilding);
-                return;
-            }   // else (the template plans no one now) it comes back as it is
+                p.Regenerate = false;
+                p.TopUp = true;
+            }
+            else
+            {
+                bool bossReturned = _bosses.BeforeRegenerate(world, p);
+                p.Regenerate = false;
+                using var setup = world.BeginCharacterSetup();
+                var remade = p.Origin < 0 ? RegenerateWild(world, p)
+                    : p.Pinned ? Regenerate(world, p)
+                    : RenewRoamer(world, p);
+                setup.Complete();
+                if (remade is not null)
+                {
+                    if (bossReturned) _bosses.ResetLoot(world, remade.Town, remade.HomeBuilding);
+                    return;
+                }   // else (the template plans no one now) it comes back as it is
+            }
         }
 
         if (OffscreenHealing) Recover(world, p);
@@ -1608,9 +1676,10 @@ public sealed partial class PopulationSystem
         var customizers = CustomizersOf(world);
         long tick = world.Tick;
         int siteIndex = p.Origin;
+        var states = StatesOf(p);
         if (_work is null)
         {
-            var built = BuildRoamer(p.TemplateId, p.Faction, p.Key, seed, position, p.MemberCap, overrides, siteIndex, customizers, tick);
+            var built = BuildRoamer(p.TemplateId, p.Faction, p.Key, seed, position, p.MemberCap, overrides, siteIndex, customizers, tick, states);
             FinishRoamer(world, new BuiltRoamer(id, built));
         }
         else
@@ -1620,20 +1689,23 @@ public sealed partial class PopulationSystem
             ulong key = p.Key;
             int cap = p.MemberCap;
             QueueRoamer(id, () => new BuiltRoamer(id,
-                BuildRoamer(template, faction, key, seed, position, cap, overrides, siteIndex, customizers, tick)));
+                BuildRoamer(template, faction, key, seed, position, cap, overrides, siteIndex, customizers, tick, states)));
         }
     }
 
     /// <summary>
     /// Null when the template is gone or plans no one now (e.g. a save's platoon whose members are all dead or unique). A code mod's spawn
     /// keeps its member cap (<paramref name="cap"/>, 0: none) and look overrides (<paramref name="spawnOverrides"/>).
+    /// <paramref name="states"/>: the world states it is gated by (null: the shared ones).
     /// </summary>
     BuiltSquad? BuildRoamer(string templateId, int faction, ulong key, ulong seed, Vector2 position, int cap = 0,
-        SpawnOptions? spawnOverrides = null, int siteIndex = -1, SpawnCustomizers? customizers = null, long tick = 0)
+        SpawnOptions? spawnOverrides = null, int siteIndex = -1, SpawnCustomizers? customizers = null, long tick = 0,
+        IWorldStates? states = null)
     {
         if (_data.Db.Find(templateId) is not { } record) return null;
         var townFaction = faction >= 0 ? _data.FactionRecord(faction) : null;
-        return BuildOne(SquadTemplate.From(record), faction, townFaction, key, seed, position, cap, spawnOverrides, siteIndex, customizers, tick);
+        return BuildOne(SquadTemplate.From(record), faction, townFaction, key, seed, position, cap, spawnOverrides, siteIndex, customizers, tick,
+            states: states);
     }
 
     /// <summary>
@@ -1704,6 +1776,7 @@ public sealed partial class PopulationSystem
 
         if (squad is null)
         {
+            p.TopUp = false;
             if (HoldsDead(p) || HoldsAwaited(world, p)) return;
 
             // Nobody to spawn: the pool is free to make another (a saved platoon whose members are all dead lies as corpses with no squad; a save
@@ -1731,16 +1804,23 @@ public sealed partial class PopulationSystem
             var originSite = _data.Sites[p.Origin];
             MakeSlavesForPlatoon(world, made, squad, p, originSite, originSite.Town.SizeRadius * originSite.Town.TownRadiusMult);
         }
+
+        if (p.TopUp)
+        {
+            p.TopUp = false;
+            if (world.RegenerateMembersOnlyFix) TopUpRegenerated(world, p, squad);
+        }
     }
 
     /// <summary>
     /// A save's platoon that came in with only its dead is declared dead as it comes in (<c>Platoon::declareDead</c> <c>FUN_140797090</c>,
     /// <b>Verified</b>): one whose template <c>regenerates</c> and whose town or nest lives is only marked (+0x118) and stays, its dead lying, to be
-    /// made afresh when it next comes in (<see cref="Platoon.AwaitsLeave"/>); true then.
+    /// made afresh when it next comes in (<see cref="Platoon.AwaitsLeave"/>); true then. Never one a code mod drafted
+    /// (<see cref="Platoon.ModDrafted"/>), which would come back as other people.
     /// </summary>
     bool HoldsDead(Platoon p)
     {
-        if (p.Saved is not { Members.Count: > 0 } saved) return false;
+        if (p.ModDrafted || p.Saved is not { Members.Count: > 0 } saved) return false;
 
         bool regenerates = p.Origin >= 0 ? KeptWiped(p.TemplateId, p.Origin) : saved.WildSite >= 0 && NestRegenerates(p.TemplateId, saved.WildSite);
         if (!regenerates) return false;
@@ -1767,29 +1847,146 @@ public sealed partial class PopulationSystem
     }
 
     /// <summary>
-    /// The repair right after a squad's characters are made (<c>FUN_1404ffad0</c>, <b>Verified</b>): a squad of a faction that is not the player's
-    /// whose place is in a player town but in the open (gate code 0 there) has each member that is alive, up, not in a bed or cage and inside walls
-    /// (its own code above 0) moved to the place, with a red message "Character &lt;name&gt; of &lt;squad&gt; tried to spawn inside walls!" (the
-    /// message is not coloured here), told only to the town's player (the original's one player). Nothing where the codes are unknown.
+    /// Keeps non-player platoons from materialising inside a player outpost's sealed walls (and keeps phase-0 campaign platoons outside their gated
+    /// target outpost even when its walls are partially unloaded or unsealed), relocating the stand-in to walkable ground outside the nearest outer
+    /// gate before its members spawn (<see cref="World.RaidGateFix"/>). Leaves captives, dead squads, town-bound residents, wild squads, and
+    /// non-campaign contracted allies/mercenaries untouched.
     /// </summary>
-    void MoveOutOfPlayerWalls(World world, Squad squad)
+    void EvictFromPlayerBase(World world, Platoon p)
+    {
+        if (p.Faction < 0 || _data.IsPlayerFaction(world, p.Faction)) return;
+        if (p.Captive || p.Dead || TownBound(world, p) || p.Wild) return;
+        if (p.Campaign is null && PlatoonContracts.ContractOf(world, p) is not null) return;
+        if (p.Stored is { } stored && stored.Members.Any(m => m.Cold.InSomething != Locks.HeldState.None)) return;
+
+        var locks = world.SystemOf<Locks.LockSystem>();
+        var regions = locks?.Regions;
+        if (regions is not null)
+        {
+            float y = world.Walkability.GroundHeight(p.Position.X, p.Position.Y);
+            int code = regions.CodeAt(new Vector3(p.Position.X, y, p.Position.Y));
+            if (code > 0 && ContainingPlayerOutpost(world, p.Position, p.Faction) is { } walled)
+            {
+                bool sealedIn = p.Campaign is { Phase: 0 } || locks!.RouteState(world, code, 0, p.Position, out _) != 1;
+                if (sealedIn)
+                {
+                    var centre = new Vector2(walled.Position.X, walled.Position.Z);
+                    var exit = TownExit.HasGates(world, _data, CampaignTown.OfPlayer(walled.Number))
+                        ? TownExit.Of(world, _data.Db, regions, walled, _campaignGates, p.Position)
+                        : PushPastRadius(p.Position, centre, walled.Radius + 200);
+                    p.Position = OutsideSpot(world, regions, exit, centre);
+                    return;
+                }
+            }
+        }
+
+        if (p.Campaign is not { Phase: 0 } camp || camp.Target.PlayerTown <= 0) return;
+        if (world.Buildings.FindTown(camp.Target.PlayerTown) is not { Twin: false } targetOutpost) return;
+        if (!TownExit.HasGates(world, _data, camp.Target)) return;
+
+        var targetCentre = new Vector2(targetOutpost.Position.X, targetOutpost.Position.Z);
+        var gateExit = TownExit.Of(world, _data.Db, regions, targetOutpost, _campaignGates, p.Position);
+        float distCentre = Vector2.Distance(p.Position, targetCentre);
+        float distExit = Vector2.Distance(p.Position, gateExit);
+        float exitCentre = Vector2.Distance(gateExit, targetCentre);
+        if (distCentre < targetOutpost.Radius * 0.85f && distExit > GateArrivalReach && distCentre < exitCentre - 100)
+            p.Position = OutsideSpot(world, regions, gateExit, targetCentre);
+    }
+
+    /// <summary>
+    /// The non-twin player-owned outpost containing <paramref name="at"/> (first within its radius, else nearest within radius + 500) that is not
+    /// owned by <paramref name="faction"/>; null when none holds it.
+    /// </summary>
+    Construction.PlayerTown? ContainingPlayerOutpost(World world, Vector2 at, int faction)
+    {
+        Construction.PlayerTown? near = null;
+        float nearDistSq = float.MaxValue;
+        foreach (var pt in world.Buildings.Towns)
+        {
+            if (pt.Twin || pt.Owner == faction || !_data.IsPlayerFaction(world, pt.Owner)) continue;
+
+            float dSq = Vector2.DistanceSquared(at, new Vector2(pt.Position.X, pt.Position.Z));
+            if (dSq <= pt.Radius * pt.Radius) return pt;
+
+            float slack = pt.Radius + 500;
+            if (dSq <= slack * slack && dSq < nearDistSq) (near, nearDistSq) = (pt, dSq);
+        }
+
+        return near;
+    }
+
+    /// <summary>
+    /// Projects <paramref name="at"/> outward from <paramref name="centre"/> to <paramref name="radius"/>.
+    /// </summary>
+    static Vector2 PushPastRadius(Vector2 at, Vector2 centre, float radius)
+    {
+        var dir = at - centre;
+        return centre + (dir.LengthSquared() < 1 ? Vector2.UnitX : Vector2.Normalize(dir)) * radius;
+    }
+
+    /// <summary>
+    /// Finds a walkable ground spot outside walled regions near <paramref name="target"/>, stepping outward from <paramref name="centre"/> if the
+    /// exact point falls on unwalkable terrain or inside walls; falls back to <see cref="ActivationSpot"/>.
+    /// </summary>
+    static Vector2 OutsideSpot(World world, Locks.IGateRegions? regions, Vector2 target, Vector2 centre)
+    {
+        var walk = world.Walkability;
+        if (WalkableSpots.Nearest(walk, target, out var direct) && WalkableSpots.GroundLevel(walk, direct) is not null
+            && !TownExit.InsideWalls(world, regions, direct))
+            return direct;
+
+        var away = target - centre;
+        var dir = away.LengthSquared() < 1 ? Vector2.UnitX : Vector2.Normalize(away);
+        ReadOnlySpan<float> distances = [100, 250, 450];
+        ReadOnlySpan<float> angles = [0, 0.5f, -0.5f, 1.0f, -1.0f];
+        foreach (float dist in distances)
+        {
+            foreach (float angle in angles)
+            {
+                var step = dir * StrictMathF.Cos(angle) + new Vector2(-dir.Y, dir.X) * StrictMathF.Sin(angle);
+                var probe = target + step * dist;
+                if (WalkableSpots.Nearest(walk, probe, out var spot) && WalkableSpots.GroundLevel(walk, spot) is not null
+                    && !TownExit.InsideWalls(world, regions, spot))
+                    return spot;
+            }
+        }
+
+        return ActivationSpot(walk, target);
+    }
+
+    /// <summary>
+    /// The repair right after a squad's characters are made (<c>FUN_1404ffad0</c>, <b>Verified</b>): a squad of a faction that is not the player's
+    /// whose place is in a player town (or, with <see cref="World.RaidGateFix"/>, anywhere in the open beside a player town) and in the open (gate
+    /// code 0 there) has each member that is alive, up, not in a bed or cage and inside walls (its own code above 0) moved to the place, with a red
+    /// message "Character &lt;name&gt; of &lt;squad&gt; tried to spawn inside walls!" (the message is not coloured here), told only to the town's
+    /// player (the original's one player). Nothing where the codes are unknown. <paramref name="last"/> is the platoon's own place, which counts
+    /// for a squad made in its home (<see cref="AtHome"/>).
+    /// </summary>
+    void MoveOutOfPlayerWalls(World world, Squad squad, Vector2? last = null)
     {
         if (_data.PlayerFactionOf(world) < 0 || _data.IsPlayerFaction(world, squad.Faction)) return;
         if (world.SystemOf<Locks.LockSystem>()?.Regions is not { } regions) return;
 
-        var place = squad.Position;
-        if (AiSystem.TownAt(_data, world, place) is not { IsNone: false } town) return;
+        var place = last is { } at ? new Vector3(at.X, world.Walkability.GroundHeight(at.X, at.Y), at.Y) : squad.Position;
+        if (regions.CodeAt(place) != 0) return;
 
-        int owner = town.Owner(world, _data);
-        if (!_data.IsPlayerFaction(world, owner) || regions.CodeAt(place) != 0) return;
+        int placeOwner = AiSystem.TownAt(_data, world, place) is { IsNone: false } town ? town.Owner(world, _data) : -1;
+        bool placeInPlayerTown = placeOwner >= 0 && _data.IsPlayerFaction(world, placeOwner);
+        if (!placeInPlayerTown && !world.RaidGateFix) return;
 
         var table = world.Characters;
         foreach (var id in squad.Members)
         {
             if (!table.TryResolveNext(id, out int slot) || table.Cold(slot) is not { } c) continue;
-            if (c.DiedTick >= 0 || c.Medical is { Incapacitated: true } || c.InSomething != Locks.HeldState.None
-                || regions.CodeAt(table.Next[slot].Position) <= 0)
-                continue;
+            if (c.DiedTick >= 0 || c.Medical is { Incapacitated: true } || c.InSomething != Locks.HeldState.None) continue;
+
+            var memberPos = table.Next[slot].Position;
+            if (regions.CodeAt(memberPos) <= 0) continue;
+
+            int owner = placeInPlayerTown
+                ? placeOwner
+                : AiSystem.TownAt(_data, world, memberPos) is { IsNone: false } memberTown ? memberTown.Owner(world, _data) : -1;
+            if (owner < 0 || owner == squad.Faction || !_data.IsPlayerFaction(world, owner)) continue;
 
             table.Next[slot].Position = place;
             world.PostAbout(owner,
@@ -2189,6 +2386,185 @@ public sealed partial class PopulationSystem
     /// population's data.
     /// </summary>
     public bool DefectSquad(World world, int squadId, int faction) => Defection.DefectSquad(world, _data, squadId, faction);
+
+    /// <summary>
+    /// A code mod moves an unloaded NPC platoon to another NPC faction (engine API, not in the original): <see cref="Defection.DefectPlatoon"/>
+    /// with this population's data.
+    /// </summary>
+    public bool DefectPlatoon(World world, int platoon, int faction) => Defection.DefectPlatoon(world, _data, platoon, faction);
+
+    /// <summary>
+    /// Splits the selected living, non-withheld members (by index into <see cref="StoredSquad.Members"/> or
+    /// <see cref="Saving.SavedPlatoon.Members"/>) out of unloaded NPC platoon <paramref name="platoon"/> into a new independent unloaded platoon at
+    /// the same town and position (engine API, docs/modding.md "Town overrides"): the original keeps its home building, shop and remaining members;
+    /// the split platoon starts without a home or shop and does not regenerate. Both platoons must keep at least one living non-withheld member.
+    /// Returns the new platoon's id, or -1, changing nothing, during the parallel phase or on any invalid platoon or index selection. Serial phases
+    /// only.
+    /// </summary>
+    public int SplitUnloadedPlatoon(World world, int platoon, IReadOnlyCollection<int> memberIndices)
+    {
+        if (world.Characters.Phase == TablePhase.Parallel || memberIndices is null || memberIndices.Count == 0) return -1;
+        if (world.Platoons.Find(platoon) is not { State: PlatoonState.Unloaded, Campaign: null, Dead: false } p) return -1;
+        if (p.Origin < 0 || p.Wild || p.Captive || p.Faction >= 0 && _data.IsPlayerFaction(world, p.Faction)) return -1;
+
+        if (p.Stored is { } stored) return SplitStoredPlatoon(world, p, stored, memberIndices);
+        if (p.Saved is { } saved) return SplitSavedPlatoon(world, p, saved, memberIndices);
+        return -1;
+    }
+
+    /// <summary>
+    /// Splits selected members of an unloaded <see cref="StoredSquad"/> into a new independent unloaded platoon.
+    /// </summary>
+    int SplitStoredPlatoon(World world, Platoon p, StoredSquad stored, IReadOnlyCollection<int> indices)
+    {
+        var chosen = new SortedSet<int>();
+        foreach (int idx in indices)
+        {
+            if ((uint)idx >= (uint)stored.Members.Count || stored.Members[idx].WithheldBy is not null) return -1;
+            chosen.Add(idx);
+        }
+
+        int present = stored.Members.Count(m => m.WithheldBy is null);
+        if (chosen.Count == 0 || chosen.Count >= present) return -1;
+
+        var newStored = new StoredSquad
+        {
+            Name = stored.Name,
+            Pinned = stored.Pinned,
+            Package = stored.Package,
+            Ai = WithoutContract(stored.Ai),
+            Anchor = stored.Anchor,
+            StoredTick = stored.StoredTick,
+            StoredHours = stored.StoredHours,
+        };
+        var kept = new List<StoredMember>(stored.Members.Count - chosen.Count);
+        bool hasUnique = false;
+        for (int i = 0; i < stored.Members.Count; i++)
+        {
+            var m = stored.Members[i];
+            if (chosen.Contains(i))
+            {
+                newStored.Members.Add(m);
+                if (!m.Cold.FormerUnique && UniqueCharacters.IsUnique(_data.Db.Find(m.Cold.RecordId))) hasUnique = true;
+            }
+            else kept.Add(m);
+        }
+
+        stored.Members.Clear();
+        stored.Members.AddRange(kept);
+        EnsureStoredLeader(stored.Members);
+        EnsureStoredLeader(newStored.Members);
+        p.Size = stored.Members.Count;
+
+        return AddSplitPlatoon(world, p, newStored, hasUnique);
+    }
+
+    /// <summary>
+    /// Materializes selected living members of an unloaded <see cref="Saving.SavedPlatoon"/> into a new independent unloaded stored platoon and
+    /// marks them gone on the source saved platoon.
+    /// </summary>
+    int SplitSavedPlatoon(World world, Platoon p, Saving.SavedPlatoon saved, IReadOnlyCollection<int> indices)
+    {
+        if (world.Saved is not { } context) return -1;
+
+        var chosen = new SortedSet<int>();
+        foreach (int idx in indices)
+        {
+            if ((uint)idx >= (uint)saved.Members.Count) return -1;
+            var m = saved.Members[idx];
+            if (m.Gone || m.IsDead || m.WithheldBy is not null || !Saving.SavedCharacters.CanMaterializeStored(m, _data.Db)) return -1;
+            chosen.Add(idx);
+        }
+
+        int present = saved.Members.Count(m => !m.Gone && !m.IsDead && m.WithheldBy is null);
+        if (chosen.Count == 0 || chosen.Count >= present) return -1;
+
+        var moved = new List<StoredMember>(chosen.Count);
+        bool hasUnique = false;
+        foreach (int idx in chosen)
+        {
+            var m = saved.Members[idx];
+            var sm = Saving.SavedCharacters.MaterializeStored(world, saved, m, p.Faction, _data, _assembly, context);
+            if (sm is null) return -1;
+            moved.Add(sm);
+            if (!sm.Cold.FormerUnique && UniqueCharacters.IsUnique(_data.Db.Find(sm.Cold.RecordId))) hasUnique = true;
+        }
+
+        foreach (var sm in moved) sm.Cold.Save = null;
+        foreach (int idx in chosen)
+        {
+            var m = saved.Members[idx];
+            m.Gone = true;
+            m.Cold = null;
+            m.Live = CharacterId.None;
+        }
+
+        saved.Pruned = true;
+        p.Size = saved.Members.Count(m => !m.Gone && !m.IsDead);
+
+        var newStored = new StoredSquad
+        {
+            Name = _data.Db.Find(p.TemplateId)?.Name ?? saved.Name,
+            Pinned = saved.Pinned,
+            Package = p.Package,
+            Ai = WithoutContract(saved.Ai),
+            Anchor = saved.Anchor,
+            StoredTick = world.ClockTick,
+            StoredHours = world.GameHours,
+        };
+        newStored.Members.AddRange(moved);
+        EnsureStoredLeader(newStored.Members);
+
+        return AddSplitPlatoon(world, p, newStored, hasUnique);
+    }
+
+    /// <summary>
+    /// Drops any hired contract from a split platoon's saved AI so it does not duplicate the source platoon's employer link.
+    /// </summary>
+    static Saving.AiSave? WithoutContract(Saving.AiSave? ai) =>
+        ai?.Replacement is { } replacement ? new Saving.AiSave(null, 0, replacement) : null;
+
+    /// <summary>
+    /// Ensures at least one non-withheld member in <paramref name="members"/> carries the leader flag (first non-animal, else first present).
+    /// </summary>
+    static void EnsureStoredLeader(List<StoredMember> members)
+    {
+        if (members.Any(m => m.Leader && m.WithheldBy is null)) return;
+
+        int pick = members.FindIndex(m => m.WithheldBy is null && !SquadRegistry.IsAnimal(m.Cold));
+        if (pick < 0) pick = members.FindIndex(m => m.WithheldBy is null);
+        if (pick >= 0) members[pick] = members[pick] with { Leader = true };
+    }
+
+    /// <summary>
+    /// Registers a newly split unloaded platoon with its own <see cref="StoredSquad"/>, without home, shop, regeneration or parent link.
+    /// </summary>
+    int AddSplitPlatoon(World world, Platoon p, StoredSquad newStored, bool hasUnique)
+    {
+        string? baseTown = p.BaseTown ?? ((uint)p.Origin < (uint)_data.Sites.Count ? TownIdOf(_data.Sites[p.Origin]) : null);
+        var np = new Platoon
+        {
+            Id = world.Platoons.NextId(),
+            Origin = p.Origin,
+            TemplateId = p.TemplateId,
+            Faction = p.Faction,
+            Key = 0,
+            Size = newStored.Members.Count,
+            Position = p.Position,
+            Package = p.Package,
+            Job = p.Job,
+            State = PlatoonState.Unloaded,
+            Persistent = PersistentPlatoon(p) || hasUnique,
+            CanRegenerate = false,
+            ModSplit = true,
+            BaseTown = baseTown,
+            Superseded = p.Superseded,
+            Guest = p.Guest,
+            Stored = newStored,
+        };
+        world.Platoons.Add(np);
+        return np.Id;
+    }
 
     /// <summary>
     /// Whether a player squad takes no more members: it holds <c>max squad size</c>, or the player faction has <c>max faction size</c> living

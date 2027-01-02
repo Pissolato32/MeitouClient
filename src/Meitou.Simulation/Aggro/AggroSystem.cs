@@ -393,49 +393,41 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         noise > 0 && distance < noise ? HearOdds * (1 - distance * distance / (noise * noise)) : 0;
 
     /// <summary>
-    /// Whether <paramref name="listener"/> hears <paramref name="target"/> this look (<c>SensoryData::canHear</c> <c>FUN_140857500</c>,
+    /// Whether the looker hears <paramref name="target"/> this look (<c>SensoryData::canHear</c> <c>FUN_140857500</c>,
     /// docs/game/perception.md "Hearing"), asked only when sight failed. Both of the player's side: heard within <see cref="PlayerHearRange"/>,
     /// nothing else. Else a target neither moving nor in combat mode is not heard; the building rules (<see cref="HearPlace"/>) scale the noise
     /// range, halved for an awake listener (the original's StateBroadcast <c>+0xb4</c> 0; a sleeper, <see cref="Carrying.CarrySystem.Asleep"/>, hears
     /// at full range); a sneaking target makes the sneaking noise, any other the ordinary one (350 at rest); in combat mode in the listener's place
-    /// and floor any chance is a sure hearing, else <paramref name="roll"/> (the look's hash) is rolled against it, and a sleeper drops what it heard
+    /// and floor any chance is a sure hearing, else the look's hash is rolled against it, and a sleeper drops what it heard
     /// on a coin flip, then saying <see cref="AlmostWokeUpEvent"/> when the target is a sneaking player-side character (emitted as
     /// <see cref="AlmostWokeEffect"/>). After the building rules a pair checked less than <see cref="HearCooldownSeconds"/> ago gets the last answer
-    /// (<paramref name="heard"/>, the listener's own list), and an alarmed pair doubles the chance. <paramref name="stealth"/>: the target's stealth
+    /// (<see cref="Scan.Heard"/>, the listener's own list), and an alarmed pair doubles the chance. <paramref name="stealth"/>: the target's stealth
     /// when it sneaks, else below 0.
     /// </summary>
-    static bool Hears(World world, CharacterTable table, int listener, int target, float stealth, ulong roll, EffectBuffer effects,
-        ref HeardPairs? heard, out bool xpCheck)
+    static bool Hears(ref Scan s, int target, CharacterCold tc, float stealth, EffectBuffer effects, out bool xpCheck)
     {
         xpCheck = false;
-        ref readonly var me = ref table.Previous[listener];
-        ref readonly var other = ref table.Previous[target];
-        var tc = table.Cold(target);
-        float d2 = Vector3.DistanceSquared(me.Position, other.Position);
-        if (world.Players.WithWhom(world, table.Cold(listener)) is { } side && side == world.Players.WithWhom(world, tc))
-            return d2 < PlayerHearRange * PlayerHearRange;
+        var world = s.World;
+        ref readonly var other = ref s.Table.Previous[target];
+        if (s.WithSide is { } side && side == world.Players.WithWhom(world, tc))
+            return Vector3.DistanceSquared(s.Eye, other.Position) < PlayerHearRange * PlayerHearRange;
 
         float speed = new Vector2(other.Velocity.X, other.Velocity.Z).Length();
-        bool combat = tc is { InCombat: true };
+        bool combat = tc.InCombat;
         if (!(speed > 0.01f) && !combat) return false;
 
-        bool sure = false;
-        float place = tc is null ? 1 : HearPlace(world, listener, target, me.Position, other.Position, combat, out sure);
+        float place = HearPlace(world, s.Self, target, s.Eye, other.Position, combat, out bool sure);
         if (!(place > 0)) return false;
 
-        int k = heard?.Find(target, other.Generation) ?? -1;
-        var pair = k >= 0 ? heard![k] : new HeardPair { Target = target, Generation = other.Generation, Checked = -1 };
-        if (pair.Checked >= 0 && world.Tick - pair.Checked < CooldownTicks(world)) return pair.Heard;
+        ref var pair = ref (s.Heard ??= new HeardPairs()).GetOrStart(target, other.Generation);
+        if (pair.Checked >= 0 && world.Tick - pair.Checked < s.HearCooldown) return pair.Heard;
 
         pair.Checked = world.Tick;
 
-        // The XP step of the check (FUN_1408c7330) is reached by a mover that is not in combat mode, or one staying low or crippled (posture 1 or 2,
-        // the heard-ability gate FUN_1406643d0).
-        bool xpGate = tc is not null && (speed > 0.01f && !combat || tc.Medical is { Prone: true });
-        pair.Heard = Roll(world, table, listener, target, stealth, roll, effects, d2, speed, place, sure, world.Tick < pair.AlarmUntil, xpGate,
-            out xpCheck);
-        if (k >= 0) heard![k] = pair;
-        else (heard ??= new HeardPairs()).Add(pair);
+        // The XP step of the check (FUN_1408c7330) is reached only by one in stealth mode (sneaking and not in combat mode, FUN_1405c9750), or one
+        // staying low or crippled (posture 1 or 2): the gate FUN_1406643d0. Walking or running past a listener trains nothing.
+        bool xpGate = stealth >= 0 && !combat || tc.Medical is { Prone: true };
+        pair.Heard = Roll(in s, target, stealth, effects, speed, place, sure, world.Tick < pair.AlarmUntil, xpGate, out xpCheck);
 
         return pair.Heard;
     }
@@ -445,16 +437,16 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
     /// sure hearing returns before) with <paramref name="xpGate"/> set sets <paramref name="xpCheck"/>: the caller emits a
     /// <see cref="HearingXpEffect"/> (<c>FUN_1408c7330</c>, <see cref="Apply"/>).
     /// </summary>
-    static bool Roll(World world, CharacterTable table, int listener, int target, float stealth, ulong roll, EffectBuffer effects, float d2,
-        float speed, float place, bool sure, bool alarmed, bool xpGate,
+    static bool Roll(in Scan s, int target, float stealth, EffectBuffer effects, float speed, float place, bool sure, bool alarmed, bool xpGate,
         out bool xpCheck)
     {
         xpCheck = xpGate;
+        var table = s.Table;
         ref readonly var other = ref table.Previous[target];
-        bool asleep = Carrying.CarrySystem.Asleep(table, listener);
+        bool asleep = Carrying.CarrySystem.Asleep(table, s.Self);
         if (!asleep) place *= AwakeHearing;
 
-        float d = MathF.Sqrt(d2);
+        float d = Vector3.Distance(s.Eye, other.Position);
         float p = stealth >= 0
             ? Orders.SneakHearChance(d, Orders.SneakNoise(stealth, Noise(table, target)) * place, stealth, !asleep)
             : HearChance(d, NoiseRange(speed, other.MaxSpeed) * Noise(table, target) * place);
@@ -467,9 +459,12 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
             return true;
         }
 
+        // The roll depends only on this pair and tick. A failed gate, cooldown or sure hearing needs no hash.
+        ulong roll = Rng.Hash(s.Seed, s.Key, RngPurpose.Sense, (s.Tick << 20) ^ (ulong)(uint)target);
         if (Rng.Float(roll) >= p) return false;
         if (!asleep || Rng.Float(Rng.Mix(roll + 1)) >= 0.5f) return true;
-        if (stealth >= 0 && world.Players.OfCharacter(table.Cold(target)) is not null) effects.Emit(listener, target, AlmostWokeEffect, 0);
+        if (stealth >= 0 && s.World.Players.OfCharacter(table.Cold(target)) is not null)
+            effects.Emit(s.Self, target, AlmostWokeEffect, 0);
 
         return false;
     }
@@ -549,11 +544,9 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
             return;
         }
 
-        ref var heard = ref _slots[listener.Slot].Heard;
+        var heard = _slots[listener.Slot].Heard ??= new HeardPairs();
         long until = world.Tick + (long)MathF.Round(AlarmSeconds / world.TickSeconds);
-        int k = heard?.Find(target.Slot, target.Generation) ?? -1;
-        if (k >= 0) heard![k] = heard[k] with { AlarmUntil = until };
-        else (heard ??= new HeardPairs()).Add(new HeardPair { Target = target.Slot, Generation = target.Generation, Checked = -1, AlarmUntil = until });
+        heard.GetOrStart(target.Slot, target.Generation).AlarmUntil = until;
 
         Notice(world, listener, target);
     }
@@ -711,9 +704,9 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         /// </summary>
         public CharacterCold? Cold;
         /// <summary>
-        /// The looker is with a human side (<see cref="Player.PlayerRoster.WithHuman"/>), for the tests that ask it of every sensed one.
+        /// The human side the looker is with, including contracts (<see cref="PlayerRoster.WithWhom"/>), fixed for all pairs of this look.
         /// </summary>
-        public bool Human;
+        public PlayerFaction? WithSide;
         /// <summary>
         /// The looker's faction is one a human plays (<see cref="Player.PlayerRoster.IsPlayed"/>): the squads it fights beside tag it in their memory.
         /// </summary>
@@ -803,6 +796,10 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         /// </summary>
         public HeardPairs? Heard;
         /// <summary>
+        /// The duration of a cached hearing answer in ticks, shared by every pair in the look.
+        /// </summary>
+        public long HearCooldown;
+        /// <summary>
         /// The sneakers seen this look (the thread's list; null for a forced sense).
         /// </summary>
         public List<Sighting>? Sightings;
@@ -819,6 +816,10 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         /// The looker's senses, written by this look.
         /// </summary>
         public SenseBlock Block;
+        /// <summary>
+        /// The full block no longer has older entries. Each subsequent insertion in this look carries the current tick.
+        /// </summary>
+        public bool AllFresh;
         /// <summary>
         /// The looker's squad when it shares its sightings (<see cref="SharedSightings.Shares"/>; null: it shares none).
         /// </summary>
@@ -863,7 +864,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         /// <summary>
         /// The characters in a fight this tick (<see cref="VisitFighters"/>); null for a forced sense.
         /// </summary>
-        public List<int>? FighterSlots;
+        public LookCensus? Census;
         /// <summary>
         /// This look also gathers beyond <see cref="GatherNear"/> (<see cref="FarLooks"/>), and the gather is in that far pass.
         /// </summary>
@@ -882,7 +883,8 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         /// </summary>
         public IReadOnlyDictionary<int, int>? Pending;
         /// <summary>
-        /// An enemy-tagged character the look gathered as a new entry (-1: none), the replan trigger of a fighter the AI runs.
+        /// An enemy-tagged character the look gathered as a new entry and kept (-1: none; <see cref="NoteEnemy"/>), the replan trigger of a fighter the
+        /// AI runs.
         /// </summary>
         public int NewEnemy;
     }
@@ -991,7 +993,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
 
         // An NPC with a mind that senses a new enemy thinks again, and its squad mates with it (the sighting is shared): a replan trigger (engine
         // stand-in), whatever its goals; a fighter only in its own fight (in another, the AI weighs nothing but the run).
-        else if (scan.NewEnemy >= 0 && cold.Ai is not null && (cold.InCombat ? AiSystem.Holds(next[i], cold) : looks))
+        else if (scan.NewEnemy >= 0 && Holds(scan.Block, scan.NewEnemy) && cold.Ai is not null && (cold.InCombat ? AiSystem.Holds(next[i], cold) : looks))
             effects.Emit(i, scan.NewEnemy, SightEffect, Vector3.Distance(prev[i].Position, prev[scan.NewEnemy].Position));
     }
 
@@ -1069,7 +1071,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         scan.Squad = cold.SquadId;
         scan.Eye = at;
         scan.Cold = cold;
-        scan.Human = world.Players.WithHuman(world, cold);
+        scan.WithSide = world.Players.WithWhom(world, cold);
         scan.Aggro = this;
         scan.Sight = world.Sight;
         scan.Best = -1;
@@ -1110,9 +1112,10 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         scan.PlayerSlots = _census.PlayerSlotsOf(cold.Faction);
         scan.ClanKin = ClanKin(world);
         scan.SharedBudget = world.Settings.Server?.SharedPerLook ?? int.MaxValue;
-        scan.FighterSlots = _census.FighterSlots;
+        scan.Census = _census;
         scan.Spots = _slots[i].Spots;
         scan.Heard = _slots[i].Heard;
+        scan.HearCooldown = CooldownTicks(world);
         scan.Sightings = effects is null ? null : s_sightings ??= [];
         scan.Effects = effects;
         scan.FightTarget = cold.InCombat && scan.Fights is { } combat ? combat.StateOf(id).TargetSlot : -1;
@@ -1161,15 +1164,16 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
     {
         if (cold.Ai?.Squad is not { } squad) return (default, 0);
 
-        static float R2(TownData town) => TerritoryScale * town.Radius is var r && town.Type != TownType.NestMarker && r > 0 ? r * r : -1;
+        static float R2(TownType type, float radius) =>
+            TerritoryScale * radius is var r && type != TownType.NestMarker && r > 0 ? r * r : -1;
 
         if (squad.Ai is { Town: >= 0 } board && Towns is { } towns && board.Town < towns.Sites.Count)
         {
             var site = towns.Sites[board.Town];
-            return (new Vector2(site.Position.X, site.Position.Z), R2(site.Town));
+            return (new Vector2(site.Position.X, site.Position.Z), R2(site.Town.Type, site.Radius));
         }
 
-        return Population?.NestOf(squad.Id) is { } nest ? (squad.HomeCentre, R2(nest)) : (default, 0);
+        return Population?.NestOf(squad.Id) is { } nest ? (squad.HomeCentre, R2(nest.Type, nest.Radius)) : (default, 0);
     }
 
     /// <summary>
@@ -1306,7 +1310,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
 
         // A full block may refuse it (SenseBlock.Cap, an engine choice): then there is no new entry to update. The witness function's
         // reaction forces this sense again (React → AttackTarget → Witness → Threaten), which without the entry recursed until the stack overflowed.
-        if (!Insert(scan, b.LowerBound(target), entry)) return;
+        if (!Insert(ref scan, b.LowerBound(target), entry)) return;
 
         // The new entry's perception update runs the witness function (FUN_140858f40 → FUN_1408580d0 → FUN_140854d10).
         world.SystemOf<Crime.CrimeSystem>()?.Sensed(world, looker, target);
@@ -1580,8 +1584,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         var e = new SenseEntry { Target = slot, Generation = s.Table.Previous[slot].Generation };
         Refresh(ref s, ref e, slot, c, seen, heard);
         Count(ref s, e, c);
-        Insert(s, at, e);
-        if (s.NewEnemy < 0 && IsEnemy(e)) s.NewEnemy = slot;
+        if (Insert(ref s, at, e)) NoteEnemy(ref s, e);
         return s.Gathered < cap;
     }
 
@@ -1590,7 +1593,12 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
     /// gather's quota (engine choice), since the block keeps <see cref="SenseBlock.Cap"/> entries whatever is sensed. One up to that size is visited
     /// whole. A battle of thousands otherwise sensed every one of them at every look.
     /// </summary>
-    const int CrowdFrom = 256, CrowdVisits = 64;
+    internal const int CrowdFrom = 256;
+
+    /// <summary>
+    /// How many of a crowd a look visits.
+    /// </summary>
+    const int CrowdVisits = 64;
 
     /// <summary>
     /// The worker thread's selection of the nearest in a crowd (made on its first use).
@@ -1687,9 +1695,9 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         var e = new SenseEntry { Target = slot, Generation = generation };
         Refresh(ref s, ref e, slot, c, seen, heard);
         Count(ref s, e, c);
-        bool kept = Insert(s, at, e, kin);
+        bool kept = Insert(ref s, at, e, kin);
         enemy = IsEnemy(e);
-        if (s.NewEnemy < 0 && enemy) s.NewEnemy = slot;
+        if (kept) NoteEnemy(ref s, e);
 
         return !kept;
     }
@@ -1731,7 +1739,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
     /// </summary>
     static void VisitFighters(ref Scan s)
     {
-        if (s.FighterSlots is not { Count: > 0 } fighters) return;
+        if (s.Census?.FighterSlots is not { Count: > 0 } fighters) return;
 
         var prev = s.Table.Previous;
         float reach = MathF.Max(s.Range, NoiseFar), r2 = reach * reach;
@@ -1784,56 +1792,81 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
 
         // From the looker's own opponent on, and round, as the squad's search does.
         int first = Math.Max(0, fighters.BinarySearch(s.FightTarget));
-        for (int k = 0; k < fighters.Count; k++)
-        {
-            int at = first + k, slot = fighters[at < fighters.Count ? at : at - fighters.Count];
-            float d2 = Vector3.DistanceSquared(new Vector3(x[slot], y[slot], z[slot]), s.Eye);
-            if (d2 > reach2 || crowd.Beyond(d2) || s.Squad >= 0 && squads[slot] == s.Squad) continue;
-
-            if (!against.Contains(slot)) crowd.Add(slot, d2);
-        }
+        AddFighters(ref s, crowd, against, reach2, first, fighters.Count);
+        AddFighters(ref s, crowd, against, reach2, 0, first);
 
         return crowd.Nearest();
     }
 
     /// <summary>
+    /// Rejects fighters in groups on horizontal distance alone. A hit still takes the full distance test and tie break in the original order.
+    /// </summary>
+    static void AddFighters(ref Scan s, NearestSlots crowd, HashSet<int> against, float reach2, int first, int end)
+    {
+        var census = s.Census!;
+        var x = s.Table.PreviousX;
+        var y = s.Table.PreviousY;
+        var z = s.Table.PreviousZ;
+        var squads = s.Table.SquadColumn;
+
+        for (int at = first; at < end; at += ColumnBits.Word)
+        {
+            int count = Math.Min(ColumnBits.Word, end - at);
+            ulong hits = census.FightersIn(at, count, s.Eye, MathF.Min(reach2, crowd.Limit));
+            for (; hits != 0; hits &= hits - 1)
+            {
+                int slot = census.FighterSlots[at + BitOperations.TrailingZeroCount(hits)];
+                if (s.Squad >= 0 && squads[slot] == s.Squad) continue;
+
+                float d2 = Vector3.DistanceSquared(new Vector3(x[slot], y[slot], z[slot]), s.Eye);
+                if (d2 > reach2 || crowd.Beyond(d2) || against.Contains(slot)) continue;
+
+                crowd.Add(slot, d2);
+            }
+        }
+    }
+
+    /// <summary>
     /// Puts a new entry at <paramref name="at"/>; with the block full another entry makes room (<see cref="Room"/>), else the new one is not kept.
     /// </summary>
-    static bool Insert(in Scan s, int at, in SenseEntry e, bool kin = false)
+    static bool Insert(ref Scan s, int at, in SenseEntry e, bool kin = false)
     {
         var list = s.Block.EntryList;
+        int room = list.Count;
 
-        if (list.Count >= SenseBlock.Cap)
+        if (room >= SenseBlock.Cap)
         {
-            int room = Room(s, e, kin);
+            room = Room(ref s, e, kin);
             if (room < 0) return false;
-
-            Replace(list, room, at, e);
-            return true;
+            if (room < at) at--;
         }
+        else list.Add(default);
 
-        list.Insert(at, e);
+        // Move at most 39 entries one place, from the hole towards the insertion point. Overlapping span copies enter native memmove
+        // even on these short shifts. The fixed-size assignments let the JIT copy each entry inline.
+        var entries = CollectionsMarshal.AsSpan(list);
+        for (int k = room; k < at; k++) entries[k] = entries[k + 1];
+        for (int k = room; k > at; k--) entries[k] = entries[k - 1];
+        entries[at] = e;
         return true;
     }
 
     /// <summary>
-    /// What <c>list.RemoveAt(room)</c> then <c>list.Insert(at, e)</c> (<paramref name="at"/> counted before the removal) leave, in one shift of only
-    /// the entries between the two places: the full block takes a new entry in the place of another.
+    /// Notes an enemy the look sensed anew and kept as its <see cref="Scan.NewEnemy"/>: the first one the block still holds. One a full block does not
+    /// keep would be new again at every look, and nothing that thinks could read it.
     /// </summary>
-    static void Replace(List<SenseEntry> list, int room, int at, in SenseEntry e)
+    static void NoteEnemy(ref Scan s, in SenseEntry e)
     {
-        var span = CollectionsMarshal.AsSpan(list);
+        if (IsEnemy(e) && (s.NewEnemy < 0 || !Holds(s.Block, s.NewEnemy))) s.NewEnemy = e.Target;
+    }
 
-        if (room < at)
-        {
-            span.Slice(room + 1, at - room - 1).CopyTo(span.Slice(room, at - room - 1));
-            span[at - 1] = e;
-        }
-        else
-        {
-            span.Slice(at, room - at).CopyTo(span.Slice(at + 1, room - at));
-            span[at] = e;
-        }
+    /// <summary>
+    /// Whether the block holds an entry of the character in <paramref name="slot"/>.
+    /// </summary>
+    static bool Holds(SenseBlock block, int slot)
+    {
+        int at = block.LowerBound(slot);
+        return at < block.EntryList.Count && block.EntryList[at].Target == slot;
     }
 
     /// <summary>
@@ -1847,12 +1880,19 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
     /// fights; and in a battle the enemies would push out the nearest squad mates while far allies and downed enemies kept their places, so nobody
     /// came to a mate's fight (#2041), or in a crowd of them every squad mate (#3950).
     /// </summary>
-    static int Room(in Scan s, in SenseEntry e, bool kin)
+    static int Room(ref Scan s, in SenseEntry e, bool kin)
     {
         var list = s.Block.EntryList;
-        int room = Oldest(list, (long)s.Tick);
+        if (!s.AllFresh)
+        {
+            int room = Oldest(list, (long)s.Tick);
+            if (room >= 0) return room;
+
+            s.AllFresh = true;
+        }
+
         bool enemy = IsEnemy(e);
-        if (room >= 0 || !kin && !enemy) return room;
+        if (!kin && !enemy) return -1;
 
         // The farthest bystander, ally and enemy that is no opponent, with their squared distances, and how many allies there are: one pass, as in a
         // battle each look asks this for dozens.
@@ -1955,14 +1995,13 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
             seen = s.Sight.Sees(s.Self, slot, s.Eye, other.Position, s.Outdoor, stealth) > 0;
 
             // can-see ends with the sight ray for a pair with one side the player's, a sneaking target or one on screen (FUN_140857b10)
-            if (seen && s.Cold is { } me && SightRay.Applies(s.World, me, slot, c, other.Position))
+            if (seen && SightRay.AppliesToPair(s.World, s.Cold!, s.Side, s.WithSide, slot, c, other.Position))
                 seen = SightRay.Clear(s.World, s.Fights?.Buildings, s.Self, s.Eye, other.Position);
         }
 
         if (!seen && s.Effects is { } fx)
         {
-            heard = Hears(s.World, s.Table, s.Self, slot, stealth, Rng.Hash(s.Seed, s.Key, RngPurpose.Sense, (s.Tick << 20) ^ (ulong)(uint)slot), fx,
-                ref s.Heard, out bool xpCheck);
+            heard = Hears(ref s, slot, c, stealth, fx, out bool xpCheck);
 
             // The check's stealth XP (FUN_1408c7330): its a is slot 125, the looker regarding the heard as an enemy (FUN_14079c950).
             if (xpCheck)
@@ -2155,7 +2194,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         if (!CharacterFacts.RegardsEnemy(s.World, s.Memory, s.Relations, s.Self, me, slot, c, disguise: true) || !HirerFriend(ref s, slot, c))
             return false;
 
-        if (CharacterFacts.DiplomaticStatus(c, at, s.Towns, !s.Human) || HeldFast(s.Faction, c)) return false;
+        if (CharacterFacts.DiplomaticStatus(c, at, s.Towns, s.WithSide is null) || HeldFast(s.Faction, c)) return false;
         if (s.Squad < 0 || s.Memory is null || s.Effects is not { } fx) return true;
 
         // The original's perception update runs the witness function right after this hook (FUN_1408580d0, then FUN_140854d10), which puts the
@@ -2228,7 +2267,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
     static bool Regards(ref Scan s, int slot, CharacterCold c, Vector3 at, out bool diplomat)
     {
         bool enemy = RegardsEnemy(ref s, slot, c, at);
-        diplomat = enemy && CharacterFacts.DiplomaticStatus(c, at, s.Towns, !s.Human);
+        diplomat = enemy && CharacterFacts.DiplomaticStatus(c, at, s.Towns, s.WithSide is null);
         return enemy;
     }
 
@@ -2760,7 +2799,7 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
         bool enemy = RegardsEnemy(ref s, slot, c, other.Position);
         bool taken = s.Finder == FoeFinder.EnemiesAndNeutrals
             ? enemy || !TempAlly(ref s, slot, other.Generation) && IsNeutral(s.Relations, s.Faction, Crime.ArrestSystem.SeenFaction(c))
-            : enemy && !CharacterFacts.DiplomaticStatus(c, other.Position, s.Towns, !s.Human);
+            : enemy && !CharacterFacts.DiplomaticStatus(c, other.Position, s.Towns, s.WithSide is null);
         if (!taken || s.Relations.Knows(c.Faction) && s.Relations.Coexists(s.Faction, c.Faction)) return false;
 
         return !FinderDrops(ref s, c);
@@ -2808,6 +2847,9 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
     static float? Score(ref Scan s, int slot, CharacterCold c, float d2)
     {
         ref readonly var other = ref s.Table.Previous[slot];
+        if (s.Cold is { } npc && s.World.ResidentLeash.Refuses(s.World, s.Table.Previous, npc, slot, shopsOnly: true))
+            return null;
+
         var fight = s.Combat?.StateOf(new CharacterId(slot, other.Generation)) ?? CombatSlot.Fresh(other.Generation);
         if (s.Cold is { } chooser && (TargetScore.SparesSlave(chooser, c) || TargetScore.SparesAlly(s.Relations, chooser, c)))
             return null;
@@ -2822,17 +2864,19 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
             return null;
         }
 
+        bool rangedCombat = s.Combat is { } combat ? combat.IsRangedCombat(s.World, slot, c) : CombatSystem.RangedCombatMode(c);
+        bool fighting = c.InCombat || rangedCombat;
         var candidate = new TargetCandidate
         {
             Staggered = fight.StumbleClip >= 0 && (int)s.Tick < fight.StunUntil,
-            Attackers = (s.Combat?.AttackerCount(s.World, slot) ?? 0) + (s.Pending is { } pending ? pending.GetValueOrDefault(slot) : 0),
+            Attackers = (s.Combat?.FightersAt(s.World, slot) ?? 0) + (s.Pending is { } pending ? pending.GetValueOrDefault(slot) : 0),
             Taunt = (c.Orders & CharacterOrders.Taunt) != 0,
             Passive = (c.Orders & CharacterOrders.Passive) != 0,
             Distance = MathF.Sqrt(d2),
-            Fighting = c.InCombat,
-            Gunner = c.Gunning is not null,
+            Fighting = fighting,
+            Gunner = rangedCombat,
             Crippled = c.Medical!.Crawling || c.Medical.Maimed || c.Fighter is not { CanAttack: true },
-            Peaceful = !c.InCombat && !IsEnemy(s.Relations, c.Faction, s.Faction),
+            Peaceful = !fighting && !IsEnemy(s.Relations, c.Faction, s.Faction),
             GettingUp = CharacterFacts.GettingUp(c, (long)s.Tick),
         };
 
@@ -2948,26 +2992,36 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
     }
 
     /// <summary>
-    /// A loaded 16 entry's score in the second list (<c>FUN_14060fd80</c>, <b>Verified</b>): row 16's desire (<see cref="WantsToAttack"/>: 1, else
-    /// 0) times its finder's value (<c>FUN_14059f3a0</c>: 1 with an enemy taken, else 0; <see cref="AttackEntryPick"/>).
+    /// The score of a 16 entry, a loaded one's in the second list and Attack All's in the queue (<c>FUN_14060fd80</c>, <b>Verified</b>): row 16's
+    /// desire (<see cref="WantsToAttack"/>: 1, else 0) times its finder's value (<c>FUN_14059f3a0</c>: 1 with an enemy taken, else 0;
+    /// <see cref="AttackEntryPick"/>).
     /// </summary>
     internal float AttackEntryScore(World world, int slot) =>
         WantsToAttack(world.Characters.Cold(slot)!) && !AttackEntryPick(world, slot).IsNone ? 1 : 0;
 
     /// <summary>
-    /// Whether a loaded 16 entry can start, as the job 16 can (<see cref="AttackJob"/>): free of another fight, a flight, a cage and a turret, with
-    /// an enemy the finder takes (row 16's plan fights the finder's pick, not the saved hand).
+    /// Whether 16 entry <paramref name="order"/> can start: out of a cage, with an enemy the finder takes (row 16's plan fights the finder's pick,
+    /// not the saved hand) that the melee row can fight (<see cref="CombatSystem.CanEngage"/>; an animal's 227 nobody in a cage, state 78); else its
+    /// plan fails and it waits. An animal farther than 227 reaches (state 41) walks there first, as its plan does. The queue's front replaces
+    /// whatever runs (<c>addOrder</c> asks a replan, whose update ends the running task and plans the front from its start, <c>FUN_1405d20d0</c>,
+    /// <c>FUN_140511130</c>, <b>Verified</b>); a loaded entry in the second list starts as the job 16
+    /// does (<see cref="AttackJob"/>), free of another fight, a flight and a turret.
     /// </summary>
-    internal OrderCheck AttackEntryCheck(World world, int slot)
+    internal OrderCheck AttackEntryCheck(World world, int slot, OrderEntry order)
     {
         var cold = world.Characters.Cold(slot)!;
-        if (cold is not { InCombat: false, Fleeing: false, IsImprisoned: false, Gunning: null }) return OrderCheck.Blocked();
+        if (cold.IsImprisoned) return OrderCheck.Blocked();
+        if (cold.OrderQueue.Front != order && cold is not { InCombat: false, Fleeing: false, Gunning: null }) return OrderCheck.Blocked();
 
-        return AttackEntryPick(world, slot).IsNone ? OrderCheck.Blocked() : OrderCheck.Run;
+        var foe = AttackEntryPick(world, slot);
+        bool fights = !foe.IsNone && !(SquadRegistry.IsAnimal(cold) && world.Characters.Cold(foe.Slot) is { IsImprisoned: true })
+            && CombatSystem.CanEngage(world, slot, foe, world.Tick, finder: true);
+
+        return fights ? OrderCheck.Run : OrderCheck.Blocked();
     }
 
     /// <summary>
-    /// Row 16's finder for a loaded entry: goal 16's (<see cref="FindFoe"/> with <see cref="FoeFinder.Enemies"/>).
+    /// Row 16's finder for a 16 entry: goal 16's (<see cref="FindFoe"/> with <see cref="FoeFinder.Enemies"/>).
     /// </summary>
     internal CharacterId AttackEntryPick(World world, int slot) => FindFoe(world, slot, FoeFinder.Enemies);
 
@@ -3257,13 +3311,15 @@ public sealed class AggroSystem(FactionRelations relations, AggroSettings? setti
     /// <summary>
     /// The looker's squad mates are asked to think, not to attack: a mate within twice its own range R of the target that has a mind and is not
     /// fighting thinks at the next tick (engine replan trigger); its attack goals read its own senses (<see cref="FindFoe"/>), which hold a player
-    /// squad's shared sightings (<see cref="SharedSightings"/>).
+    /// squad's shared sightings (<see cref="SharedSightings"/>). A squad is asked once in a look's turn, whoever of it sees what: in a fight somebody
+    /// of a big squad sights an enemy on every tick, and every mate would choose anew on every tick.
     /// </summary>
     void AskMates(World world, CharacterTable table, int slot, int target)
     {
         var squad = table.Cold(slot)!.SquadId >= 0 ? world.Squads.Find(table.Cold(slot)!.SquadId) : null;
-        if (squad is null) return;
+        if (squad is null || world.Tick < squad.SightingQuietUntil) return;
 
+        squad.SightingQuietUntil = world.Tick + world.Every(Settings.ScanEveryTicks);
         var at = table.Next[target].Position;
 
         foreach (var m in squad.Members)

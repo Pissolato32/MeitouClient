@@ -481,7 +481,7 @@ public sealed partial class AiSystem
     /// refuses an imprisoned target (78) and needs it within 500 (41). The accessibility and readiness states (27, 59, 60, 90, 37, 69) are the
     /// engine's own checks.
     /// </summary>
-    static bool AttackRowBlocked(World world, int slot, CharacterId foe)
+    internal static bool AttackRowBlocked(World world, int slot, CharacterId foe)
     {
         var table = world.Characters;
         if (table.Cold(slot) is not { } me || !table.TryResolveNext(foe, out int f) || table.Cold(f) is not { } target)
@@ -597,15 +597,25 @@ public sealed partial class AiSystem
         var table = world.Characters;
         var prev = table.Previous;
         bool player = me.IsPlayer || data.IsPlayerFaction(world, me.Faction);
+        var guardTown = world.TownProtectsShopsFix && !player
+            ? Crime.CrimeSystem.GuardHomeTown(world, data.Relations, data, me, prev[slot].Position)
+            : CampaignTown.None;
         int best = -1;
         float value = 0, first = 0;
         bool slaveChecked = false, slaveAllowed = false;
         foreach (var e in senses.Entries)
         {
             int a = e.Target;
-            if (a == slot || !e.Now || (e.Tags & (SenseTag.Ally | SenseTag.Ko | SenseTag.Imprisoned)) != SenseTag.Ally || (uint)a >= (uint)prev.Length
+            if (a == slot || !e.Now || (e.Tags & (SenseTag.Ko | SenseTag.Imprisoned)) != 0 || (uint)a >= (uint)prev.Length
                 || !prev[a].Alive || prev[a].Generation != e.Generation || table.Cold(a) is not { } ally)
                 continue;
+
+            bool isAlly = (e.Tags & SenseTag.Ally) != 0;
+            if (!isAlly && (guardTown.IsNone || (e.Tags & SenseTag.Enemy) != 0
+                || !Crime.CrimeSystem.TownProtectsCharacter(world, data.Relations, data, ally, guardTown, me.Faction)))
+            {
+                continue;
+            }
 
             if (ally.SlaveState is 1 or 2)
             {
@@ -757,8 +767,34 @@ public sealed partial class AiSystem
 
         var id = new CharacterId(foe, prev[foe].Generation);
         bool barred = SwimBarred(world, slot, id) || world.Characters.Cold(slot) is not { } me
-            || !PassesHoldPost(world, slot, me, foe, fights.StateOf(id));
+            || !PassesHoldPost(world, slot, me, foe, fights.StateOf(id))
+            || SuppressesAllyTownFight(world, slot, me, squad, best, foe);
         return barred ? (0, CharacterId.None) : (MathF.Min(value, CombatSystem.ProtectCap), id);
+    }
+
+    /// <summary>
+    /// Whether <see cref="World.NoNpcAllyTownFights"/> stops an NPC in <paramref name="slot"/> from attacking <paramref name="foe"/> to defend a
+    /// human-faction ally <paramref name="ally"/>: true when the looker is an NPC resident of a non-player town whose owner is (or is allied with)
+    /// <paramref name="foe"/>'s NPC faction and not hostile to the looker's faction, so one player's crime in a city does not drag resident NPCs
+    /// (such as Shinobi Thieves) and town guards into a brawl.
+    /// </summary>
+    bool SuppressesAllyTownFight(World world, int slot, CharacterCold me, Squad squad, int ally, int foe)
+    {
+        if (!world.NoNpcAllyTownFights || me.IsPlayer || data.IsPlayerFaction(world, me.Faction)) return false;
+
+        var table = world.Characters;
+        if (table.Cold(ally) is not { } ac || (!ac.IsPlayer && !data.IsPlayerFaction(world, ac.Faction))) return false;
+        if (table.Cold(foe) is not { } fc || fc.IsPlayer || data.IsPlayerFaction(world, fc.Faction)) return false;
+        if (!data.Relations.Knows(me.Faction) || !data.Relations.Knows(fc.Faction) || data.Relations.IsHostile(me.Faction, fc.Faction)) return false;
+
+        var town = SquadTown.OwnedHome(world, squad) ?? CampaignTown.None;
+        if (town.IsNone) town = HeldStatusTown(data, world, me, table.Previous[slot].Position);
+        if (town.Site < 0) return false;
+
+        int townOwner = data.FactionOfSite(town.Site);
+        if (townOwner < 0 || !data.Relations.Knows(townOwner)) return false;
+
+        return fc.Faction == townOwner || data.Relations.IsAlly(townOwner, fc.Faction);
     }
 
     /// <summary>
@@ -1102,7 +1138,7 @@ public sealed partial class AiSystem
     /// Whether a placed building stands in or is mounted on building <paramref name="home"/> (a placed building's id, a level building's
     /// instance id or a town building's key).
     /// </summary>
-    static bool PlacedIn(World world, Construction.BuildSite site, string home) =>
+    internal static bool PlacedIn(World world, Construction.BuildSite site, string home) =>
         site.Container is { } parent && (parent == home || world.Buildings.Find(home)?.LevelPlacement?.InstanceId == parent);
 
     /// <summary>

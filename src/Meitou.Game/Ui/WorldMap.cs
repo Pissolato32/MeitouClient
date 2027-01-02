@@ -292,6 +292,11 @@ sealed class WorldMap(PlayerInterface player)
         var from = _mapPickFrom;
         _mapPickFrom = null;
         if (from is not { } start || Vector2.Distance(start, p) > MapPickSlop * MathF.Max(1, UiScale) || !OverMap(p)) return;
+        if (HitTestHubBadge(p))
+        {
+            player.HubWindow.Open(leaderboard: true);
+            return;
+        }
         if (TryPickAt(p) || !FaithfulPinsEnabled(IsMultiplayer(player.Session.CurrentSnapshot))) return;
 
         if (shift && WorldAt(p) is { } world) PromptNewPin(world);
@@ -334,15 +339,41 @@ sealed class WorldMap(PlayerInterface player)
     }
 
     /// <summary>
-    /// The right button does nothing until it comes up (<see cref="MapRightUp"/>).
+    /// The right button starts the admin map context menu when a server admin has characters selected (<see cref="TryAdminRightDown"/>);
+    /// otherwise it waits for release (<see cref="MapRightUp"/>).
     /// </summary>
     internal bool MapRightDown(Vector2 p)
     {
         if (!OverMap(p) || OverMapControl(p)) return false;
         if (ModMapPress(p, MouseButton.Right)) return true;
+        if (TryAdminRightDown(p)) return true;
 
         MapRightPressed = true;
         return true;
+    }
+
+    /// <summary>
+    /// For a multiplayer server admin with characters selected, starts a right-click hold on the map at <paramref name="p"/>: a quick release
+    /// moves the selection there, while holding opens a context menu with Move Here and Teleport (Admin only).
+    /// </summary>
+    internal bool TryAdminRightDown(Vector2 p)
+    {
+        if (!player.IsServerAdmin || player.SelectedIds().Count == 0 || !_mapViewport.Contains(p.X, p.Y)) return false;
+
+        var at = ClampedMapWorld(p);
+        return player.ContextMenuWindow.ContextPressOn(p, Build, () => IssueMoveOrderWorld(at));
+
+        ContextMenuWindow.ContextMenu? Build(Vector2 menuAt)
+        {
+            if (!player.IsServerAdmin || player.SelectedIds().Count == 0) return null;
+
+            List<(string Caption, Action Give)> verbs =
+            [
+                (ContextMenuWindow.MapMoveHereCaption, () => IssueMoveOrderWorld(at)),
+                ContextMenuWindow.AdminVerb(ContextMenuWindow.AdminTeleportCaption, () => TeleportSelectedTo(at)),
+            ];
+            return new ContextMenuWindow.ContextMenu(FormatCoords(at.X, at.Z), menuAt, verbs);
+        }
     }
 
     /// <summary>
@@ -403,15 +434,7 @@ sealed class WorldMap(PlayerInterface player)
         MapRightPressed = false;
         if (!OverMap(p)) return true;
 
-        if (player.SelectedIds().Count > 0)
-        {
-            var at = MapWorld(Vector2.Clamp(_mapView.At(_mapViewport, p), Vector2.Zero, Vector2.One));
-            at.Y = MathF.Max(player.Ground(at.X, at.Z), 100);
-            player.Move(at, queued: false);
-            _movementMarker = at;
-            _movementMarkerUntil = Stopwatch.GetTimestamp() + (long)(MovementMarkerSeconds * Stopwatch.Frequency);
-        }
-
+        IssueMoveOrderWorld(ClampedMapWorld(p));
         return true;
     }
 
@@ -540,6 +563,29 @@ sealed class WorldMap(PlayerInterface player)
     /// Whether player outpost tier <paramref name="level"/> is currently enabled by the map filter.
     /// </summary>
     internal bool ShowsOutpostTier(int level) => (OutpostTierMask & (1 << Math.Clamp(level, 0, MaxOutpostTier))) != 0;
+
+    /// <summary>
+    /// Whether the outpost tier boxes can change anything on this map: always in Clans, else only while an outpost of another faction stands
+    /// (the viewer's own always show, and a placed town's twin is drawn as that town). Both map styles leave the boxes out otherwise.
+    /// </summary>
+    internal bool OffersOutpostTiers(WorldSnapshot snapshot)
+    {
+        if (IsClans(snapshot)) return true;
+
+        for (int i = 0; i < snapshot.Outposts.Count; i++)
+        {
+            var outpost = snapshot.Outposts[i];
+            if (!outpost.Twin && !IsViewersOutpost(snapshot, outpost)) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="outpost"/> belongs to the viewer's own faction.
+    /// </summary>
+    static bool IsViewersOutpost(WorldSnapshot snapshot, OutpostSnapshot outpost) =>
+        snapshot.Viewer.Faction >= 0 && outpost.Owner == snapshot.Viewer.Faction;
 
     /// <summary>
     /// Toggles visibility of player outpost tier <paramref name="level"/> on the map.
@@ -683,7 +729,11 @@ sealed class WorldMap(PlayerInterface player)
             player.Say(new SeenDiscoveriesCommand { Tick = player.Session.CommandTick });
         }
 
-        if (!shown && MapShown) ModMapClosed();
+        if (!shown && MapShown)
+        {
+            ModMapClosed();
+            player.ContextMenuWindow.CloseContextMenu();
+        }
 
         if (!shown)
         {
@@ -1027,6 +1077,13 @@ sealed class WorldMap(PlayerInterface player)
     void PopulateFrame(ref MapFrame frame, WorldSnapshot snapshot)
     {
         AddPlaces(ref frame, snapshot);
+        if (frame.Icons is null && TryGetHubMapBadge(frame.Bounds, snapshot, out var hubBadge, out var hubView) && hubView is not null)
+        {
+            string hubTip = TooltipRuntime.TitleTag + Loc.Tr("Hub contributions")
+                + "\n" + TooltipRuntime.MainTag + Loc.Tr("Tier {1}", hubView.Tier) + " (" + hubView.Tier + "/5)"
+                + "\n" + TooltipRuntime.MainTag + Loc.Tr("Contributing clans {1}", hubView.Contributors);
+            AddMarker(ref frame, "map-hub-project", "Town", hubBadge, new Vector4(0.95f, 0.78f, 0.35f, 1f), tooltip: hubTip);
+        }
         AddModMarkers(ref frame, snapshot);
         if (ShowCustomPins)
         {
@@ -1059,17 +1116,43 @@ sealed class WorldMap(PlayerInterface player)
     internal void PanBy(Vector2 delta) => _mapView.Pan(_mapViewport, delta);
 
     /// <summary>
+    /// Converts screen point <paramref name="p"/> to a world position clamped inside the map bounds.
+    /// </summary>
+    Vector3 ClampedMapWorld(Vector2 p) => MapWorld(Vector2.Clamp(_mapView.At(_mapViewport, p), Vector2.Zero, Vector2.One));
+
+    /// <summary>
     /// Issues a map right-click move order at screen point <paramref name="p"/> (same logic as <see cref="MapRightUp"/>).
     /// </summary>
     internal void IssueMoveOrderAt(Vector2 p)
     {
-        if (!_mapViewport.Contains(p.X, p.Y) || player.SelectedIds().Count == 0) return;
+        if (!_mapViewport.Contains(p.X, p.Y)) return;
 
-        var at = MapWorld(Vector2.Clamp(_mapView.At(_mapViewport, p), Vector2.Zero, Vector2.One));
+        IssueMoveOrderWorld(ClampedMapWorld(p));
+    }
+
+    /// <summary>
+    /// Issues a map move order for the selected characters to world position <paramref name="at"/> and shows the movement marker.
+    /// </summary>
+    void IssueMoveOrderWorld(Vector3 at)
+    {
+        if (player.SelectedIds().Count == 0) return;
+
         at.Y = MathF.Max(player.Ground(at.X, at.Z), 100);
         player.Move(at, queued: false);
         _movementMarker = at;
         _movementMarkerUntil = Stopwatch.GetTimestamp() + (long)(MovementMarkerSeconds * Stopwatch.Frequency);
+    }
+
+    /// <summary>
+    /// Teleports the selected characters to map world position <paramref name="at"/> (server admins only) and centres the camera there.
+    /// </summary>
+    void TeleportSelectedTo(Vector3 at)
+    {
+        if (!player.IsServerAdmin || player.SelectedIds().Count == 0) return;
+
+        player.Say(new DebugTeleport([], at) { Tick = player.Session.CommandTick });
+        var view = player.Session.Camera.Current;
+        player.Session.Camera.Place(new Vector2(at.X, at.Z), view.Yaw, view.Pitch, view.Distance);
     }
 
     /// <summary>
@@ -1330,14 +1413,12 @@ sealed class WorldMap(PlayerInterface player)
 
         // The player's outposts: TOWN player_town_template (type 1), in the same town list, made discovered and explored (FUN_140934e10). A placed
         // town's twin is that town, drawn above with its own marker. The viewer's own faction's outposts always show regardless of tier filters.
-        int viewerFaction = snapshot.Viewer.Faction;
         for (int i = 0; i < snapshot.Outposts.Count; i++)
         {
             var outpost = snapshot.Outposts[i];
             if (outpost.Twin) continue;
 
-            bool ownFaction = viewerFaction >= 0 && outpost.Owner == viewerFaction;
-            if (!ownFaction && !ShowsOutpostTier(outpost.Level)) continue;
+            if (!IsViewersOutpost(snapshot, outpost) && !ShowsOutpostTier(outpost.Level)) continue;
 
             MapPlacePopulation? pop = null;
             if (!lazy) populations.TryGetValue((MapPlaceKind.Outpost, outpost.Number), out pop);
@@ -1454,11 +1535,8 @@ sealed class WorldMap(PlayerInterface player)
             : null;
         AddMarker(ref frame, name, group, box, colour, tooltip: tooltip, nativeTooltip: explored && lazy ? nativeTooltip : default);
 
-        if (recent)
-        {
-            var mark = GroupSize("NewDiscovered") * frame.Ui * 0.5f;
-            AddMarker(ref frame, name + "-new", "NewDiscovered", new(box.X + box.Width - mark.X / 2, box.Y - mark.Y / 2, mark.X, mark.Y), Vector4.One);
-        }
+        // The outline of a newly found place lies over the whole icon, in MyGUI's Green (FUN_14048e230, Verified).
+        if (recent) AddMarker(ref frame, name + "-new", "NewDiscovered", box, new(0, 1, 0, 1));
 
         if (frame.Level > 0 && !nest)
             AddLabel(ref frame, name + "-label", shownName, new(centre.X, box.Y + box.Height + MathF.Round(3.2f * frame.Ui)), colour);
@@ -1783,7 +1861,8 @@ sealed class WorldMap(PlayerInterface player)
         }
 
         items.Add(("MapFilterRoads", Loc.Tr("Roads"), ShowRoads, null));
-        for (int i = 0; i < OutpostTiers.Length; i++)
+        int tiers = OffersOutpostTiers(snapshot) ? OutpostTiers.Length : 0;
+        for (int i = 0; i < tiers; i++)
         {
             var (tier, group) = OutpostTiers[i];
             items.Add(("MapFilterOutpostTier" + tier, Loc.Tr("Tier {1}", tier), ShowsOutpostTier(tier), group));
@@ -1934,7 +2013,7 @@ sealed class WorldMap(PlayerInterface player)
     /// <summary>
     /// The characters of the viewer's faction that are another player's: selected by another seat of the faction
     /// (<see cref="WorldSnapshot.SeatSelections"/>), or in a squad the faction delegated to other players without the viewer
-    /// (<see cref="SquadView.Controllers"/>). Empty in a single player's game.
+    /// (<see cref="SquadView.Controllers"/>) or the viewer stepped back from as its owner. Empty in a single player's game.
     /// </summary>
     HashSet<CharacterId> OthersCharacters()
     {
@@ -1946,9 +2025,11 @@ sealed class WorldMap(PlayerInterface player)
             if (selection.Seat != seat) others.UnionWith(selection.Selected);
         }
 
+        bool owns = ClanSection.OwnsFaction(snapshot);
         foreach (var squad in snapshot.PlayerSquads)
         {
-            if (squad.Controllers is { } controllers && !controllers.Contains(seat)) others.UnionWith(squad.Members);
+            bool steppedBack = owns && squad.OwnerSteppedBack;
+            if (steppedBack || squad.Controllers is { } controllers && !controllers.Contains(seat)) others.UnionWith(squad.Members);
         }
 
         return others;
@@ -2198,6 +2279,58 @@ sealed class WorldMap(PlayerInterface player)
 
         return list;
     }
+
+    /// <summary>
+    /// Last screen-space hit rectangle of the special clickable Hub restoration badge on the world map (empty when hidden).
+    /// </summary>
+    UiRect _hubBadgeBounds;
+
+    /// <summary>
+    /// Computes the screen-space bounds of the clickable Hub restoration map badge when the Hub project is active, recording it for hit testing.
+    /// </summary>
+    internal bool TryGetHubMapBadge(UiRect imageBounds, WorldSnapshot snapshot, out UiRect badgeBounds,
+        out Simulation.Progression.ProgressionView? projects)
+    {
+        badgeBounds = default;
+        projects = player.Viewer.Projects;
+        if (projects is not { Hub: true })
+        {
+            _hubBadgeBounds = default;
+            return false;
+        }
+
+        Vector3 hubPos = default;
+        bool found = false;
+        for (int i = 0; i < snapshot.Sites.Count; i++)
+        {
+            if (snapshot.Sites[i].Id == Simulation.Progression.HubWorks.Hub)
+            {
+                hubPos = snapshot.Sites[i].Position;
+                found = true;
+                break;
+            }
+        }
+
+        if (!found)
+        {
+            _hubBadgeBounds = default;
+            return false;
+        }
+
+        var center = MapScreen2D(imageBounds, new Vector2(hubPos.X, hubPos.Z));
+        float ui = UiScale;
+        float sz = 28f * ui;
+        float offset = 15f * ui;
+        badgeBounds = new UiRect(center.X + offset - sz * 0.5f, center.Y - offset - sz * 0.5f, sz, sz);
+        _hubBadgeBounds = badgeBounds;
+        return true;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="screenPoint"/> hits the Hub restoration map badge.
+    /// </summary>
+    internal bool HitTestHubBadge(Vector2 screenPoint) =>
+        player.Viewer.Projects is { Hub: true } && _hubBadgeBounds.Width > 0f && _hubBadgeBounds.Contains(screenPoint.X, screenPoint.Y);
 
     /// <summary>
     /// Returns the custom user pin whose map icon contains <paramref name="screenPoint"/>, or null if none.

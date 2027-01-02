@@ -180,6 +180,18 @@ public sealed class InputState
     public bool IsPointerHeld(MouseButton button) => _pointerHeld[(int)button];
 
     /// <summary>
+    /// Whether a mouse button the player's bindings make <paramref name="click"/> (<see cref="InputBindings.WorldButton"/>) is physically down, also
+    /// when the interface took its press.
+    /// </summary>
+    internal bool IsClickHeld(InputBindings bindings, MouseButton click)
+    {
+        for (int i = 0; i < _pointerHeld.Length; i++)
+            if (_pointerHeld[i] && bindings.WorldButton((MouseButton)i) == click) return true;
+
+        return false;
+    }
+
+    /// <summary>
     /// Adds mouse movement since the last report.
     /// </summary>
     public void AddMouseDelta(float dx, float dy) => _pending.MouseDelta += new Vector2(dx, dy);

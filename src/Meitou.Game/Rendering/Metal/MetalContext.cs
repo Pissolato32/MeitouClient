@@ -40,15 +40,26 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
         }
 
         fragment float4 present_fragment(float4 position [[position]], constant float4& target [[buffer(1)]],
-            texture2d<float> source, sampler source_sampler)
+            constant float4& hdr [[buffer(2)]], texture2d<float> source [[texture(0)]], sampler source_sampler [[sampler(0)]])
         {
             // No flip: the engine's GL-style shaders land right side up in the backbuffer on Metal (the NDC points up as GL's
             // does), so row for row is the picture (the Vulkan path's blit flips instead - its backbuffer is upside down).
             // Divide by the drawable, not the source: on a scaled display the drawable is larger than the framebuffer the
             // scene and HUD are drawn into, and dividing by the source there showed only its top-left part. The target is the
             // picture's rectangle in the drawable (x, y, width, height): the whole drawable, or a letterboxed part of it.
+            // In HDR (Extended Linear sRGB) the backbuffer holds gamma-2.2 values up to uHdrPeak and UI in [0..1]; decode
+            // gamma 2.2 into linear light and scale SDR reference white by hdr.y (paperScale). Guard against non-finite or
+            // non-positive values so NaN never reaches an RGBA16Float drawable.
             float2 uv = (position.xy - target.xy) / target.zw;
-            return source.sample(source_sampler, uv);
+            float4 c = source.sample(source_sampler, uv);
+            if (hdr.x > 0.5)
+            {
+                bool3 valid = isfinite(c.rgb) && c.rgb > 0.0;
+                float3 rgb = select(float3(1.0), c.rgb, valid);
+                float3 lin = select(float3(0.0), pow(rgb, float3(2.2)), valid);
+                return float4(lin * hdr.y, 1.0);
+            }
+            return c;
         }
         """;
 
@@ -133,9 +144,9 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
     /// </summary>
     readonly MTLCommandQueue _queue;
     /// <summary>
-    /// The drawable's pixel format (the present pipeline's colour attachment).
+    /// The drawable's pixel format (the present pipeline's colour attachment), updated when HDR toggles.
     /// </summary>
-    readonly MTLPixelFormat _presentFormat;
+    MTLPixelFormat _presentFormat;
     /// <summary>
     /// The largest MSAA sample count the device supports (from the constructor's probe).
     /// </summary>
@@ -164,7 +175,7 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
     /// <summary>
     /// The frame's GPU timestamps (<see cref="Timestamps"/>).
     /// </summary>
-    readonly MetalTimestamps _timestamps = new();
+    readonly MetalTimestamps _timestamps;
     /// <summary>
     /// The bindless argument-buffer table behind <see cref="Bindless"/>.
     /// </summary>
@@ -267,7 +278,6 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
         this._device = device;
         this._queue = queue;
         this._presentFormat = presentFormat;
-        Meitou.Game.Rendering.Frame.DepthConvention.Reversed = false;   // Metal keeps the conventional scene depth (docs/renderer-native.md)
 
         // Metal supports 2x/4x (and 8x on some discrete Macs) for the colour and depth targets the reflection uses. Ask the
         // device rather than assuming 4: the same reflection pass must fall back cleanly on a Mac without MSAA support.
@@ -295,6 +305,7 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
         _frames = new MetalFrame[FrameRingDepth];
         for (int i = 0; i < FrameRingDepth; i++) _frames[i] = new MetalFrame(this, i);
 
+        _timestamps = new MetalTimestamps(Device);
         Shaders = new MetalShaders(Device);
         Pipelines = new MetalPipelines(Device, Shaders);
         Samplers = new MetalSamplers(Device);
@@ -545,7 +556,7 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
     public bool IsIntegrated => true;
 
     /// <summary>
-    /// The frame's timestamps (<see cref="MetalTimestamps"/>; nothing is read yet).
+    /// The frame's GPU timestamps (<see cref="MetalTimestamps"/>).
     /// </summary>
     internal MetalTimestamps Timestamps => _timestamps;
 
@@ -682,11 +693,12 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
         // A render target nothing writes as a storage image: the GPU alone touches it (the CPU reads pictures back through buffers), so it can be
         // private and stay eligible for lossless compression, which a shaderWrite or pixelFormatView usage (or, in effect, shared storage) rules out.
         bool target = desc.Use.HasFlag(TextureUse.ColourTarget) || desc.Use.HasFlag(TextureUse.DepthTarget);
-        bool memoryless = samples > 1 && desc.Use.HasFlag(TextureUse.DepthTarget) && !desc.Use.HasFlag(TextureUse.Sampled);
+        bool memoryless = samples > 1 && target && !desc.Use.HasFlag(TextureUse.Sampled)
+            && !desc.Use.HasFlag(TextureUse.TransferSrc) && !desc.Use.HasFlag(TextureUse.Storage);
         bool compressible = !memoryless && LosslessCompression && target && !desc.Use.HasFlag(TextureUse.Storage);
 
         // Unified memory: shared where the CPU writes or reads, private where the GPU alone does (a compressible target) or an external producer
-        // (MetalFX) requires it; unresolved multisampled depth lives in tile memory alone (StoreActionFor sets DontCare).
+        // (MetalFX) requires it; unresolved multisampled targets live in tile memory alone (StoreActionFor / inline resolve never store them).
         bool gpuOnly = desc.Private || compressible;
         d.StorageMode = memoryless ? MTLStorageMode.Memoryless : gpuOnly ? MTLStorageMode.Private : MTLStorageMode.Shared;
         MTLTextureUsage usage = 0;
@@ -705,9 +717,9 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
         if (needsViews) usage |= MTLTextureUsage.PixelFormatView;
 
         d.Usage = usage;
-        d.ResourceOptions = memoryless
-            ? MTLResourceOptions.ResourceStorageModeMemoryless
-            : gpuOnly ? MTLResourceOptions.ResourceStorageModePrivate : MTLResourceOptions.ResourceStorageModeShared;
+
+        // StorageMode already sets the storage bits on MTLTextureDescriptor; do not overwrite it with ResourceOptions because SharpMetal 1.1.0 maps
+        // MTLResourceOptions.ResourceStorageModeMemoryless to 0x20 (Private) instead of 0x30 (3 << 4), silently turning memoryless targets Private.
         var image = Device.NewTexture(d);
         d.Dispose();
         if (desc.Name.Length > 0) image.Label = (NSString)desc.Name;
@@ -716,16 +728,21 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
     }
 
     /// <summary>
+    /// Whether <paramref name="view"/>'s underlying texture uses <see cref="MTLStorageMode.Memoryless"/> (tile memory only; cannot be stored).
+    /// </summary>
+    internal bool IsMemoryless(GpuView view) => _views[view.Index]!.Of.Image.StorageMode == MTLStorageMode.Memoryless;
+
+    /// <summary>
     /// The store action of a render pass attachment. Always <see cref="MTLStoreAction.Store"/> but where nothing reads the result: the GI surface
-    /// target while the GI resolve is off (<see cref="StoreSurface"/>; the lit programs write it all the same) and a multisampled depth no pass
-    /// samples (cleared by its one pass and never resolved). Those stay in tile memory. A multisampled depth that is sampled is stored: the
-    /// reflection's, which its fog volume pass reads (not stored, that pass read nothing and laid no fog over the reflection).
+    /// target while the GI resolve is off (<see cref="StoreSurface"/>; the lit programs write it all the same) and any memoryless or unsampled
+    /// multisampled depth attachment (kept in tile memory alone). A multisampled depth that is sampled is stored: the reflection's, which its fog
+    /// volume pass reads (not stored, that pass read nothing and laid no fog over the reflection).
     /// </summary>
     internal MTLStoreAction StoreActionFor(GpuView view, bool depth)
     {
         var of = _views[view.Index]!.Of;
         bool unresolvedDepth = depth && of.Desc.Samples > 1 && !of.Desc.Use.HasFlag(TextureUse.Sampled);
-        if (unresolvedDepth) return MTLStoreAction.DontCare;
+        if (unresolvedDepth || of.Image.StorageMode == MTLStorageMode.Memoryless) return MTLStoreAction.DontCare;
         if (StoreAll) return MTLStoreAction.Store;
 
         bool albedo = !StoreSurface && _albedo is { } a && ReferenceEquals(of, _textures[a.Index]);
@@ -1280,9 +1297,11 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
 
         ReadLastGpuTime();
         var size = display.Window.FramebufferSize;
-        EnsureTargets(size.X, size.Y);
+        bool newBackbuffer = EnsureTargets(size.X, size.Y, out bool newPicture);
         PresentPicture = false;
         StartSlot(command);
+        if (newBackbuffer && _backbuffer is { Desc.Format: InternalFormat.Rgba16F } backbuffer) ClearTarget(backbuffer);
+        if (newPicture && _picture is { Desc.Format: InternalFormat.Rgba16F } picture) ClearTarget(picture);
         return true;
     }
 
@@ -1319,19 +1338,79 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
     }
 
     /// <summary>
-    /// The backbuffer at the window's size, the scene's depth and GI albedo at the render size, and the picture when it is stretched (re-made when
-    /// either changed).
+    /// Whether the display is presenting HDR (Extended Linear sRGB).
     /// </summary>
-    void EnsureTargets(int width, int height)
+    bool HdrActive => _display?.HdrActive ?? false;
+
+    /// <summary>
+    /// The pixel format for <see cref="_backbuffer"/> and <see cref="_picture"/>: RGBA16F in HDR to hold highlights above 1, else RGBA8.
+    /// </summary>
+    InternalFormat BackbufferFormat => HdrActive ? InternalFormat.Rgba16F : InternalFormat.Rgba8;
+
+    /// <summary>
+    /// Linear SDR reference-white scale passed to the HDR present pass (1.0 matches macOS system SDR white; manual paper white scales by
+    /// <c>HdrPaperNits / 200</c>). Set each frame by the host.
+    /// </summary>
+    public float HdrPaperScale { get; set; } = 1f;
+
+    /// <summary>
+    /// Rebuilds the present pipeline when the display layer's pixel format changed (SDR ↔ HDR). Call outside a frame after <see cref="Finish"/>.
+    /// </summary>
+    public void SyncPresentFormat()
     {
-        if (_backbuffer is not { } target || target.Desc.Width != width || target.Desc.Height != height)
+        if (_display is null) return;
+
+        var format = _display.Layer.PixelFormat;
+        if (format == _presentFormat) return;
+
+        _presentFormat = format;
+        _presentPipeline.Dispose();
+        _presentPipeline = MakePresentPipeline();
+    }
+
+    /// <summary>
+    /// Clears <paramref name="target"/> to opaque black via an empty <see cref="LoadOp.Clear"/> render pass. Apple Silicon lossless-compressed
+    /// private <see cref="InternalFormat.Rgba16F"/> textures (&gt;= 16×16) start with <c>(NaN, 0, NaN, NaN)</c>, so any alpha-blended
+    /// <see cref="LoadOp.Load"/> pass (such as the loading screen) would otherwise blend <c>0 * NaN = NaN</c> on R/B/A and leave only green.
+    /// </summary>
+    internal void ClearTarget(GpuTexture target)
+    {
+        var cmd = BeginNative("clear target");
+        cmd.BeginRendering(new RenderingDesc(new RenderTarget(target.Attachment(), LoadOp.Clear, new ClearColour(0, 0, 0, 1)),
+            default, target.Desc.Width, target.Desc.Height));
+        cmd.EndRendering();
+        EndNative(cmd);
+    }
+
+    /// <summary>
+    /// The backbuffer at the window's size, the scene's depth and GI albedo at the render size, and the picture when it is stretched (re-made when
+    /// either changed). Returns true when <see cref="_backbuffer"/> was newly allocated, and sets <paramref name="newPicture"/> when
+    /// <see cref="_picture"/> was newly allocated.
+    /// </summary>
+    bool EnsureTargets(int width, int height, out bool newPicture)
+    {
+        bool newBackbuffer = false;
+        var format = BackbufferFormat;
+        if (_backbuffer is not { } target || target.Desc.Width != width || target.Desc.Height != height || target.Desc.Format != format)
         {
-            Console.WriteLine($"metal     backbuffer {width}x{height}");
+            Console.WriteLine($"metal     backbuffer {width}x{height} ({format})");
             _backbuffer?.Dispose();
-            _backbuffer = CreateTexture(new TextureDesc(InternalFormat.Rgba8, width, height,
+            _backbuffer = CreateTexture(new TextureDesc(format, width, height,
                 Use: TextureUse.ColourTarget | TextureUse.Sampled, Name: "backbuffer"));
+            newBackbuffer = true;
         }
 
+        EnsureSceneTargets(width, height);
+        newPicture = EnsurePicture(width, height);
+        return newBackbuffer;
+    }
+
+    /// <summary>
+    /// Computes the render size for a <paramref name="width"/> x <paramref name="height"/> output and ensures <see cref="_depth"/> and
+    /// <see cref="_albedo"/> match it without touching <see cref="_backbuffer"/> or <see cref="_picture"/>.
+    /// </summary>
+    void EnsureSceneTargets(int width, int height)
+    {
         float scale = Math.Clamp(RenderScale, 0.25f, 1f);
         (SceneWidth, SceneHeight) = FixedSceneSize ?? SceneSize(width, height, scale);
 
@@ -1347,29 +1426,31 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
             _albedo = CreateTexture(new TextureDesc(InternalFormat.Rgba32Ui, SceneWidth, SceneHeight,
                 Use: TextureUse.ColourTarget | TextureUse.Sampled, Name: "gi albedo"));
         }
-
-        EnsurePicture(width, height);
     }
 
     /// <summary>
     /// The picture's own target at the render size while it is stretched to a larger backbuffer; none otherwise (the backbuffer is the picture).
+    /// Returns true when <see cref="_picture"/> was newly allocated.
     /// </summary>
-    void EnsurePicture(int width, int height)
+    bool EnsurePicture(int width, int height)
     {
         bool apart = StretchPicture && (SceneWidth != width || SceneHeight != height);
         if (!apart)
         {
             _picture?.Dispose();
             _picture = null;
-            return;
+            return false;
         }
 
-        if (_picture is { } current && current.Desc.Width == SceneWidth && current.Desc.Height == SceneHeight) return;
+        var format = BackbufferFormat;
+        if (_picture is { } current && current.Desc.Width == SceneWidth && current.Desc.Height == SceneHeight && current.Desc.Format == format)
+            return false;
 
-        Console.WriteLine($"metal     picture {SceneWidth}x{SceneHeight} stretched to {width}x{height}");
+        Console.WriteLine($"metal     picture {SceneWidth}x{SceneHeight} ({format}) stretched to {width}x{height}");
         _picture?.Dispose();
-        _picture = CreateTexture(new TextureDesc(InternalFormat.Rgba8, SceneWidth, SceneHeight,
+        _picture = CreateTexture(new TextureDesc(format, SceneWidth, SceneHeight,
             Use: TextureUse.ColourTarget | TextureUse.Sampled, Name: "picture"));
+        return true;
     }
 
     /// <summary>
@@ -1379,6 +1460,8 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
     {
         _frameNumber++;
         _slot = (_slot + 1) % FrameRingDepth;
+        bool previousCompleted = _frames[_slot].Command.NativePtr != IntPtr.Zero
+            && _frames[_slot].Command.Status == MTLCommandBufferStatus.Completed;
         ReportGpuFrame(_frames[_slot]);
         Retain_objc_retain(command.NativePtr);   // the frame pool drains at the end of this frame
         _frames[_slot].Begin(_frameNumber, command);
@@ -1390,7 +1473,7 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
             _pendingUploadBytes = 0;
         }
 
-        _timestamps.Begin(_slot, _frameNumber);
+        _timestamps.Begin(_slot, _frameNumber, previousCompleted);
     }
 
     /// <summary>
@@ -1472,15 +1555,45 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
 
         _frameNumber++;
         _slot = (_slot + 1) % FrameRingDepth;
+        bool previousCompleted = _frames[_slot].Command.NativePtr != IntPtr.Zero
+            && _frames[_slot].Command.Status == MTLCommandBufferStatus.Completed;
         var command = Queue.CommandBuffer();
         Retain_objc_retain(command.NativePtr);
         _frames[_slot].Begin(_frameNumber, command);
         _bindless.BeginFrame(_slot);
-        _timestamps.Begin(_slot, _frameNumber);
+        _timestamps.Begin(_slot, _frameNumber, previousCompleted);
     }
 
     /// <summary>
-    /// Closes the frame opened by <see cref="BeginHeadlessFrame"/> and waits for both command buffers.
+    /// Opens an offscreen frame sized to <paramref name="width"/> x <paramref name="height"/> without touching the display swapchain, backbuffer,
+    /// or stretched picture (used by tiled and supersampled screenshots; closed by <see cref="EndHeadlessFrame"/>).
+    /// </summary>
+    internal void BeginOffscreenFrame(int width, int height)
+    {
+        if (_slot >= 0 && Frame.Open) throw new InvalidOperationException("a frame is already open");
+
+        _framePool = new NSAutoreleasePool();
+        _framePoolOpen = true;
+        _frameNumber++;
+        _slot = (_slot + 1) % FrameRingDepth;
+        _frames[_slot].WaitForCompletion();
+        bool previousCompleted = _frames[_slot].Command.NativePtr != IntPtr.Zero
+            && _frames[_slot].Command.Status == MTLCommandBufferStatus.Completed;
+        ReportGpuFrame(_frames[_slot]);
+        ReleaseRetired();
+        ReleaseRetiredLevelViews();
+        ReleaseRetiredUploads();
+        ReleaseDeferred();
+        EnsureSceneTargets(width, height);
+        var command = Queue.CommandBuffer();
+        Retain_objc_retain(command.NativePtr);
+        _frames[_slot].Begin(_frameNumber, command);
+        _bindless.BeginFrame(_slot);
+        _timestamps.Begin(_slot, _frameNumber, previousCompleted);
+    }
+
+    /// <summary>
+    /// Closes the frame opened by <see cref="BeginHeadlessFrame"/> or <see cref="BeginOffscreenFrame"/> and waits for both command buffers.
     /// </summary>
     internal void EndHeadlessFrame()
     {
@@ -1497,6 +1610,12 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
         frame.ReleasePreFrame();
         if (frame.Command.Status != MTLCommandBufferStatus.Completed)
             Console.WriteLine($"metal     headless frame command failed: {frame.Command.Status} {frame.Command.Error.LocalizedDescription}");
+
+        if (_framePoolOpen)
+        {
+            _framePool.Dispose();
+            _framePoolOpen = false;
+        }
     }
 
     /// <summary>
@@ -1573,6 +1692,8 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
         encoder.SetViewport(new MTLViewport { originX = x, originY = y, width = width, height = height, znear = 0, zfar = 1 });
         var target = stackalloc float[4] { x, y, width, height };
         encoder.SetFragmentBytes((nint)target, 16, 1);
+        var hdr = stackalloc float[4] { HdrActive ? 1f : 0f, HdrPaperScale, 0f, 0f };
+        encoder.SetFragmentBytes((nint)hdr, 16, 2);
         encoder.DrawPrimitives(MTLPrimitiveType.Triangle, 0, 3);
         encoder.EndEncoding();
     }
@@ -1701,7 +1822,8 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
     MTLRenderPipelineState MakePresentPipeline()
     {
         NSError error = default;
-        var library = Device.NewLibrary((NSString)PresentMsl, new MTLCompileOptions(), ref error);
+        var compileOptions = new MTLCompileOptions { FastMathEnabled = false };
+        var library = Device.NewLibrary((NSString)PresentMsl, compileOptions, ref error);
         if (error.NativePtr != IntPtr.Zero)
             throw new InvalidOperationException($"the present pass's MSL did not compile: {error.LocalizedDescription}");
 
@@ -1780,26 +1902,31 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
         };
 
         // A cube's six faces are its type's slices, not array layers: Layers is 1 for a plain cube (CreateTexture sets
-        // ArrayLength 1), and GpuTexture.View asks for all six slices.
-        int layers = 1;
-        var texture = CreateTexture(new TextureDesc(format, 1, 1, Layers: layers, Kind: slot == 2 ? TextureKind.Cube : TextureKind.Texture2D,
+        // ArrayLength 1), and GpuTexture.View asks for all six slices. Match StandInTextures for 2D, 2DArray and Cube.
+        var kind = slot == 2 ? TextureKind.Cube : slot == 1 ? TextureKind.Texture2DArray : TextureKind.Texture2D;
+        var texture = CreateTexture(new TextureDesc(format, 1, 1, Layers: 1, Kind: kind,
             Use: TextureUse.Sampled | TextureUse.TransferDst, Name: "dummy texture"));
 
         // Shared storage: the CPU writes the texel where it is (a blit would need a command buffer of its own).
+        // Use the slice overload across every slice (6 cube faces, 1 for 2D/2DArray) so Metal validation accepts non-2D textures.
         var image = _textures[texture.Index]!.Image;
         var region = new MTLRegion { origin = new MTLOrigin(), size = new MTLSize { width = 1, height = 1, depth = 1 } };
+        ulong slices = slot == 2 ? 6ul : 1ul;
 
         if (sampler.Depth)
         {
             float one = 1f;
-            image.ReplaceRegion(region, 0, (nint)(&one), 4);
+            for (ulong slice = 0; slice < slices; slice++) image.ReplaceRegion(region, 0, slice, (nint)(&one), 4, 0);
         }
         else
         {
             // The texel value is the R component (the other channels come from the format): 0, as GL's default texture is (0, 0, 0, 1).
             Span<byte> texel = [0, 0, 0, 255];
             if (sampler.SampledKind is ScalarKind.UInt or ScalarKind.Int) texel = new byte[4];
-            fixed (byte* p = texel) image.ReplaceRegion(region, 0, (nint)p, 4);
+            fixed (byte* p = texel)
+            {
+                for (ulong slice = 0; slice < slices; slice++) image.ReplaceRegion(region, 0, slice, (nint)p, 4, 0);
+            }
         }
 
         var view = texture.View();
@@ -2208,9 +2335,18 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
 
     /// <summary>
     /// A texture's level 0 as RGBA bytes, read back through a blit (a texture is not CPU-mappable, even in shared storage): the
-    /// display's and tests' picture check. Rows in the texture's own order.
+    /// display's and tests' picture check. Rows in the texture's own order; an RGBA16F HDR target is clamped to [0, 1] and quantized to 8-bit UNORM.
     /// </summary>
-    public byte[] Readback(GpuTexture texture) => Readback(texture, 4);
+    public byte[] Readback(GpuTexture texture)
+    {
+        if (texture.Desc.Format == InternalFormat.Rgba16F)
+        {
+            byte[] raw = Readback(texture, 8);
+            return Rendering.Frame.FramebufferCapture.ConvertHalfRgba(MemoryMarshal.Cast<byte, Half>(raw));
+        }
+
+        return Readback(texture, 4);
+    }
 
     /// <summary>
     /// Closes the frame's autorelease pool and releases the blit and clear pipelines, every retired and deferred resource, the bindless table,
@@ -2236,6 +2372,7 @@ public sealed unsafe class MetalContext : IGpuContext, IDisposable
         ReleaseRetiredUploads(force: true);
         ReleaseDeferred(force: true);
         _bindless.Dispose();
+        _timestamps.Dispose();
         foreach (var t in _dummyTextures) t.Dispose();
 
         _dummyTextures.Clear();

@@ -192,23 +192,24 @@ sealed class BuildingSelection(PlayerInterface player)
     /// </summary>
     internal Vector3? SelectHouse(string instance, Vector3 position)
     {
-        if (player.Session.CurrentSnapshot.Buildings.FirstOrDefault(s => s.Id == instance) is { } site)
-        {
-            var selected = SiteBuilding(site);
-            SetBuilding(selected);
-            return selected.Position;
-        }
+        if (HouseAt(instance, position) is not { } selected) return null;
 
-        if (player.Build.Services is { } host
+        SetBuilding(selected);
+        return selected.Position;
+    }
+
+    /// <summary>
+    /// The player site or level-data house <paramref name="instance"/> standing near <paramref name="position"/>; null when neither is there.
+    /// </summary>
+    SelectedBuilding? HouseAt(string instance, Vector3 position)
+    {
+        if (player.Session.CurrentSnapshot.Buildings.FirstOrDefault(s => s.Id == instance) is { } site) return SiteBuilding(site);
+
+        return player.Build.Services is { } host
             && host.Placement.StaticPlacementsAround(new Vector2(position.X, position.Z), HouseReach)
-                .FirstOrDefault(p => p.Key == instance) is { } placement)
-        {
-            var selected = LevelBuilding(host, placement);
-            SetBuilding(selected);
-            return selected.Position;
-        }
-
-        return null;
+                .FirstOrDefault(p => p.Key == instance) is { } placement
+            ? LevelBuilding(host, placement)
+            : null;
     }
 
     #endregion
@@ -222,7 +223,8 @@ sealed class BuildingSelection(PlayerInterface player)
     const float HouseReach = 400;
 
     /// <summary>
-    /// The nearest building under the pixel, a site of the player's or a level-data one, when the ray meets it before the ground.
+    /// The nearest building under the pixel, a site of the player's or a level-data one, when the ray meets it before the ground. A door's leaf
+    /// met before any of them ends the look, as in the original (docs/game/ui-input.md "Building picking and selection"); Meitou takes its house.
     /// </summary>
     internal SelectedBuilding? PickBuilding(Vector2 pixel) => PickBuildingAt(pixel)?.Building;
 
@@ -232,7 +234,10 @@ sealed class BuildingSelection(PlayerInterface player)
     internal (SelectedBuilding Building, float T)? PickBuildingAt(Vector2 pixel)
     {
         if (player.Ray(pixel) is not { } ray) return null;
-        if (PickFurnitureAt(pixel) is { } furniture) return furniture;
+
+        var door = player.Furniture.PickDoorAt(pixel);
+        float leaf = door?.T ?? float.MaxValue;
+        if (PickFurnitureAt(pixel) is { } furniture && furniture.T <= leaf) return furniture;
 
         var (limit, terrain) = player.Picking.PickReach(ray.Origin, ray.Direction);
         float bestT = limit;
@@ -257,7 +262,7 @@ sealed class BuildingSelection(PlayerInterface player)
                 float? hit = candidate.Plot
                     ? WorldPicking.PlotT(ray, hull, terrain)
                     : player.Picking.BuildingRayT(ray, hull, candidate.Footprint.YMin, candidate.Footprint.YMax,
-                        b.BuildingId, b.Position, y, b.Rotation);
+                        b.BuildingId, b.Position, y, b.Rotation, host.Placement.LevelDestroyed(b));
                 if (hit is not { } t || t >= bestT) continue;
 
                 bestT = t;
@@ -277,6 +282,9 @@ sealed class BuildingSelection(PlayerInterface player)
 
         if (player.Furniture.PickRockAt(pixel) is { } rock && rock.T < bestT)
             (best, bestT) = (player.Furniture.RockBuilding(rock.Rock), rock.T);
+
+        if (leaf < bestT && door is { } shut && HouseAt(shut.Pick.Door.Building, shut.Pick.Door.Origin) is { } house)
+            (best, bestT) = (house, leaf);
 
         return best is { } found ? (found, bestT) : null;
     }
@@ -384,6 +392,64 @@ sealed class BuildingSelection(PlayerInterface player)
     }
 
     /// <summary>
+    /// The camp piece selected when it is laid round a home in the viewer's own town (one a code mod gave it, docs/modding.md "Town claims"), so
+    /// that Dismantle clears that camp; null for anything else.
+    /// </summary>
+    Simulation.Construction.BuildingSnapshot? OwnCamp(SelectedBuilding focus)
+    {
+        if (focus.Placement is not null || player.Viewer.Faction < 0) return null;
+
+        foreach (var piece in player.Session.CurrentSnapshot.NestBuildings)
+            if (piece.CampTown.Site >= 0 && piece.Owner == player.Viewer.Faction
+                && (IsSiteOf(piece, focus.Instance) || IsSeatOf(piece, focus.Instance)))
+                return piece;
+
+        return null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="fixture"/> is the seat that camp piece <paramref name="piece"/> is.
+    /// </summary>
+    static bool IsSeatOf(Simulation.Construction.BuildingSnapshot piece, string fixture) =>
+        fixture.StartsWith(piece.Id, StringComparison.Ordinal) && fixture == Simulation.Locks.FixtureRegistry.CampSeatId(piece.Id);
+
+    /// <summary>
+    /// A piece of the camp laid round the selected house in the viewer's own town (<see cref="OwnCamp"/>), so that the house's panel has Clear camp:
+    /// a ruin's walls stand in the way of a click on the camp in it. Null for a house without one.
+    /// </summary>
+    Simulation.Construction.BuildingSnapshot? CampRound(SelectedBuilding focus)
+    {
+        if (focus.Placement is not null || player.Viewer.Faction < 0) return null;
+
+        string? round = null;
+        int town = -1;
+        foreach (var piece in player.Session.CurrentSnapshot.NestBuildings)
+        {
+            if (piece.CampTown.Site < 0 || piece.Owner != player.Viewer.Faction) continue;
+
+            if (piece.CampTown.Site != town)
+                round = Simulation.Population.PopulationSystem.HomeCampPrefix(town = piece.CampTown.Site, focus.Instance);
+
+            // A house moved in the level editor has another key than the ids of its camp name; the pieces standing on it name it as their parent.
+            if (piece.Parent == focus.Instance || piece.Id.StartsWith(round!, StringComparison.Ordinal)) return piece;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Dismantle pressed on a camp piece of the viewer's town, or Clear camp on the house it is laid round: asked first, since the whole camp round
+    /// that home goes, a selected piece of it with the selection.
+    /// </summary>
+    void DismantleCamp(string title, string piece) =>
+        player.Confirm(title, "This removes the whole camp here: fire, seats, beds and trash.\nDo you want to continue?",
+            () =>
+            {
+                player.Say(new Simulation.Construction.ConfirmDismantle(piece) { Tick = player.Session.CommandTick });
+                if (Selected is { } selected && OwnCamp(selected) is not null) SetBuilding(null);
+            });
+
+    /// <summary>
     /// The owner the name bar shows for <paramref name="faction"/> in <paramref name="town"/> (<see cref="PlayerInterface.OwnerName"/>).
     /// </summary>
     string? OwnerOf(int faction, Simulation.Locks.FixtureTown town) =>
@@ -402,7 +468,7 @@ sealed class BuildingSelection(PlayerInterface player)
             ? player.Picking.BuildingRayT(ray, footprint.Place(camp.Position, yaw), footprint.YMin, footprint.YMax, camp.Record, camp.Position,
                 camp.Position.Y, yaw)
             : host.Placement.Plot(camp.Record) is { } plot
-                ? WorldPicking.PlotT(ray, plot.Place(camp.Position, yaw), ground < float.MaxValue ? ground : null)
+                ? WorldPicking.BareT(ray, plot, camp.Position, yaw, ground < float.MaxValue ? ground : null, built: false)
                 : null;
         if (t is not { } hit || hit >= ground || player.Obscured(ray, hit)) return null;
 
@@ -430,7 +496,7 @@ sealed class BuildingSelection(PlayerInterface player)
         }
         else if (host.Placement.Plot(piece.RecordId) is { } plot)
         {
-            rayT = WorldPicking.PlotT(ray, plot.Place(piece.Position, piece.Rotation), terrain, piece.Outside ? null : piece.Position.Y);
+            rayT = WorldPicking.BareT(ray, plot, piece.Position, piece.Rotation, terrain, built: !piece.Outside);
         }
         else
         {
@@ -509,7 +575,8 @@ sealed class BuildingSelection(PlayerInterface player)
     /// Whether the fixture <paramref name="fixture"/> belongs to the player's <paramref name="site"/>: its bed (<c>&lt;site&gt;@bed0</c>) or its own
     /// lock (a cage or safe, the site's id).
     /// </summary>
-    static bool IsSiteOf(Simulation.Construction.BuildingSnapshot site, string fixture) => fixture == site.Id + "@bed0" || fixture == site.Id;
+    static bool IsSiteOf(Simulation.Construction.BuildingSnapshot site, string fixture) =>
+        fixture.StartsWith(site.Id, StringComparison.Ordinal) && fixture.AsSpan(site.Id.Length) is "" or "@bed0";
 
     /// <summary>
     /// Whether a site met behind a level building's hit stands inside that building and the view shows it there (furniture in a bought house): the
@@ -592,7 +659,7 @@ sealed class BuildingSelection(PlayerInterface player)
         // Opens the counter's management/trade menu (in singleplayer for townsfolk sales and custom prices, and in multiplayer for player trading).
         if (site is not null && player.Build.IsPlayerShopCounter(site))
             stats.Add(new("", Loc.Tr("Trade"), Action: "meitou:building-shop", ButtonWidth: 0.5f));
-        if (playerSite && ShopSignPicker.SpotOf(snapshot, focus.Instance) is not null)
+        if (playerSite && ShopSignPicker.SpotOf(player, focus.Instance) is not null)
             stats.Add(new("", Loc.Tr("Shop sign"), Tooltip: SignTip, Action: "meitou:building-sign", ButtonWidth: 0.5f));
         if (playerSite && site is { Complete: true } && player.UiMode == Data.Ui.UiMode.Meitou) AddPriorityLines(focus, stats);
         var header = HeaderLine(site, detail, rock, mine, inspected, worldInfo.Name, worldInfo.Owner);
@@ -639,8 +706,12 @@ sealed class BuildingSelection(PlayerInterface player)
         // and bought town-built houses still get Meitou's Rename button.
         if (playerSite && site is { LevelPlacement: null, TownBuilt: false })
             AddConstructionButtons(site, state);
+        else if (site is null && OwnCamp(focus) is not null) state.Add(DismantleButton());
         else if (playerSite && site is not null || focus.SiteId is null && detail is { Owned: true, Bed: null, Lock: null })
             state.Add(RenameButton());
+
+        if (CampRound(focus) is not null)
+            state.Add(new("", Loc.Tr("Clear camp"), ValueColour: PlayerInterface.BadBrightColour, Action: "meitou:building-clear-camp"));
         return inspected;
     }
 
@@ -1019,12 +1090,18 @@ sealed class BuildingSelection(PlayerInterface player)
         new("", Loc.Tr("Rename"), ValueColour: PlayerInterface.MainColour, Tooltip: RenameTip, Action: RenameAction);
 
     /// <summary>
+    /// The Dismantle button (Building slot 117).
+    /// </summary>
+    static PlayerInterface.HudLine DismantleButton() =>
+        new("", Loc.Tr("Dismantle"), ValueColour: PlayerInterface.BadBrightColour, Action: "meitou:building-dismantle");
+
+    /// <summary>
     /// The construction buttons of a site of the player's faction without a level placement: Dismantle, Rename (Meitou), and while unfinished PAUSE
     /// CONSTRUCTION (or its [PAUSED] caption).
     /// </summary>
     static void AddConstructionButtons(Simulation.Construction.BuildingSnapshot site, List<PlayerInterface.HudLine> state)
     {
-        state.Add(new("", Loc.Tr("Dismantle"), ValueColour: PlayerInterface.BadBrightColour, Action: "meitou:building-dismantle"));
+        state.Add(DismantleButton());
         state.Add(RenameButton());
         if (site.Complete) return;
 
@@ -1327,11 +1404,8 @@ sealed class BuildingSelection(PlayerInterface player)
         if (site is { Complete: true } && player.Production.Machine(site.Id) is { Wind: { Rated: > 0 } wind, Power: { } power })
         {
             string windTip = Loc.Tr("The current amount of wind.");
-            if (wind.Range is { } range)
-            {
-                windTip += "\n" + Loc.Tr("Operating wind speed is between {1,num=fix,p=2} mph and {2,num=fix,p=2} mph.",
-                    range.Min * ProductionWindows.MphPerUnit, range.Max * ProductionWindows.MphPerUnit);
-            }
+
+            if (wind.Range is { } range) windTip += "\n" + WindUnits.Range(range.Min, range.Max, player.SpeedUnit);
 
             var windShare = ((int)(wind.Share * 100)).ToString(CultureInfo.InvariantCulture) + "%";
             rows.Add(new(Loc.Tr("Wind"), wind.Share, 0, 0, windShare, "", false, windTip));
@@ -1535,6 +1609,18 @@ sealed class BuildingSelection(PlayerInterface player)
             player.InterfaceSounds.Sound("General_Click");
             player.Confirm(focus.Name, Loc.Tr("Do you want to buy this building for c.{1,num}?", price),
                 () => player.Say(new Simulation.Locks.BuyBuilding(instance, price) { Tick = player.Session.CommandTick }), yes: "Yes", cancel: "No");
+            return;
+        }
+
+        if (action == "building-dismantle" && OwnCamp(focus) is { } camp)
+        {
+            DismantleCamp("Dismantle", camp.Id);
+            return;
+        }
+
+        if (action == "building-clear-camp")
+        {
+            if (CampRound(focus) is { } round) DismantleCamp("Clear camp", round.Id);
             return;
         }
 

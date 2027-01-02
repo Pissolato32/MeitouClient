@@ -133,19 +133,38 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
         DisposeLampShadows();
         Hiz?.Dispose();
         _occlusion.Dispose();
+        DisposePasses();
+        _flowTexture?.Dispose();
+        _perturbationTexture?.Dispose();
+    }
+
+    /// <summary>
+    /// Releases the fullscreen passes, including those created on the first frame that needs them.
+    /// </summary>
+    void DisposePasses()
+    {
         foreach (var p in new FullscreenProgram[] { _luminancePass, _adaptPass, _compositePass, _fxaaPass, _hazePass,
                 _velocityPass, _cloudMotionPass, _taaPass, _fogPass, _particleDepthPass, _particleSoftDepthPass, _particleCompositePass,
                 _particleCoveragePass }) p.P.Dispose();
+
         _smaaPasses.Dispose();
         _smaaLookup.Dispose();
+        _contactPass?.P.Dispose();
+
         foreach (var pass in _giResolvePasses) pass?.P.Dispose();
+
+        if (_giDenoiseProgram is { } denoise)
+        {
+            Gpu.Pipelines.Forget(denoise);
+            Gpu.Shaders.Dispose(denoise);
+        }
+
         _giApplyPass?.P.Dispose();
         _linearMergePass?.P.Dispose();
         _linearLight?.Dispose();
         _groundSidePass?.Dispose();
         _aoApplyPass?.P.Dispose();
-        _flowTexture?.Dispose();
-        _perturbationTexture?.Dispose();
+        _cloudCompositePass?.P.Dispose();
     }
 
     #endregion
@@ -199,10 +218,23 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
     /// </summary>
     readonly FogPass _fogPass;
     /// <summary>
+    /// The volumetric clouds over distant opaque geometry pass (<see cref="RunCloudComposite"/>), made on first use.
+    /// </summary>
+    CloudCompositePass? _cloudCompositePass;
+    /// <summary>
     /// The GI resolve passes, each made the first time the GI resolve runs with it, by gihybrid's parts: bit 0 relocated probes, bit 1 the radiance
     /// cache.
     /// </summary>
     readonly GiResolvePass?[] _giResolvePasses = new GiResolvePass?[4];
+    /// <summary>
+    /// The GI resolve's compute edge-preserving à-trous denoise program and pipeline for hybrid radiance cache output, made on first use.
+    /// </summary>
+    GpuProgram? _giDenoiseProgram;
+
+    /// <summary>
+    /// See <see cref="_giDenoiseProgram"/>.
+    /// </summary>
+    GpuComputePipeline _giDenoisePipeline;
     /// <summary>
     /// The GI resolve's upsample pass, made with the first resolve pass.
     /// </summary>
@@ -325,8 +357,8 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
         /// <c>uToneMix</c>, <c>uGrade</c>, <c>uSaturation</c>, <c>uContrast</c>, <c>uNight</c>, <c>uBalance</c>, <c>uBloomStrength</c>,
         /// <c>uHdrPeak</c>, <c>uUseFire</c>, <c>uFireOffset</c>.
         /// </summary>
-        public readonly UniformHandle Auto, Exposure, UseAo, Dither, SceneSize, Sharpen, Tone, ToneMix, Grade, Saturation, Contrast, Night, Balance,
-            BloomStrength, HdrPeak, UseFire, FireOffset;
+        public readonly UniformHandle Auto, Exposure, UseAo, Dither, SceneSize, Sharpen, Tone, ToneMix, ToneCurve, Grade, Saturation, Contrast,
+            GradeCurve, Night, Balance, BloomStrength, HdrPeak, UseFire, FireOffset;
         /// <summary>
         /// The program's uniforms <c>uFilterR</c>, <c>uFilterG</c>, <c>uFilterB</c>, <c>uFilterContrast</c>, <c>uVignette</c>, <c>uGrain</c>.
         /// </summary>
@@ -340,8 +372,8 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
             (SceneSize, Sharpen) = (P.Uniform("uSceneSize"), P.Uniform("uSharpen"));
             (Auto, Exposure, UseAo, Dither) = (P.Uniform("uAuto"), P.Uniform("uExposure"), P.Uniform("uUseAo"), P.Uniform("uDither"));
             HdrPeak = P.Uniform("uHdrPeak");
-            (Tone, ToneMix, Grade, Saturation, Contrast) = (P.Uniform("uTone"), P.Uniform("uToneMix"), P.Uniform("uGrade"), P.Uniform("uSaturation"),
-                P.Uniform("uContrast"));
+            (Tone, ToneMix, ToneCurve, Grade, Saturation, Contrast, GradeCurve) = (P.Uniform("uTone"), P.Uniform("uToneMix"), P.Uniform("uToneCurve"),
+                P.Uniform("uGrade"), P.Uniform("uSaturation"), P.Uniform("uContrast"), P.Uniform("uGradeCurve"));
             (Night, Balance) = (P.Uniform("uNight"), P.Uniform("uBalance"));
             (Bloom, BloomStrength) = (P.Sampler("uBloom"), P.Uniform("uBloomStrength"));
             (Fire, UseFire, FireOffset) = (P.Sampler("uFire"), P.Uniform("uUseFire"), P.Uniform("uFireOffset"));
@@ -551,6 +583,30 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
     ContactPass? _contactPass;
 
     /// <summary>
+    /// Volumetric clouds composited over distant opaque geometry that pierces or rises above the cloud slab (<see cref="PostProcessShaders.CloudComposite"/>).
+    /// </summary>
+    sealed class CloudCompositePass : FullscreenProgram
+    {
+        /// <summary>
+        /// The program's samplers <c>uNearDepth</c>, <c>uClouds</c>.
+        /// </summary>
+        public readonly SamplerSlot NearDepth, Clouds;
+        /// <summary>
+        /// The program's uniforms <c>uNearPlanes</c>, <c>uTan</c>, <c>uRight</c>, <c>uUp</c>, <c>uBack</c>, <c>uEye</c>, <c>uCloudSlab</c>.
+        /// </summary>
+        public readonly UniformHandle NearPlanes, Tan, Right, Up, Back, Eye, CloudSlab;
+        /// <summary>
+        /// Compiles the program and resolves its handles.
+        /// </summary>
+        public CloudCompositePass(GpuContext gpu) : base(gpu, PostProcessShaders.CloudComposite, "post cloud composite")
+        {
+            (NearDepth, Clouds) = (P.Sampler("uNearDepth"), P.Sampler("uClouds"));
+            (NearPlanes, Tan, Right, Up, Back, Eye, CloudSlab) = (P.Uniform("uNearPlanes"), P.Uniform("uTan"),
+                P.Uniform("uRight"), P.Uniform("uUp"), P.Uniform("uBack"), P.Uniform("uEye"), P.Uniform("uCloudSlab"));
+        }
+    }
+
+    /// <summary>
     /// The placed fog volumes in one full-screen pass over the scene (<see cref="PostProcessShaders.FogVolumes"/>).
     /// </summary>
     sealed class FogPass : FullscreenProgram
@@ -635,9 +691,9 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
     sealed class GiApplyPass : GiPass
     {
         /// <summary>
-        /// The program's samplers <c>uLow</c> and <c>uLowSky</c>.
+        /// The program's samplers <c>uLow</c>, <c>uLowSky</c> and <c>uLowNormal</c>.
         /// </summary>
-        public readonly SamplerSlot Low, LowSky;
+        public readonly SamplerSlot Low, LowSky, LowNormal;
         /// <summary>
         /// The program's uniform <c>uLowSize</c>.
         /// </summary>
@@ -646,7 +702,7 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
         /// Compiles the program and resolves its handles.
         /// </summary>
         public GiApplyPass(GpuContext gpu) : base(gpu, Gi.GiResolveShaders.Apply, "post gi apply") =>
-            (Low, LowSky, LowSize) = (P.Sampler("uLow"), P.Sampler("uLowSky"), P.Uniform("uLowSize"));
+            (Low, LowSky, LowNormal, LowSize) = (P.Sampler("uLow"), P.Sampler("uLowSky"), P.Sampler("uLowNormal"), P.Uniform("uLowSize"));
     }
 
     /// <summary>
@@ -811,7 +867,7 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
                 _ldr, _ldrFxaa, _smaaEdges, _smaaWeights, _luminance, _adaptA, _adaptB, _lowTargets[0].Accum, _lowTargets[0].Depth,
                 _lowTargets[0].Soft, _lowTargets[0].AccumFar, _lowTargets[0].DepthFar, _lowTargets[0].SoftFar, _lowTargets[1].Accum,
                 _lowTargets[1].Depth, _lowTargets[1].Soft, _lowTargets[1].AccumFar, _lowTargets[1].DepthFar, _lowTargets[1].SoftFar, _softDepth,
-                _fogRate.Distance, _fogRate.Image, _fogRate.Neutral, _giAlbedo, _giLow, _giLowSky, _ssrLowSky, _shafts.Injected, _shafts.Light,
+                _fogRate.Distance, _fogRate.Image, _fogRate.Neutral, _giAlbedo, _giLow, _giLowScratch, _giLowSky, _giLowNormal, _ssrLowSky, _shafts.Injected, _shafts.Light,
                 _shafts.Scatter, _shafts.Raw, _shafts.History, _gtaoPacked, _gtaoGuideTarget, _terrainResolve, _terrainReliefA, _terrainReliefB, _lampLost, _ssrHit,
                 _ssrLow, _tracedTerm, _tracedMask, _tracedScratch, _lampScratch, _lampFiltered, _lampTotal, _lampTotal1, _characterVisibility,
                 _modNormals }
@@ -830,7 +886,7 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
         _gtaoPacked = _gtaoGuideTarget = _terrainResolve = _terrainReliefA = _terrainReliefB = null;
         _ldr = _ldrFxaa = _smaaEdges = _smaaWeights = _luminance = _adaptA = _adaptB = null;
         foreach (var l in _lowTargets) l.Accum = l.Depth = l.Soft = l.AccumFar = l.DepthFar = l.SoftFar = null;
-        _giAlbedo = _giLow = _giLowSky = _ssrLowSky = _softDepth = _modNormals = null;
+        _giAlbedo = _giLow = _giLowScratch = _giLowSky = _giLowNormal = _ssrLowSky = _softDepth = _modNormals = null;
         _tracedTerm = _tracedMask = _tracedScratch = _lampScratch = _lampFiltered = _lampTotal = _lampTotal1 = null;
         _lampLost = _ssrHit = _ssrLow = null;
         _characterVisibility = null;
@@ -1488,10 +1544,12 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
         c.P.Set(c.Dither, o.Dither ? 1 : 0);
         c.P.Set(c.Tone, (int)o.ToneMapUsed);
         c.P.Set(c.ToneMix, Math.Clamp(o.ToneMix, 0, 1));
+        c.P.Set(c.ToneCurve, Math.Clamp(o.ToneToe, 0, 1), Math.Clamp(o.ToneSlope, 0.05f, 4f), Math.Clamp(o.ToneShoulder, 0, 1));
         c.P.Set(c.HdrPeak, o.HdrPeak);
         c.P.Set(c.Grade, o.GradeUsed ? 1 : 0);
-        c.P.Set(c.Saturation, PostOptions.Saturation);
-        c.P.Set(c.Contrast, PostOptions.Contrast);
+        c.P.Set(c.Saturation, Math.Clamp(o.GradeSaturation, 0, 2));
+        c.P.Set(c.Contrast, Math.Clamp(o.GradeContrast, 0.5f, 2));
+        c.P.Set(c.GradeCurve, Math.Clamp(o.GradeShadows, -0.5f, 0.5f), Math.Clamp(o.GradeHighlights, -0.5f, 0.5f));
         c.P.Set(c.Night, auto ? Math.Clamp(o.NightGradeAmount, 0, 1) : 0f);
         c.P.Set(c.Balance, o.Balance);
         Bind(c.P, c.Bloom, bloom);
@@ -2360,7 +2418,7 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
     /// <summary>
     /// The pass pipelines made so far, by program, colour and depth format and state.
     /// </summary>
-    readonly Dictionary<(LegacyProgram, InternalFormat, InternalFormat, InternalFormat, DrawState), GpuPipeline> _pipelines = [];
+    readonly Dictionary<(LegacyProgram, InternalFormat, InternalFormat, InternalFormat, InternalFormat, DrawState), GpuPipeline> _pipelines = [];
 
     /// <summary>
     /// The open native segment of the chain (one is begun when none is open: VkGl's pass ends, a full barrier is placed).
@@ -2390,6 +2448,13 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
     /// </summary>
     internal void DrawBoth(LegacyProgram p, Target2D first, Target2D second) => DrawPass(p, first.Attachment, first.Format, default,
         InternalFormat.None, first.Width, first.Height, first.Width, first.Height, null, second.Attachment, second.Format);
+
+    /// <summary>
+    /// As <see cref="DrawBoth"/> into three colour attachments (locations 0, 1 and 2, of the same size) at once.
+    /// </summary>
+    internal void DrawThree(LegacyProgram p, Target2D first, Target2D second, Target2D third) => DrawPass(p, first.Attachment, first.Format, default,
+        InternalFormat.None, first.Width, first.Height, first.Width, first.Height, null, second.Attachment, second.Format, third.Attachment,
+        third.Format);
 
     /// <summary>
     /// As <see cref="Draw(LegacyProgram, Target2D)"/> into <paramref name="colour"/>, with a viewport and an optional state.
@@ -2426,21 +2491,22 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
     /// </summary>
     void DrawPass(LegacyProgram p, RenderTarget colour, InternalFormat format, RenderTarget depth, InternalFormat depthFormat, int targetWidth,
         int targetHeight, int viewportWidth, int viewportHeight, DrawState? state, RenderTarget extra = default,
-        InternalFormat extraFormat = InternalFormat.None)
+        InternalFormat extraFormat = InternalFormat.None, RenderTarget extra2 = default, InternalFormat extra2Format = InternalFormat.None)
     {
         var cmd = Segment();
         cmd.BeginLabel(p.Name);   // each pass its own range in a GPU trace (the segment is "post")
-        cmd.BeginRendering(new RenderingDesc(colour, depth, targetWidth, targetHeight, Extra: extra));
+        cmd.BeginRendering(new RenderingDesc(colour, depth, targetWidth, targetHeight, Extra: extra, Extra2: extra2));
         var s = state ?? PassState;
         cmd.SetViewport(new PixelViewport(0, 0, viewportWidth, viewportHeight, 0, 1));
         cmd.SetScissor(new PixelRect(0, 0, (uint)targetWidth, (uint)targetHeight));
         cmd.SetRaster(s.Cull, s.Front);
         cmd.SetDepth(s.DepthTest, s.DepthWrite, s.Compare);
         cmd.SetDepthBias(s.BiasEnable, s.BiasConstant, s.BiasSlope);
-        if (!_pipelines.TryGetValue((p, format, depthFormat, extraFormat, s), out var pipeline))
+        if (!_pipelines.TryGetValue((p, format, depthFormat, extraFormat, extra2Format, s), out var pipeline))
         {
-            _pipelines[(p, format, depthFormat, extraFormat, s)] = pipeline = Gpu.Pipelines.Get(s.Pipeline(p.Program, p.VertexLayout([]),
-                PrimitiveType.Triangles, new AttachmentFormats(format, depthFormat, Extra: extraFormat), p.Name));
+            _pipelines[(p, format, depthFormat, extraFormat, extra2Format, s)] = pipeline = Gpu.Pipelines.Get(s.Pipeline(p.Program,
+                p.VertexLayout([]), PrimitiveType.Triangles,
+                new AttachmentFormats(format, depthFormat, Extra: extraFormat, Extra2: extra2Format), p.Name));
         }
         cmd.BindPipeline(pipeline);
         p.Flush(cmd);
@@ -2455,9 +2521,9 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
     /// </summary>
     internal void WarmPass(LegacyProgram p, InternalFormat format, DrawState state)
     {
-        if (_pipelines.ContainsKey((p, format, InternalFormat.None, InternalFormat.None, state))) return;
+        if (_pipelines.ContainsKey((p, format, InternalFormat.None, InternalFormat.None, InternalFormat.None, state))) return;
 
-        _pipelines[(p, format, InternalFormat.None, InternalFormat.None, state)] = Gpu.Pipelines.Get(
+        _pipelines[(p, format, InternalFormat.None, InternalFormat.None, InternalFormat.None, state)] = Gpu.Pipelines.Get(
             state.Pipeline(p.Program, p.VertexLayout([]), PrimitiveType.Triangles, new AttachmentFormats(format, InternalFormat.None), p.Name));
     }
 
@@ -2479,6 +2545,32 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
     /// </summary>
     internal static readonly DrawState FogState = PassState with { Blend = new BlendState(true, BlendingFactor.One, BlendingFactor.SrcAlpha),
         ColourMask = DrawState.Rgb };
+
+    /// <summary>
+    /// Composites this frame's volumetric clouds in front of distant opaque geometry that pierces or rises above the cloud slab (such as the Ashlands
+    /// space elevator), before the light shafts and placed fog volumes.
+    /// </summary>
+    public void RunCloudComposite(CloudVolume? clouds)
+    {
+        if (clouds is not { } c || c.Image.IsNull || _sceneColour is null || !_haveScene) return;
+
+        var p = _cloudCompositePass ??= new CloudCompositePass(Gpu);
+        Bind(p.P, p.NearDepth, _sceneDepth);
+        p.P.Bind(p.Clouds, c.Image);
+        p.P.Set(p.NearPlanes, _planes.X, _planes.Y);
+        float tanY = MathF.Tan(_fovNow * 0.5f);
+        p.P.Set(p.Tan, ViewWindow.Tan(tanY * _aspectNow, tanY));
+        var r = _viewRotation;
+        p.P.Set(p.Right, r.M11, r.M21, r.M31);
+        p.P.Set(p.Up, r.M12, r.M22, r.M32);
+        p.P.Set(p.Back, ViewWindow.BackFor(r, _fovNow, _aspectNow));
+        p.P.Set(p.Eye, _eyeNow);
+        p.P.Set(p.CloudSlab, c.Bottom, c.Top, c.Coverage, 0f);
+        p.P.ApplyGlobals();
+        Draw(p.P, _sceneColour.Attachment, _sceneColour.Format, _width, _height, _width, _height, FogState);
+        Stamp("clouds");
+        CloseSegment();
+    }
 
     /// <summary>
     /// The placed fog volumes (docs/formats/fogfeatures.md), in one full-screen pass over the finished scene: after the opaque geometry, the water
@@ -2769,7 +2861,7 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
     /// <summary>
     /// The GI resolve (docs/render-gi.md "Resolve"): the lit fragments' albedo, the probes' light at 1/giDivisor of the render size.
     /// </summary>
-    Target2D? _giAlbedo, _giLow, _giLowSky;
+    Target2D? _giAlbedo, _giLow, _giLowScratch, _giLowSky, _giLowNormal;
     /// <summary>
     /// The divisor the GI targets were made for.
     /// </summary>
@@ -2825,6 +2917,18 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
     internal Gi.GiCache? GiCache { get; set; }
 
     /// <summary>
+    /// This frame's traced sun map lookup once <c>TracedSunVolume</c> has run, else null.
+    /// </summary>
+    internal Shadows.ShadowPass.SunMapLookup? TracedSunMap { get; set; }
+
+    /// <inheritdoc/>
+    Shadows.ShadowPass.SunMapLookup? IWorldPostChain.TracedSunMap
+    {
+        get => TracedSunMap;
+        set => TracedSunMap = value;
+    }
+
+    /// <summary>
     /// The radiance cache for this frame's resolve, its output or null. It needs the scene's targets closed, so the open segment ends first.
     /// </summary>
     GpuTexture? RunGiCache()
@@ -2838,8 +2942,9 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
         var up = new Vector3(rot.M12, rot.M22, rot.M32);
         var back = ViewWindow.BackFor(rot, _fovNow, _aspectNow);
         var tan = ViewWindow.Tan(tanY * _aspectNow, tanY);
-        var view = new Gi.GiCache.View(_eyeNow, right, up, back, tan, _planes, _giLow!.Width, _giLow.Height, _giDivisor, _width, _height, tanY);
-        return cache.Run(_sceneDepth!.Texture, _giAlbedo!.Texture, view, Options.GiRelocating, Options.GiCloudShadowing);
+        var view = new Gi.GiCache.View(_eyeNow, right, up, back, tan, _planes, _giLow!.Width, _giLow.Height, _giDivisor, _width, _height, tanY,
+            JitterPixels);
+        return cache.Run(_sceneDepth!.Texture, _giAlbedo!.Texture, view, Options.GiRelocating, Options.GiCloudShadowing, TracedSunMap);
     }
 
     /// <summary>
@@ -2907,8 +3012,8 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
     /// </summary>
     public void RunGiResolve(bool early = false)
     {
-        if (_giResolved || GiResolve <= 0 || !GiShade || _giAlbedo is null || _giLow is null || _giLowSky is null || _sceneColour is null
-            || !_haveScene)
+        if (_giResolved || GiResolve <= 0 || !GiShade || _giAlbedo is null || _giLow is null || _giLowSky is null || _giLowNormal is null
+            || _sceneColour is null || !_haveScene)
         {
             return;
         }
@@ -2926,9 +3031,12 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
         foreach (var g in (ReadOnlySpan<GiPass>)[r, a]) SetGiView(g);
         r.P.ApplyGlobals();   // the atmosphere's and the probes' uniforms, through the frame globals
         if (cache is not null) r.P.Bind(r.Cache, new SampledTexture(Point(), cache.View()));
-        DrawBoth(r.P, _giLow, _giLowSky);
+        DrawThree(r.P, _giLow, _giLowSky, _giLowNormal);
+        if (cache is not null && _giLowScratch is not null)
+            RunGiDenoise();
         Bind(a.P, a.Low, _giLow);
         Bind(a.P, a.LowSky, _giLowSky);
+        Bind(a.P, a.LowNormal, _giLowNormal);
         a.P.Set(a.LowSize, (float)_giLow.Width, (float)_giLow.Height);
         a.P.ApplyGlobals();   // the atmosphere's uniforms: each pixel's own sky ambient
         Draw(a.P, _sceneColour.Attachment, _sceneColour.Format, _width, _height, _width, _height, GiAddState);
@@ -2947,7 +3055,9 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
 
         _giAlbedo?.Texture.Dispose();
         _giLow?.Texture.Dispose();
+        _giLowScratch?.Texture.Dispose();
         _giLowSky?.Texture.Dispose();
+        _giLowNormal?.Texture.Dispose();
         _giDivisor = divisor;
         using var batch = Gpu.Uploads.Begin();
 
@@ -2960,8 +3070,55 @@ public sealed unsafe partial class PostProcess : IDisposable, IWorldPostChain
         }),
             TextureMinFilter.Nearest, TextureMagFilter.Nearest);
         _giLow = Make(batch, (_width + _giDivisor - 1) / _giDivisor, (_height + _giDivisor - 1) / _giDivisor, InternalFormat.Rgba16F,
-            TextureMinFilter.Nearest, "post gi resolve");
+            TextureMinFilter.Nearest, "post gi resolve", storage: true);
+        _giLowScratch = Make(batch, _giLow.Width, _giLow.Height, InternalFormat.Rgba16F, TextureMinFilter.Nearest, "post gi resolve scratch",
+            storage: true);
         _giLowSky = Make(batch, _giLow.Width, _giLow.Height, InternalFormat.Rgba16F, TextureMinFilter.Nearest, "post gi resolve sky");
+        _giLowNormal = Make(batch, _giLow.Width, _giLow.Height, InternalFormat.Rgba8, TextureMinFilter.Nearest, "post gi resolve normal");
+    }
+
+    /// <summary>
+    /// Runs the 3-pass alternating <c>+</c>/<c>x</c>/<c>+</c> compute à-trous denoise over <see cref="_giLow"/> inside the active post segment.
+    /// </summary>
+    unsafe void RunGiDenoise()
+    {
+        if (_giDenoiseProgram is null)
+        {
+            _giDenoiseProgram = Gpu.Shaders.Compute(Gi.GiResolveShaders.Denoise, "post gi denoise");
+            _giDenoisePipeline = Gpu.Pipelines.Get(new ComputePipelineDesc(_giDenoiseProgram.Value, "post gi denoise"));
+        }
+
+        float tanY = MathF.Tan(_fovNow * 0.5f);
+        var tan = ViewWindow.Tan(tanY * _aspectNow, tanY);
+        var r = _viewRotation;
+        var right = new Vector3(r.M11, r.M21, r.M31);
+        var up = new Vector3(r.M12, r.M22, r.M32);
+        var back = ViewWindow.BackFor(r, _fovNow, _aspectNow);
+        float scale = Math.Clamp(_giLow!.Height / 540f, 1f, 2f);
+        ReadOnlySpan<float> steps = [1f, -MathF.Round(2.5f * scale), MathF.Round(6f * scale)];
+        uint gx = (uint)((_giLow.Width + 7) / 8), gy = (uint)((_giLow.Height + 7) / 8);
+
+        var cmd = Segment();
+        cmd.Barrier([new GpuDependency(Access.ColourTarget, Access.Sampled)]);
+        var stepSync = new GpuDependency(Access.StorageWrite | Access.Sampled, Access.Sampled | Access.StorageWrite);
+        cmd.BindPipeline(_giDenoisePipeline);
+        var bindings = stackalloc GpuBinding[4];
+        bindings[1] = GpuBinding.Sampled(1, new SampledTexture(Point(), _giLowNormal!.Texture.View()));
+        Target2D src = _giLow, dst = _giLowScratch!;
+        for (int i = 0; i < steps.Length; i++)
+        {
+            var p = Gi.GiDenoiseParams.For(right, up, back, tan, _width, _height, _giLow.Width, _giLow.Height, _giDivisor, steps[i]);
+            var data = Gpu.Frame.Constants.Write(new ReadOnlySpan<Gi.GiDenoiseParams>(in p), 256);
+            bindings[0] = GpuBinding.Sampled(0, new SampledTexture(Point(), src.Texture.View()));
+            bindings[2] = GpuBinding.StorageImage(2, new SampledTexture(default, dst.Texture.View()));
+            bindings[3] = GpuBinding.Uniform(3, new GpuBufferBinding(data.Handle, data.Offset, (ulong)sizeof(Gi.GiDenoiseParams)));
+            cmd.BindProgramResources(_giDenoiseProgram.Value, 0, new ReadOnlySpan<GpuBinding>(bindings, 4));
+            cmd.Dispatch(gx, gy);
+            cmd.Barrier([i + 1 < steps.Length ? stepSync : new GpuDependency(Access.StorageWrite, Access.Sampled)]);
+            (src, dst) = (dst, src);
+        }
+
+        if (!ReferenceEquals(src, _giLow)) (_giLow, _giLowScratch) = (_giLowScratch, _giLow);
     }
 
     #endregion

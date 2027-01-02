@@ -17,6 +17,11 @@ public sealed partial class DialogueSystem
     #region Regard and memory tags
 
     /// <summary>
+    /// Short-term hostility tags cleared by <see cref="CalmFactions"/>.
+    /// </summary>
+    const uint CalmShortMask = (1u << MemoryTag.TempEnemy) | (1u << MemoryTag.Criminal) | (1u << MemoryTag.Aggressor);
+
+    /// <summary>
     /// The short-term tag a character's squad sets on another (<c>FUN_1406744a0</c>): TEMP_ENEMY is not set on a character of an allied faction or
     /// one the speaker regards as friendly.
     /// </summary>
@@ -124,6 +129,137 @@ public sealed partial class DialogueSystem
         if (cleared is not null && cleared.Add(bookingFaction))
             Memory.ClearShortOfFaction(world, targetSquad, bookingFaction, MemoryTag.TempEnemy);
     }
+
+    /// <summary>
+    /// Clears temporary hostility (<see cref="MemoryTag.TempEnemy"/>, <see cref="MemoryTag.Criminal"/>, <see cref="MemoryTag.Aggressor"/>), long-term
+    /// grudge memory (<see cref="MemoryTag.GrudgeLongMask"/>, e.g. <see cref="MemoryTag.StoleFromMe"/> and <see cref="MemoryTag.Intruder"/>) on
+    /// loaded squads and unloaded platoons, pending crimes and mutual bounties between factions <paramref name="a"/> and <paramref name="b"/>, and
+    /// disengages active fights between them when neither faction is hostile to the other (operator RCON <c>calm</c>). Returns the number of squads
+    /// and unloaded platoons whose memory was cleared.
+    /// </summary>
+    public int CalmFactions(World world, int a, int b)
+    {
+        if (a < 0 || b < 0 || a == b) return 0;
+
+        int squads = ClearFactionMemory(world, a, b) + ClearFactionMemory(world, b, a);
+        ClearMutualCrimes(world, a, b);
+
+        if (!_data.Relations.IsHostile(a, b) && !_data.Relations.IsHostile(b, a))
+            world.SystemOf<Combat.CombatSystem>()?.EndFightsBetween(world, a, b);
+
+        return squads;
+    }
+
+    /// <summary>
+    /// Clears temporary hostility, long-term grudge memory, pending crimes, mutual bounties and active fights between every non-hostile pair of NPC
+    /// factions present in placed town <paramref name="townSite"/> (operator RCON <c>calm &lt;town&gt;</c>). Returns the number of squads and
+    /// unloaded platoons whose memory was cleared.
+    /// </summary>
+    public int CalmTown(World world, int townSite)
+    {
+        var factions = TownNpcFactions(world, townSite);
+        int squads = 0;
+        for (int i = 0; i < factions.Count; i++)
+        {
+            for (int j = i + 1; j < factions.Count; j++)
+            {
+                int a = factions[i], b = factions[j];
+                if (_data.Relations.IsHostile(a, b) || _data.Relations.IsHostile(b, a)) continue;
+
+                squads += CalmFactions(world, a, b);
+            }
+        }
+
+        return squads;
+    }
+
+    /// <summary>
+    /// Clears short-term hostility tags and long-term grudge tags held by loaded squads and unloaded platoons of <paramref name="fromFaction"/> on
+    /// <paramref name="aboutFaction"/>.
+    /// </summary>
+    int ClearFactionMemory(World world, int fromFaction, int aboutFaction)
+    {
+        int touched = 0;
+        foreach (var squad in world.Squads.All)
+        {
+            if (squad.Faction != fromFaction) continue;
+
+            Memory.ClearShortOfFaction(world, squad.Id, aboutFaction, MemoryTag.TempEnemy);
+            Memory.ClearShortOfFaction(world, squad.Id, aboutFaction, MemoryTag.Criminal);
+            Memory.ClearShortOfFaction(world, squad.Id, aboutFaction, MemoryTag.Aggressor);
+            Memory.ClearLongOfFaction(world, squad.Id, aboutFaction, MemoryTag.GrudgeLongMask);
+            touched++;
+        }
+
+        foreach (var platoon in world.Platoons.All)
+        {
+            if (platoon.Faction != fromFaction || platoon.State == PlatoonState.Loaded) continue;
+
+            bool changed = false;
+            if (platoon.Stored?.Memory is { } stored)
+                changed |= SquadMemory.ClearDataOfFaction(world, stored, aboutFaction, CalmShortMask, MemoryTag.GrudgeLongMask);
+            if (platoon.Saved?.Memory is { } saved)
+                changed |= SquadMemory.ClearDataOfFaction(world, saved, aboutFaction, CalmShortMask, MemoryTag.GrudgeLongMask);
+            if (changed) touched++;
+        }
+
+        return touched;
+    }
+
+    /// <summary>
+    /// Drops pending crimes and bounties between factions <paramref name="a"/> and <paramref name="b"/>.
+    /// </summary>
+    void ClearMutualCrimes(World world, int a, int b)
+    {
+        var table = world.Characters;
+        int keyA = Crime.CrimeFactions.BookingKey(_data.Relations, a);
+        int keyB = Crime.CrimeFactions.BookingKey(_data.Relations, b);
+        for (int s = 0; s < table.HighWater; s++)
+        {
+            if (!table.Next[s].Alive || table.Cold(s) is not { } c || (c.Faction != a && c.Faction != b)) continue;
+
+            int other = c.Faction == a ? b : a;
+            int otherKey = c.Faction == a ? keyB : keyA;
+            if (c.Pending is { } p && (p.VictimFaction == other || p.VictimFaction == otherKey))
+                Crime.CrimeSystem.DropPending(world, s, c);
+
+            if (c.Bounties is not { } ledger) continue;
+
+            for (int k = ledger.Count - 1; k >= 0; k--)
+            {
+                var entry = ledger.Entries[k];
+                if (entry.Faction == other || entry.Faction == otherKey)
+                    Crime.CrimeSystem.ClearBounty(world, s, c, ledger, entry, Crime.CrimeEndReason.Debug);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The distinct non-human factions with a resident squad or living member in placed town <paramref name="townSite"/>.
+    /// </summary>
+    List<int> TownNpcFactions(World world, int townSite)
+    {
+        var seen = new SortedSet<int>();
+        foreach (var squad in world.Squads.All)
+        {
+            if (squad.Town == townSite && IsCalmableNpcFaction(world, squad.Faction)) seen.Add(squad.Faction);
+        }
+
+        var table = world.Characters;
+        for (int s = 0; s < table.HighWater; s++)
+        {
+            if (!table.Next[s].Alive || table.Cold(s) is not { } c) continue;
+            if (c.StatusTown.Site == townSite && IsCalmableNpcFaction(world, c.Faction)) seen.Add(c.Faction);
+        }
+
+        return [.. seen];
+    }
+
+    /// <summary>
+    /// Whether <paramref name="faction"/> is a known non-human faction eligible for <see cref="CalmTown"/>.
+    /// </summary>
+    bool IsCalmableNpcFaction(World world, int faction) =>
+        faction >= 0 && _data.Relations.Knows(faction) && !_data.IsPlayerFaction(world, faction);
 
     /// <summary>
     /// Whether <paramref name="faction"/> is <paramref name="bookingFaction"/> or books its bounties under it
@@ -342,16 +478,19 @@ public sealed partial class DialogueSystem
     /// squad of its faction made where it stands, which takes a copy of the old squad's memory; nothing when it is alone already. The split first
     /// destroys its perma-jobs, so a slave stops obeying its master (job 187, <see cref="Kidnap.ObedientSlave.Disobey"/>): a freed prisoner's "I'm
     /// free..." line leaves it to its own lists. The new squad is made from the old one's template (<c>FUN_1407f4420</c>, <b>Verified</b>). Engine: the
-    /// new NPC squad keeps the old one's home radius, no town, and the AI makes it a fresh mind.
+    /// new NPC squad keeps the old one's home radius, no town, and the AI makes it a fresh mind. A slave of a pen that was taken
+    /// apart gets its own squad too (<see cref="Population.PopulationSystem.OfSplitPen"/>, engine choice): the original keeps a pen's slaves
+    /// together and splits one off here, and saves of older versions hold pens taken apart, whose freed slaves stood there forever (#4344).
     /// </summary>
     internal void Separate(World world, CharacterId who)
     {
         var table = world.Characters;
-        if (!table.TryResolveNext(who, out int s) || table.Cold(s) is not { SquadId: >= 0 } c || world.Squads.Find(c.SquadId) is not { } old
-            || old.Members.Count <= 1)
-        {
+        if (!table.TryResolveNext(who, out int s) || table.Cold(s) is not { SquadId: >= 0 } c || world.Squads.Find(c.SquadId) is not { } old)
             return;
-        }
+
+        var population = world.SystemOf<Population.PopulationSystem>();
+        if (old.Members.Count <= 1 && population?.OfSplitPen(world, old) != true) return;
+
         Kidnap.ObedientSlave.Disobey(world, c);
         var at = table.Next[s].Position;
         Squad squad;
@@ -366,7 +505,6 @@ public sealed partial class DialogueSystem
                 HomeCentre = new(at.X, at.Z), HomeRadius = old.HomeRadius };
             world.Squads.Add(squad);
             c.Ai = null;
-            c.Role = (int)SquadRole.Leader;
         }
         Memory.Copy(old.Id, squad.Id);
         Leave(world, who, c);
@@ -374,6 +512,7 @@ public sealed partial class DialogueSystem
         squad.Members.Add(who);
         if (squad.Leader.IsNone) squad.Leader = who;
         if (!c.IsPlayer) TaskStart.Stand(table, s);
+        population?.RemoveEmptied(world, old);
     }
 
     /// <summary>

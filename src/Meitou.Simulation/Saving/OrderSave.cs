@@ -2,8 +2,8 @@ using System.Numerics;
 using Meitou.Data.Fcs;
 using Meitou.Data.Gameplay.Ai;
 using Meitou.Data.Save;
-using Meitou.Data.World;
 using Meitou.Simulation.Ai;
+using Meitou.Simulation.Construction;
 using Meitou.Simulation.Player;
 using Meitou.Simulation.Production;
 
@@ -125,7 +125,7 @@ public static class OrderSave
     {
         string? key = world.Buildings.Find(id) is { } site
             ? site.LevelPlacement is null
-                ? BuildingKey.Of(site.Zone, id)
+                ? TownLookup.FileKeyOf(world, site)
                 : id
             : world.Fixtures.Find(id) is { } fixture && (fixture.Id == fixture.Building || fixture is { Kind: Locks.FixtureKind.Bed, Site: < 0 })
                 ? fixture.Building
@@ -204,9 +204,9 @@ public static class OrderSave
     /// <see cref="PlayerOrders.Give"/>): nothing is started, its owner readies it (<see cref="IOrderOwner.Restored"/>), and the chooser scores it
     /// from its next look. The loader's add makes an entry whatever its hand names (<c>FUN_1405086d0</c> → <c>FUN_14032ebd0</c> copies the hand
     /// and tests only its type), and the scorer weighs each entry alone (<c>FUN_14050df10</c>), so an order whose target character is in one of the
-    /// save's NPC platoons not made yet, or whose fixture is a town's not registered yet, waits in its place in the list as no candidate while the
-    /// orders around it are scored, and is made on the first look that finds its target (<see cref="Settle"/>). An order whose row no system owns,
-    /// whose target character or site is neither in the world nor still to come, or whose handle named nothing is left out.
+    /// save's NPC platoons not made yet, or whose fixture is a town's not registered yet or a camp's not laid yet, waits in its place in the list as
+    /// no candidate while the orders around it are scored, and is made on the first look that finds its target (<see cref="Settle"/>). An order whose
+    /// row no system owns, whose target character or site is neither in the world nor still to come, or whose handle named nothing is left out.
     /// </summary>
     internal static void Restore(World world, int slot, CharacterCold cold)
     {
@@ -288,6 +288,7 @@ public static class OrderSave
         }
 
         string? site = null;
+        if (onSite && world.SystemOf<Population.PopulationSystem>()?.CampAwaited(world, (o.Site ?? o.InstanceKey)!) == true) return Restored.Waits;
         if (onSite && (site = SiteOf(world, o)) is null && !finder) return SiteAwaited(world, o) ? Restored.Waits : Restored.Dropped;
 
         entry = Entry(world, slot, o, row, owner, target, site);
@@ -327,6 +328,7 @@ public static class OrderSave
             TaskPoint = ObjectRow(row) ? default : o.Point,
             Detail = owner.LoadDetail(world, world.Characters.IdOf(slot), row, o.Kind, target),
             Reach = o.Reach,
+            Restored = true,
         };
     }
 

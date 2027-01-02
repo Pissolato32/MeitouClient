@@ -1,4 +1,5 @@
 using InternalFormat = Meitou.Game.Rendering.Gpu.InternalFormat;
+using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Meitou.Game.Rendering.Gpu;
@@ -51,27 +52,22 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
     public const int FirstSubsets = 4;
 
     /// <summary>
-    /// A subset traced again whose light moved by more than this share of the cell's (plus a small linear floor, against both its previous trace
-    /// and the cell's mean) drops the cell's other subsets (a sudden change of light), which are traced again.
-    /// </summary>
-    public const float ChangeShare = 0.50f;
-
-    /// <summary>
     /// A subset traced again whose light moved by at most this share of the cell's counts towards the cell being settled
     /// (<see cref="GiCacheShaders"/>' <c>cellDue</c>).
     /// </summary>
     public const float SteadyShare = 0.02f;
 
     /// <summary>
-    /// The finest cell's size.
+    /// The finest cell's size (2 units: keeps close-up cells within the 4-pass à-trous denoiser radius and improves curved/corner fidelity without
+    /// increasing cell count past 230 units from the eye).
     /// </summary>
-    public const float FinestCell = 4;
+    public const float FinestCell = 2;
 
     /// <summary>
     /// Cells across the picture's height at most (the cell size grows with the eye distance to keep about this many), in powers of two from
-    /// <see cref="FinestCell"/>.
+    /// <see cref="FinestCell"/> (64 with FinestCell=2 keeps 2-unit cells close-up and in interiors while matching 4-unit cells at gameplay distance).
     /// </summary>
-    public const float CellsPerHeight = 96;
+    public const float CellsPerHeight = 64;
 
     /// <summary>
     /// Where in a level's distances the next coarser one starts to blend in (its fraction of the level).
@@ -118,10 +114,11 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
 
     /// <summary>
     /// The frame's camera and sizes (the resolve's reconstruction). <paramref name="TanY"/>: the whole view's, whatever window is drawn (the cells'
-    /// sizes).
+    /// sizes). <paramref name="JitterPixels"/>: the scene projection's sub-pixel jitter offset in render pixels, removed before reconstructing world
+    /// positions from the jittered depth buffer so corner surfaces do not cross world cell boundaries across Halton jitter phases.
     /// </summary>
     public readonly record struct View(Vector3 Eye, Vector3 Right, Vector3 Up, Vector3 Back, Vector2 Tan, Vector2 Planes, int Width, int Height,
-        int Divisor, int FullWidth, int FullHeight, float TanY);
+        int Divisor, int FullWidth, int FullHeight, float TanY, Vector2 JitterPixels = default);
 
     /// <summary>
     /// The trace's Params block: the probe trace's constants, the rays' reach and clamp, then the view.
@@ -144,6 +141,16 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
         /// The per-frame view.
         /// </summary>
         public GiCacheView View;
+
+        /// <summary>
+        /// The traced sun map's eye origin (w: layer count) and per-layer texel sizes, used when <c>uShadowSunMap</c> replaces secondary sun rays.
+        /// </summary>
+        public Vector4 SunMapOrigin, SunMapTexels;
+
+        /// <summary>
+        /// The traced sun map's 3 world-to-layer tile matrices (<see cref="Shadows.ShadowPass.SunMapLookup"/>).
+        /// </summary>
+        public Matrix4x4 SunMapTile0, SunMapTile1, SunMapTile2;
     }
 
     #endregion
@@ -151,19 +158,19 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
     #region Passes
 
     /// <summary>
-    /// The trace programs by the frame's options (relocated probes, cloud shadows), made on first use.
+    /// The trace programs by the frame's options (relocated probes, cloud shadows, traced sun map), made on first use.
     /// </summary>
-    readonly Dictionary<(bool Relocate, bool Clouds), (GpuProgram Program, GpuComputePipeline Pipeline)> _traces = [];
+    readonly Dictionary<(bool Relocate, bool Clouds, bool SunMap), (GpuProgram Program, GpuComputePipeline Pipeline)> _traces = [];
 
     /// <summary>
-    /// The evict, touch, arguments and gather programs.
+    /// The evict, touch, arguments, smooth and gather programs.
     /// </summary>
-    GpuProgram _evict, _touch, _arguments, _gather;
+    GpuProgram _evict, _touch, _arguments, _smooth, _gather;
 
     /// <summary>
-    /// The pipelines of <see cref="_evict"/>, <see cref="_touch"/>, <see cref="_arguments"/> and <see cref="_gather"/>.
+    /// The pipelines of <see cref="_evict"/>, <see cref="_touch"/>, <see cref="_arguments"/>, <see cref="_smooth"/> and <see cref="_gather"/>.
     /// </summary>
-    GpuComputePipeline _evictPipeline, _touchPipeline, _argumentsPipeline, _gatherPipeline;
+    GpuComputePipeline _evictPipeline, _touchPipeline, _argumentsPipeline, _smoothPipeline, _gatherPipeline;
 
     /// <summary>
     /// Whether the passes and the table's buffers were made.
@@ -177,14 +184,15 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
 
     /// <summary>
     /// The table's keys and touch stamps, the cells' frame sums, the cells, their ring of subsets, the control words (this frame's cells, the
-    /// trace's dispatch, the cells held) and this frame's list of cells.
+    /// trace's dispatch, the cells held, this frame's touched count and smooth dispatch), this frame's traced list and this frame's touched list.
     /// </summary>
-    DeviceBuffer? _keys, _stamps, _sums, _cells, _ring, _control, _active;
+    DeviceBuffer? _keys, _stamps, _sums, _cells, _ring, _control, _active, _touched;
 
     /// <summary>
-    /// The gathered image (rgb the light, a how much to take), at the low target's size.
+    /// The gathered image (rgb the light, a how much to take) and packed per-texel flat-surface cache (<c>R32Ui</c>, written by <see cref="RunTouch"/>
+    /// and read by <see cref="RunGather"/>), both at the low target's size.
     /// </summary>
-    GpuTexture? _output;
+    GpuTexture? _output, _texelCache;
 
     /// <summary>
     /// The frames between the cells' traces, a cell's whole ring in about a second (the trace is most of the pass, docs/render-gi.md).
@@ -192,21 +200,23 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
     readonly GiCachePace _pace = new(1.0);
 
     /// <summary>
-    /// Runs the passes over <paramref name="depth"/> and <paramref name="surface"/> (the scene's, closed). Returns the gathered image (rgb the light,
-    /// a how much to take), or null before the first probe update or the first traced scene.
+    /// Runs the passes over <paramref name="depth"/> and <paramref name="surface"/> (the scene's, closed). When <paramref name="sunMap"/> is set,
+    /// bounce hits sample <c>uShadowSunMap</c> instead of tracing secondary sun rays. Returns the gathered image (rgb the light, a how much to take),
+    /// or null before the first probe update or the first traced scene.
     /// </summary>
-    public GpuTexture? Run(GpuTexture depth, GpuTexture surface, in View v, bool relocate, bool clouds)
+    public GpuTexture? Run(GpuTexture depth, GpuTexture surface, in View v, bool relocate, bool clouds,
+        Shadows.ShadowPass.SunMapLookup? sunMap = null)
     {
         if (scene.Top is null) return null;
 
         var images = stackalloc DescriptorImageInfo[11];
         if (!probes.HitInputs(images, out var probeConstants)) return null;
 
-        var trace = Trace(relocate, clouds);
+        var trace = Trace(relocate, clouds, sunMap is not null);
         MakePasses();
         EnsureOutput(v.Width, v.Height);
         _pace.Next(probes.LightingFast);
-        var view = GiCacheView.For(v, _pace, scene.MovingObjectSpheres);
+        var view = GiCacheView.For(v, _pace, scene.MovingObjectSpheres, probes.LightingFast, probes.ResetCache);
         var data = ctx.Frame.Constants.Write(new ReadOnlySpan<GiCacheView>(in view), 256);
         var viewBinding = GpuBinding.Uniform(8, new GpuBufferBinding(data.Handle, data.Offset, (ulong)sizeof(GiCacheView)));
 
@@ -215,16 +225,20 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
         var passes = GiDiagnostics.Begin(ctx, cmd);
         if (_pace.Frame == 1) ClearTable(cmd);
         cmd.Barrier(BarrierBatch.Full);
+        var computeSync = new GpuDependency(Access.StorageWrite, Access.StorageRead | Access.StorageWrite);
+        var indirectSync = new GpuDependency(Access.StorageWrite, Access.StorageRead | Access.StorageWrite | Access.IndirectRead);
         RunEvict(cmd, viewBinding);
-        cmd.Order();
+        cmd.Barrier([computeSync]);
         RunTouch(cmd, viewBinding, depth, surface, v);
-        cmd.Order();
+        cmd.Barrier([computeSync]);
         RunArguments(cmd);
-        cmd.Order();
+        cmd.Barrier([indirectSync]);
         var traced = GiDiagnostics.Begin(ctx, cmd);
-        TraceCells(cmd, trace, images, probeConstants, view, clouds);
+        TraceCells(cmd, trace, images, probeConstants, view, clouds, sunMap);
         GiDiagnostics.End(ctx, traced, GiDiag.GpuGiCacheTrace, cmd);
-        cmd.Order();
+        cmd.Barrier([computeSync]);
+        RunSmooth(cmd, viewBinding);
+        cmd.Barrier([computeSync]);
         RunGather(cmd, viewBinding, depth, surface, v);
         GiDiagnostics.End(ctx, passes, GiDiag.GpuGiCache, cmd);
         cmd.EndLabel();
@@ -238,11 +252,12 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
     public void Dispose()
     {
         _output?.Dispose();
-        foreach (var b in new[] { _keys, _stamps, _sums, _cells, _ring, _control, _active }) b?.Dispose();
+        _texelCache?.Dispose();
+        foreach (var b in new[] { _keys, _stamps, _sums, _cells, _ring, _control, _active, _touched }) b?.Dispose();
         foreach (var t in _traces.Values) ReleaseProgram(t.Program);
         if (!_made) return;
 
-        foreach (var p in new[] { _evict, _touch, _arguments, _gather }) ReleaseProgram(p);
+        foreach (var p in new[] { _evict, _touch, _arguments, _smooth, _gather }) ReleaseProgram(p);
     }
 
     /// <summary>
@@ -260,11 +275,24 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
     bool UseSubgroup32 => ctx.Device.HasWave32Subgroups;
 
     /// <summary>
-    /// The trace for the frame's options (<see cref="GiCacheShaders.Trace(bool, bool, bool)"/>), made on first use.
+    /// Logical specialization key for <see cref="Trace"/> variants so executable metrics and diffs keep distinct shaders apart across runs.
     /// </summary>
-    (GpuProgram Program, GpuComputePipeline Pipeline) Trace(bool relocate, bool clouds)
+    internal static string TraceSpecialization(bool relocate, bool clouds, bool sunMap, int capacity) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"relocate={(relocate ? 1 : 0)},clouds={(clouds ? 1 : 0)},sunMap={(sunMap ? 1 : 0)},cap={capacity}");
+
+    /// <summary>
+    /// Logical specialization key for capacity-specialized cache passes (<see cref="GiCacheShaders.ForCapacity"/>).
+    /// </summary>
+    internal static string CapacitySpecialization(int capacity) =>
+        string.Create(CultureInfo.InvariantCulture, $"cap={capacity}");
+
+    /// <summary>
+    /// The trace for the frame's options (<see cref="GiCacheShaders.Trace(bool, bool, bool, bool)"/>), made on first use.
+    /// </summary>
+    (GpuProgram Program, GpuComputePipeline Pipeline) Trace(bool relocate, bool clouds, bool sunMap)
     {
-        if (_traces.TryGetValue((relocate, clouds), out var built)) return built;
+        if (_traces.TryGetValue((relocate, clouds, sunMap), out var built)) return built;
 
         bool subgroup32 = UseSubgroup32;
         (uint, DescriptorType)[] set0 =
@@ -277,10 +305,12 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
             (13, DescriptorType.StorageBuffer), (14, DescriptorType.StorageBuffer), (17, DescriptorType.StorageBuffer),
             (18, DescriptorType.CombinedImageSampler),
             .. clouds ? new (uint, DescriptorType)[] { (15, DescriptorType.CombinedImageSampler), (16, DescriptorType.CombinedImageSampler) } : [],
+            .. sunMap ? new (uint, DescriptorType)[] { (19, DescriptorType.CombinedImageSampler) } : [],
         ];
-        var source = GiCacheShaders.ForCapacity(GiCacheShaders.Trace(relocate, clouds, subgroup32), capacity);
-        var program = ctx.Shaders.Compute(source, "gi cache trace", set0, subgroup32 ? 32u : 0u, GpuSetLayout.Bindless);
-        return _traces[(relocate, clouds)] = (program, ctx.Pipelines.Get(new ComputePipelineDesc(program, "gi cache trace")));
+        var source = GiCacheShaders.ForCapacity(GiCacheShaders.Trace(relocate, clouds, subgroup32, sunMap), capacity);
+        var program = ctx.Shaders.Compute(source, "gi cache trace", set0, subgroup32 ? 32u : 0u,
+            TraceSpecialization(relocate, clouds, sunMap, capacity), GpuSetLayout.Bindless);
+        return _traces[(relocate, clouds, sunMap)] = (program, ctx.Pipelines.Get(new ComputePipelineDesc(program, "gi cache trace")));
     }
 
     /// <summary>
@@ -291,17 +321,20 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
         if (_made) return;
 
         _made = true;
-        (_evict, _evictPipeline) = Pass(GiCacheShaders.ForCapacity(GiCacheShaders.Evict, capacity), "gi cache evict");
-        (_touch, _touchPipeline) = Pass(GiCacheShaders.ForCapacity(GiCacheShaders.Touch, capacity), "gi cache touch");
+        string cap = CapacitySpecialization(capacity);
+        (_evict, _evictPipeline) = Pass(GiCacheShaders.ForCapacity(GiCacheShaders.Evict, capacity), "gi cache evict", cap);
+        (_touch, _touchPipeline) = Pass(GiCacheShaders.ForCapacity(GiCacheShaders.Touch, capacity), "gi cache touch", cap);
         (_arguments, _argumentsPipeline) = Pass(GiCacheShaders.Arguments, "gi cache arguments");
-        (_gather, _gatherPipeline) = Pass(GiCacheShaders.ForCapacity(GiCacheShaders.Gather, capacity), "gi cache gather");
+        (_smooth, _smoothPipeline) = Pass(GiCacheShaders.ForCapacity(GiCacheShaders.Smooth, capacity), "gi cache smooth", cap);
+        (_gather, _gatherPipeline) = Pass(GiCacheShaders.ForCapacity(GiCacheShaders.Gather, capacity), "gi cache gather", cap);
         _keys = Buffer((ulong)capacity * 4, "gi cache keys");
         _stamps = Buffer((ulong)capacity * 4, "gi cache stamps");
         _sums = Buffer((ulong)capacity * 32, "gi cache sums");
         _cells = Buffer((ulong)capacity * 64, "gi cache cells");
         _ring = Buffer((ulong)capacity * Ring * 4, "gi cache ring");
         _active = Buffer((ulong)capacity * 4, "gi cache list");
-        _control = DeviceBuffer.Create(ctx, 32, BufferUse.Storage | BufferUse.Indirect | BufferUse.TransferDst, "gi cache control");
+        _touched = Buffer((ulong)capacity * 4, "gi cache touched");
+        _control = DeviceBuffer.Create(ctx, 48, BufferUse.Storage | BufferUse.Indirect | BufferUse.TransferDst, "gi cache control");
     }
 
     /// <summary>
@@ -316,9 +349,11 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
     /// <summary>
     /// A compute program from <paramref name="source"/> and its pipeline.
     /// </summary>
-    (GpuProgram, GpuComputePipeline) Pass(string source, string name)
+    (GpuProgram, GpuComputePipeline) Pass(string source, string name, string specialization = "")
     {
-        var program = ctx.Shaders.Compute(source, name);
+        var program = specialization.Length == 0
+            ? ctx.Shaders.Compute(source, name)
+            : ctx.Shaders.Compute(source, name, specialization);
         return (program, ctx.Pipelines.Get(new ComputePipelineDesc(program, name)));
     }
 
@@ -335,8 +370,11 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
         if (_output is { } made && made.Desc.Width == width && made.Desc.Height == height) return;
 
         _output?.Dispose();
+        _texelCache?.Dispose();
         var desc = new TextureDesc(InternalFormat.Rgba16F, width, height, Use: TextureUse.Storage | TextureUse.Sampled, Name: "gi cache");
         _output = ctx.CreateTexture(desc);
+        _texelCache = ctx.CreateTexture(new TextureDesc(InternalFormat.R32Ui, width, height, Use: TextureUse.Storage | TextureUse.Sampled,
+            Name: "gi cache texels"));
     }
 
     /// <summary>
@@ -365,7 +403,7 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
     /// </summary>
     void RunTouch(CommandList cmd, in GpuBinding view, GpuTexture depth, GpuTexture surface, in View v)
     {
-        var bindings = stackalloc GpuBinding[9];
+        var bindings = stackalloc GpuBinding[11];
         bindings[0] = GpuBinding.Sampled(0, new SampledTexture(_nearest, surface.View()));
         bindings[1] = GpuBinding.Sampled(1, new SampledTexture(_nearest, depth.View()));
         bindings[2] = Storage(2, _keys!);
@@ -375,8 +413,10 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
         bindings[6] = Storage(6, _control!);
         bindings[7] = Storage(7, _active!);
         bindings[8] = view;
+        bindings[9] = Storage(9, _touched!);
+        bindings[10] = GpuBinding.StorageImage(10, new SampledTexture(default, _texelCache!.View()));
         cmd.BindPipeline(_touchPipeline);
-        cmd.BindProgramResources(_touch, 0, new ReadOnlySpan<GpuBinding>(bindings, 9));
+        cmd.BindProgramResources(_touch, 0, new ReadOnlySpan<GpuBinding>(bindings, 11));
         cmd.Dispatch((uint)((v.Width + 7) / 8), (uint)((v.Height + 7) / 8));
     }
 
@@ -396,10 +436,20 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
     /// <paramref name="probeConstants"/>), one workgroup per cell through the indirect arguments.
     /// </summary>
     void TraceCells(CommandList cmd, (GpuProgram Program, GpuComputePipeline Pipeline) trace, DescriptorImageInfo* images,
-        in GiProbes.Constants probeConstants, in GiCacheView view, bool clouds)
+        in GiProbes.Constants probeConstants, in GiCacheView view, bool clouds, Shadows.ShadowPass.SunMapLookup? sunMap)
     {
         var reach = new Vector4(Reach, SampleClamp, scene.FoliageLodParams.Z, ReachCells);
-        var constants = new TraceConstants { Probes = probeConstants, Reach = reach, View = view };
+        var constants = new TraceConstants
+        {
+            Probes = probeConstants,
+            Reach = reach,
+            View = view,
+            SunMapOrigin = sunMap?.Origin ?? default,
+            SunMapTexels = sunMap?.Texels ?? default,
+            SunMapTile0 = sunMap?.Tile0 ?? default,
+            SunMapTile1 = sunMap?.Tile1 ?? default,
+            SunMapTile2 = sunMap?.Tile2 ?? default,
+        };
         var block = ctx.Frame.Constants.Write<TraceConstants>(new ReadOnlySpan<TraceConstants>(&constants, 1), 256);
         var top = scene.Top!.Handle;
         var asWrite = new WriteDescriptorSetAccelerationStructureKHR
@@ -414,7 +464,7 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
         buffers[2] = Whole(_active!);
         buffers[3] = Whole(_ring!);
 
-        var writes = stackalloc WriteDescriptorSet[19];
+        var writes = stackalloc WriteDescriptorSet[20];
         var tiles = probes.TileImage;
         writes[0] = new WriteDescriptorSet
         {
@@ -433,6 +483,13 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
         if (clouds)
         {
             for (int i = 0; i < 2; i++) writes[count++] = ImageWrite((uint)(15 + i), &images[9 + i]);
+        }
+        DescriptorImageInfo sunMapInfo;
+        if (sunMap is { } sm)
+        {
+            sunMapInfo = new DescriptorImageInfo(ctx.Device.SamplerAt(_nearest.Index), ctx.Device.ViewAt(sm.Texture.View().Index),
+                ImageLayout.General);
+            writes[count++] = ImageWrite(19, &sunMapInfo);
         }
 
         cmd.BindPipeline(trace.Pipeline);
@@ -462,19 +519,36 @@ sealed unsafe class GiCache(GpuContext ctx, GiScene scene, GiProbes probes, int 
     };
 
     /// <summary>
+    /// The world-space coplanar cell filter (<see cref="GiCacheShaders.Smooth"/>), dispatched indirectly over only the cells touched this frame.
+    /// </summary>
+    void RunSmooth(CommandList cmd, in GpuBinding view)
+    {
+        var bindings = stackalloc GpuBinding[5];
+        bindings[0] = Storage(0, _keys!);
+        bindings[1] = Storage(1, _control!);
+        bindings[2] = Storage(2, _cells!);
+        bindings[3] = Storage(4, _touched!);
+        bindings[4] = view;
+        cmd.BindPipeline(_smoothPipeline);
+        cmd.BindProgramResources(_smooth, 0, new ReadOnlySpan<GpuBinding>(bindings, 5));
+        cmd.DispatchIndirect(_control!.Handle, 24);
+    }
+
+    /// <summary>
     /// The gather pass (<see cref="GiCacheShaders.Gather"/>) into <see cref="_output"/>, a thread per low texel.
     /// </summary>
     void RunGather(CommandList cmd, in GpuBinding view, GpuTexture depth, GpuTexture surface, in View v)
     {
-        var bindings = stackalloc GpuBinding[6];
+        var bindings = stackalloc GpuBinding[7];
         bindings[0] = GpuBinding.Sampled(0, new SampledTexture(_nearest, surface.View()));
         bindings[1] = GpuBinding.Sampled(1, new SampledTexture(_nearest, depth.View()));
         bindings[2] = Storage(2, _keys!);
         bindings[3] = Storage(5, _cells!);
         bindings[4] = GpuBinding.StorageImage(6, new SampledTexture(default, _output!.View()));
         bindings[5] = view;
+        bindings[6] = GpuBinding.StorageImage(10, new SampledTexture(default, _texelCache!.View()));
         cmd.BindPipeline(_gatherPipeline);
-        cmd.BindProgramResources(_gather, 0, new ReadOnlySpan<GpuBinding>(bindings, 6));
+        cmd.BindProgramResources(_gather, 0, new ReadOnlySpan<GpuBinding>(bindings, 7));
         cmd.Dispatch((uint)((v.Width + 7) / 8), (uint)((v.Height + 7) / 8));
     }
 
