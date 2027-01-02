@@ -24,6 +24,12 @@ public sealed class UdpConnection : IConnection
     const int MaxReasonChars = 64;
 
     /// <summary>
+    /// LiteNetLib returns the user data once per delivered message, including fragmented sends. Share immutable length boxes for small frames
+    /// across all peers. A larger frame gets a single uncached box, so a keyframe never grows the cache.
+    /// </summary>
+    static readonly object[] DeliveryLengths = MakeDeliveryLengths();
+
+    /// <summary>
     /// The library's peer.
     /// </summary>
     readonly NetPeer _peer;
@@ -111,6 +117,17 @@ public sealed class UdpConnection : IConnection
             udp.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// Pre-box lengths through 4 KiB once for the process.
+    /// </summary>
+    static object[] MakeDeliveryLengths()
+    {
+        var lengths = new object[4 * 1024 + 1];
+        for (int i = 0; i < lengths.Length; i++) lengths[i] = i;
+
+        return lengths;
     }
 
     #endregion
@@ -206,7 +223,8 @@ public sealed class UdpConnection : IConnection
         if (_peer.ConnectionState != ConnectionState.Connected) return false;
         if (!_outbound.TryAdd(message.Length)) return false;
 
-        _peer.SendWithDeliveryEvent(message, 0, DeliveryMethod.ReliableOrdered, message.Length);
+        object length = message.Length < DeliveryLengths.Length ? DeliveryLengths[message.Length] : message.Length;
+        _peer.SendWithDeliveryEvent(message, 0, DeliveryMethod.ReliableOrdered, length);
         return true;
     }
 
@@ -284,8 +302,7 @@ public sealed class UdpConnection : IConnection
         if (method != DeliveryMethod.ReliableOrdered) return;
 
         if (bytes.Length > IConnection.MaxMessageBytes) Close($"message of {bytes.Length} bytes");
-        else if (_inbound.Bytes > _options.MaxInboundBytes) Close("receive queue full");
-        else _inbound.TryWrite(bytes);
+        else if (_inbound.Bytes > _options.MaxInboundBytes || !_inbound.TryWrite(bytes)) Close("receive queue full");
     }
 
     /// <summary>

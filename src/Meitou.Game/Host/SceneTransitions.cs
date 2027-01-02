@@ -5,6 +5,7 @@ using Meitou.Data.Ui;
 using Meitou.Game.Rendering.Characters;
 using Meitou.Game.Rendering.Frame;
 using Meitou.Game.Rendering.Gpu.Shaders;
+using Meitou.Game.Rendering.Objects;
 using Meitou.Game.Title;
 using Meitou.Simulation;
 
@@ -37,6 +38,12 @@ sealed class SceneTransitions(GameHost host)
     const double GuardWait = 5;
 
     /// <summary>
+    /// The seconds of pressure (<see cref="_guardSeconds"/>) after which the character editor's cover no longer waits for the bar behind it (engine
+    /// choice: with 1500 MB the bar comes after 10 s, with 1100 MB never).
+    /// </summary>
+    const double BarWait = 15;
+
+    /// <summary>
     /// Seconds the warm-up has run.
     /// </summary>
     double _warmSeconds;
@@ -47,7 +54,8 @@ sealed class SceneTransitions(GameHost host)
     double _nextWarmReport;
 
     /// <summary>
-    /// Seconds of the warm-up the VRAM guard has held its pressure without a break.
+    /// Seconds of the warm-up the VRAM guard has held its pressure, breaks left out: a pressure can end after <see cref="VramGuard.CalmSeconds"/>,
+    /// under <see cref="GuardWait"/>, and begin again at once with the next texture it refuses, so counted without a break the wait may never end.
     /// </summary>
     double _guardSeconds;
 
@@ -150,7 +158,7 @@ sealed class SceneTransitions(GameHost host)
     internal bool Warming;
 
     /// <summary>
-    /// Seconds of smooth frames in a row while warming (frames under <see cref="SmoothFrame"/>).
+    /// Seconds of smooth frames in a row while warming (offscreen: elapsed fade-in time).
     /// </summary>
     internal double SmoothSeconds;
 
@@ -160,9 +168,30 @@ sealed class SceneTransitions(GameHost host)
     internal double ReadySeconds;
 
     /// <summary>
+    /// The scene is ready and its pace is being measured, so streaming keeps to the play budgets. A long frame that is not ready puts the covered
+    /// budgets back, while <see cref="ReadySeconds"/> runs on.
+    /// </summary>
+    internal bool MeasuresPace;
+
+    /// <summary>
     /// Loading, warm-up, arrival or the loading overlay's final reveal still blocks input.
     /// </summary>
     internal bool Covered => ActiveSceneLoad is not null || Warming || SkyArrival is not null || host.Loader.Screen is { Exiting: true };
+
+    /// <summary>
+    /// A drawn automation run. Benchmarks (including sweeps) keep the player's warm-up and stills have their own settling path.
+    /// </summary>
+    internal bool HeadlessView => host.WorldOptions is { Headless: true, NoGpu: false, Screenshot: null } && host.GameOptions.PlayBench is null;
+
+    /// <summary>
+    /// A standalone timed screenshot exits after saving. Commands, live control and replay playback can need ordinary gameplay and recording.
+    /// </summary>
+    internal bool CaptureOnly => HeadlessView && host.GameOptions is { ShotAfter: not null, Exec: null, ControlPort: null, Replay: null };
+
+    /// <summary>
+    /// The offscreen loop takes completed streaming work once per frame. Leave the play cap alone and omit its waits only while loading.
+    /// </summary>
+    internal bool UnpacedLoading => HeadlessView && (Warming || ActiveSceneLoad is not null);
 
     /// <summary>
     /// The Faithful title is up: the original's opaque picture, nothing of the world shows behind it, so the world is neither warmed nor drawn.
@@ -183,6 +212,8 @@ sealed class SceneTransitions(GameHost host)
     internal void StartSceneLoad(bool mainMenuTransition, float? destinationHour, params (string Step, Func<Task?> Run, bool DuringAscent)[] stages)
     {
         if (ActiveSceneLoad is not null) return;
+
+        if (host.Replays.InLiveRewind) host.Replays.ExitLiveRewind();
 
         host.DebugMenu.DebugMenuOpen = false;
         ActiveSceneLoad = new() { From = host.Session.Epoch };
@@ -241,22 +272,29 @@ sealed class SceneTransitions(GameHost host)
             SkyArrival = null;
             PresentationHour = null;
             if (e is not SceneLoadFailed) Console.Error.WriteLine($"scene     load failed: {e}");
-            host.Player.Notice(e is SceneLoadFailed ? e.Message : $"Load failed: {e.Message}", true);
+            string failure = e is SceneLoadFailed ? e.Message : $"Load failed: {e.Message}";
 
             // A world swapped in before the failure (its first tick threw, #1198) stopped mid-phase: the main menu's world replaces it.
             // Otherwise restore any navmesh/terrain state pre-seeded for the failed load so the running world stays intact.
-            if (host.Session.Epoch != load.From && !load.ToMainMenu) LeaveBrokenWorld();
-            else if (host.Session.Epoch == load.From) load.Rollback?.Invoke();
+            if (host.Session.Epoch != load.From && !load.ToMainMenu)
+            {
+                LeaveBrokenWorld(failure);
+                return;
+            }
+
+            host.Player.Notice(failure, true);
+            if (host.Session.Epoch == load.From) load.Rollback?.Invoke();
         }
     }
 
     /// <summary>
     /// The title's world in place of one a failed load left half-made: the main menu's load, or leaving the server a failed join swapped in.
+    /// <paramref name="failure"/> then shows in a message box.
     /// </summary>
-    void LeaveBrokenWorld()
+    void LeaveBrokenWorld(string failure)
     {
-        if (host.Replica is not null) host.Servers.Leave(notice: null);
-        else host.NewGame.LeaveForMainMenu();
+        if (host.Replica is not null) host.Servers.Leave(failure);
+        else host.NewGame.LeaveForMainMenu(failure);
     }
 
     /// <summary>
@@ -264,6 +302,13 @@ sealed class SceneTransitions(GameHost host)
     /// </summary>
     internal void BeginWarm()
     {
+        // A standalone capture wants the fully visible scenery even on the first frame after streaming.
+        if (CaptureOnly)
+        {
+            if (host.Gpu?.Objects is { } objects) objects.AppearFade = 0;
+            if (host.Gpu?.Foliage is { } foliage) foliage.AppearFade = 0;
+        }
+
         if (host.ActiveCharacters is { } characters) characters.LoadingFocus = null;   // an earlier warm-up cut short may have left it
         if (host.Loader.Screen is null)
         {
@@ -274,28 +319,30 @@ sealed class SceneTransitions(GameHost host)
         // slide away and start the sky's descent at once.
         if (host.Loader.Display is null)
         {
-            host.Loader.Screen.Finish();
+            FinishCover();
             SkyArrival?.Arrive();
             return;
         }
         (Warming, SmoothSeconds, _warmSeconds, ReadySeconds, _guardSeconds) = (true, 0, 0, 0, 0);
         _nextWarmReport = 5;
-        (_titleWarmFinalized, _warmContentReady) = (false, false);
+        (_titleWarmFinalized, _warmContentReady, MeasuresPace) = (false, false, false);
         host.Loader.SetLoadingStep("view");
         host.Loader.Screen.Report(0, _progress.Begin());
         if (host.Loader.DrawsLoadingFrames && !host.Loader.LoadingFrame()) throw new LoadingHost.LoadingCancelledException();
     }
 
     /// <summary>
-    /// After a covered frame of <paramref name="seconds"/>: the warm-up ends after <see cref="SmoothRun"/> seconds of smooth frames in a row.
+    /// After a covered frame of <paramref name="seconds"/>: wait for the requested scene to be ready and its view to settle.
     /// </summary>
     internal void CoveredFrame(double seconds)
     {
         if (ActiveSceneLoad is { } load) load.Shown = true;
+
         // The frames under the cover count for the loading report (LoadingFrame counts the start's).
         host.Loader.NoteCoveredFrame(seconds);
         if (!Warming) return;
         _warmSeconds += seconds;
+
         // The Faithful title is the original's opaque picture: nothing of the world shows behind it, so its view is not warmed (the original loads
         // the world only for a game). The start's splash plays out first.
         if (host.Player.TitleOpen && !host.Player.MeitouMainMenu && host.CharacterEditor.PendingCreation is null)
@@ -303,24 +350,44 @@ sealed class SceneTransitions(GameHost host)
             if (host.Loader.Screen is { SplashPlaying: true }) return;
             Warming = false;
             if (host.ActiveCharacters is { } titleCharacters) titleCharacters.LoadingFocus = null;
-            host.Loader.Screen?.Finish();
+            FinishCover();
             host.Loader.ReportLoading("the Faithful title shows");
             return;
         }
-        // A ready character mesh alone is insufficient: finish terrain, scenery and deferred textures too.
+
+        var (populationReady, charactersReady, sceneReady, heldBack) = CheckContent(seconds);
+        bool creationEditor = host.CharacterEditor.PendingCreation is not null
+            || host.Player.CharacterEditor.EditorOpen && host.CharacterEditor.CreationWarmOwed;
+        if (creationEditor && !host.TitleScreen.TitleVisible)
+        {
+            WarmEditor(heldBack);
+            return;
+        }
+
+        WarmView(seconds, populationReady, charactersReady, sceneReady);
+    }
+
+    /// <summary>
+    /// A ready character mesh alone is insufficient: finish terrain, scenery and deferred textures too.
+    /// </summary>
+    (bool Population, bool Characters, bool Scene, bool HeldBack) CheckContent(double seconds)
+    {
         // Content readiness has no pacing timeout that can expose missing NPCs or white stand-ins.
-        bool populationReady = host.TitleScreen.TitleVisible || host.LocalWorld is not { } preparing || preparing.PreparePopulation(host.Session.Camera.Current.Target);
-        // A game's view waits for the characters round the camera's focus only (CharacterRenderer.LoadingFocus); the rest are prepared once the
-        // screen lifts.
         var focus = host.Session.Camera.Current.Target;
+        bool populationReady = host.TitleScreen.TitleVisible || host.LocalWorld is not { } preparing || preparing.PreparePopulation(focus);
+
+        // The renderer also prepares requested portraits outside the camera's loading reach.
         if (!host.TitleScreen.TitleVisible && host.ActiveCharacters is { } near) near.LoadingFocus = new Vector2(focus.X, focus.Z);
+
         bool charactersReady = host.ActiveCharacters is not { } characters || !characters.ContentPending &&
             !host.Session.CurrentSnapshot.Characters.Any(c => AwaitsLook(c, characters));
         bool sceneReady = host.TitleScreen.TitleVisible ? host.TitleScreen.TitleSceneReady : populationReady && charactersReady &&
             host.Gpu?.Streamer is not { Idle: false } && !(host.Gpu?.Objects?.LoadingPending > 0) && !(host.Gpu?.Foliage?.LoadingPending > 0);
+
         var guard = host.Gpu?.Guard;
-        _guardSeconds = guard is { Pressure: true } ? _guardSeconds + seconds : 0;
-        if (!sceneReady && _guardSeconds >= GuardWait && (host.TitleScreen.TitleVisible || populationReady))
+        if (guard is { Pressure: true }) _guardSeconds += seconds;
+        bool heldBack = guard is { Pressure: true } && _guardSeconds >= GuardWait;
+        if (!sceneReady && heldBack && (host.TitleScreen.TitleVisible || populationReady))
         {
             sceneReady = true;
             if (_guardSeconds - seconds < GuardWait)
@@ -329,35 +396,55 @@ sealed class SceneTransitions(GameHost host)
                     + $"of the {guard.BudgetBytes / 1048576} MB budget)");
             }
         }
-        bool creationEditor = host.CharacterEditor.PendingCreation is not null
-            || host.Player.CharacterEditor.EditorOpen && host.CharacterEditor.CreationWarmOwed;
-        if (creationEditor && !host.TitleScreen.TitleVisible)
-        {
-            // A new game shows the character editor before the world: keep the loading cover up until the characters the editor's scene draws are
-            // listed and drawable (the shown one, and in the bar the seated others: the rest of the squad and the world's NPCs are not drawn, so
-            // they must not block readiness; the draw list holds the look and place each is drawn with) and, in the Meitou UI, the bar scene has
-            // finished streaming in.
-            bool editorCharactersReady = host.ActiveCharacters is not { } editorChars || !editorChars.ContentPending
-                && host.Player.CharacterEditor.EditorFocus is { } edited && host.Player.CharacterEditor.EditorCharacters.All(id =>
-                    !host.Characters.EditorDraws(id, edited.Character, out _) || editorChars.Lists(host.Characters.DrawKey(id))
-                    || host.Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.Id == id) is not { Appearance: not null });
-            if (host.CharacterEditor.PendingCreation is not null || !editorCharactersReady || host.CharacterEditor.Bar.EditorBarPending)
-                return;
-            (Warming, SkyArrival, PresentationHour) = (false, null, null);
-            if (host.ActiveCharacters is { } editorCharacters) editorCharacters.LoadingFocus = null;
-            host.Loader.Screen?.Finish();
-            host.Loader.ReportLoading($"the editor scene was ready in {_warmSeconds:0.0} s; the editor opens first");
-            return;
-        }
+
+        return (populationReady, charactersReady, sceneReady, heldBack);
+    }
+
+    /// <summary>
+    /// Waits for the character editor's own scene before opening it.
+    /// </summary>
+    void WarmEditor(bool heldBack)
+    {
+        // A new game shows the character editor before the world: keep the loading cover up until the characters the editor's scene draws are
+        // listed and drawable (the shown one, and in the bar the seated others: the rest of the squad and the world's NPCs are not drawn, so
+        // they must not block readiness; the draw list holds the look and place each is drawn with) and, in the Meitou UI, the bar scene has
+        // finished streaming in. Textures the guard holds back are not waited for here either, and the bar for BarWait only: it is never laid
+        // out while the ground under it may not load (the editor then opens on its stage).
+        bool editorCharactersReady = host.ActiveCharacters is not { } editorChars
+            || !(heldBack ? editorChars.LooksPending : editorChars.ContentPending)
+            && host.Player.CharacterEditor.EditorFocus is { } edited && host.Player.CharacterEditor.EditorCharacters.All(id =>
+                !host.Characters.EditorDraws(id, edited.Character, out _) || editorChars.Lists(host.Characters.DrawKey(id))
+                || host.Session.CurrentSnapshot.Characters.FirstOrDefault(c => c.Id == id) is not { Appearance: not null });
+
+        if (host.CharacterEditor.PendingCreation is not null || !editorCharactersReady) return;
+        if (_guardSeconds < BarWait && host.CharacterEditor.Bar.EditorBarPending) return;
+
+        (Warming, SkyArrival, PresentationHour) = (false, null, null);
+        if (host.ActiveCharacters is { } editorCharacters) editorCharacters.LoadingFocus = null;
+        FinishCover();
+        host.Loader.ReportLoading($"the editor scene was ready in {_warmSeconds:0.0} s; the editor opens first");
+    }
+
+    /// <summary>
+    /// Tracks the content queues, retires the title's uploads and reveals the settled view.
+    /// </summary>
+    void WarmView(double seconds, bool populationReady, bool charactersReady, bool sceneReady)
+    {
         if (!sceneReady)
         {
             // Once the content was ready, a few things coming into range (the title's drifting camera, a part resolved the next frame) pause the run:
-            // restarting it held the cover up to a second more each time. A long frame restarts it, as when ready.
-            if (!_warmContentReady || seconds >= SmoothFrame) SmoothSeconds = ReadySeconds = 0;
+            // restarting it held the cover up to a second more each time. A long frame restarts the smooth run, as when ready, but never the pacing
+            // limit: where every frame is long, a texture sharpened now and then would keep the cover up for minutes.
+            // Offscreen the last part to arrive needs a fresh HUD draw and, where enabled, its fade.
+            if (!_warmContentReady || HeadlessView || seconds >= SmoothFrame)
+                (SmoothSeconds, MeasuresPace) = (0, false);
+
+            if (!_warmContentReady) ReadySeconds = 0;
             ReportWarmProgress(seconds, populationReady, charactersReady, sceneReady: false);
             if (_warmSeconds >= _nextWarmReport) ReportPreparing(populationReady, charactersReady);
             return;
         }
+
         if (host.TitleScreen.TitleVisible && !_titleWarmFinalized && host.Loader.Display is { } display)
         {
             // Streaming allocates after Boot's collection: retire its uploads and compact before exposing the menu.
@@ -367,19 +454,50 @@ sealed class SceneTransitions(GameHost host)
             ReportWarmProgress(seconds, populationReady, charactersReady, sceneReady: true);
             return;
         }
-        _warmContentReady = true;
-        ReadySeconds += seconds;
-        SmoothSeconds = seconds < SmoothFrame ? SmoothSeconds + seconds : 0;
+
+        bool ready = ViewSettled(seconds);
         ReportWarmProgress(seconds, populationReady, charactersReady, sceneReady: true);
-        // A machine that cannot draw the view at the smooth pace is let in after WarmLimit seconds of ready content, on the title as in play.
-        if ((host.TitleScreen.TitleVisible ? SmoothSeconds < TitleSmoothRun : SmoothSeconds < SmoothRun) && ReadySeconds < WarmLimit) return;
+        if (!ready) return;
+
         ShaderWork.MarkPrimed();
         Warming = false;
         if (host.ActiveCharacters is { } world) world.LoadingFocus = null;
-        host.Loader.Screen?.Finish();
+        FinishCover();
         SkyArrival?.Arrive();
         host.Loader.ReportLoading($"the view warmed up in {_warmSeconds:0.0} s");
     }
+
+    /// <summary>
+    /// A window waits for a smooth run, bounded on slow GPUs. Offscreen the first ready frame draws the HUD and requests portraits.
+    /// A standalone capture also draws one frame with the normal passes before revealing. Other offscreen runs wait for the scenery fade.
+    /// </summary>
+    bool ViewSettled(double seconds)
+    {
+        if (_warmContentReady || !HeadlessView) ReadySeconds += seconds;
+
+        // The first ready draw still warms extra passes. A positive duration means a normal draw followed it (GameLoop.Frame).
+        bool normalFrame = SmoothSeconds > 0;
+        bool countFrame = !HeadlessView || MeasuresPace;
+        (_warmContentReady, MeasuresPace) = (true, true);
+
+        if (countFrame) SmoothSeconds = HeadlessView || seconds < SmoothFrame ? SmoothSeconds + seconds : 0;
+
+        if (CaptureOnly) return normalFrame || ReadySeconds >= WarmLimit;
+
+        return SmoothSeconds >= SettleTime || ReadySeconds >= WarmLimit;
+    }
+
+    /// <summary>
+    /// Time the loading bar and readiness check allow for a settled picture.
+    /// </summary>
+    double SettleTime => HeadlessView ? WorldObjectRenderer.InteractiveAppearFade
+        : host.TitleScreen.TitleVisible ? TitleSmoothRun
+        : SmoothRun;
+
+    /// <summary>
+    /// The offscreen view can be captured without waiting for the loading panels to slide out.
+    /// </summary>
+    void FinishCover() => host.Loader.Screen?.Finish(immediate: HeadlessView);
 
     /// <summary>
     /// Feeds the loading bar's view step from the warm-up's queues, shader work and smooth-frame run.
@@ -399,8 +517,7 @@ sealed class SceneTransitions(GameHost host)
             charPending,
             populationReady ? 0 : 1,
         ];
-        double run = title ? TitleSmoothRun : SmoothRun;
-        double smooth = sceneReady ? Math.Min(Math.Max(SmoothSeconds / run, ReadySeconds / WarmLimit), 1) : 0;
+        double smooth = sceneReady ? Math.Min(Math.Max(SmoothSeconds / SettleTime, ReadySeconds / WarmLimit), 1) : 0;
         var (done, label) = _progress.Frame(seconds, pending, sceneReady, smooth);
         screen.Report(done, label);
     }

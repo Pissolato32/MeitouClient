@@ -293,10 +293,10 @@ Meitou (`TerrainRenderer.Resolve`, `IWorldPostChain.TerrainResolveTargets`: `Pos
   High, paused, zoom 31 and 300): against the patches' second pass, about 100 of 8.3 M pixels differ by more than 3 %. The split's near rectangle
   (`NearScissor`, the scissor of the relief pass and the near program) counts its rows from the top there too: counted from the bottom, a zoomed-out view
   (where the split runs) showed the sky through the near ground, bounded by the march's distance (**Observed**, 20 characters in open desert at (36282, -50663), 10:18, zoom 689; whole at 300 to 2000 after).
-- **Prepass depth** (`TerrainPrepassDepth`; on macOS by default, Metal and MoltenVK alike; `MEITOU_TERRAIN_PREPASS_DEPTH=0` or `1` forces it off or on, for comparing): the
-  prepass's fragment writes its z as the depth too (`gl_FragDepth`), so the resolve's test (the stored depth equal to the z kept in the target) compares one value; that pass
-  gives up its early depth test. **Why**: neither API promises the fragment's z bit-equal to the depth the rasteriser stores, and a pixel where they differ is left out of the
-  resolve, showing the fog colour the scene was cleared to. **Observed** (a player's report from a Mac, v0.24.2, the ground at (-51282, 2573) seen from boom 10, pitch 39, 10:58):
+- **Prepass depth** (`TerrainPrepassDepth`; off by default; `MEITOU_TERRAIN_PREPASS_DEPTH=0` or `1` forces it off or on, for comparing): the resolve compares the stored depth
+  against the prepass's kept z within 2 ULPs (`resolveDepthMatches`, `2.4e-7 * z` under reversed float depth), tolerating 1-ULP rasteriser/fragment rounding differences without
+  writing `gl_FragDepth` so Early-Z and Apple Silicon hardware HSR stay active in the prepass. Setting `MEITOU_TERRAIN_PREPASS_DEPTH=1` restores the explicit `gl_FragDepth` write
+  (which previously defaulted on for macOS to work around 1-ULP near-ground fog pinholes). **Observed** (a player's report from a Mac, v0.24.2, the ground at (-51282, 2573) seen from boom 10, pitch 39, 10:58):
   light dots over the ground, 5.9 % of the pixels brighter than their surroundings, the same cell repeating every 60.7 pixels of the 1440-row picture along both axes;
   on Vulkan (RTX 4070) the same save and camera show none. **Observed** (RTX 4070, Vulkan, that view, displacement off, the relief pass on):
   with the kept z one float step off on one pixel in 31, the same light dots (5.2 % of the pixels, 0.4 % without); with the depth written too, 0.4 %; without that fault the
@@ -355,11 +355,13 @@ are then shaded at the point the march gives, as after their own march, so colou
   128-page (32 MiB) steps, to the demand plus 32 pages (`GrowAhead`), up to a cap of 2048 pages (1024 on budgets up to 12 GiB, 512 up to
   6 GiB; 0 MiB when parallax is off or unused), storing three 2D arrays (whole height R8 over `BakeSpan` = parallax depth x max depth x cliff
   scale, fine relief R16 over half that span, and sun self-shadow R8) plus two deviation maps. The pool and each new size are made off the
-  render thread ([Resizes off the render thread](#resizes-off-the-render-thread)); the swap copies live pages GPU-to-GPU
-  (`IGpuCommandList.CopyTextureLayers`) so baked pages survive growth or shrinking (shrinking waits 30 s of sustained lower demand) without
-  re-baking. Until the pool is made no page is read; while a larger one is made a page with no slot is not baked, as at the cap. A table per
-  level (64² pages round the eye, toroidal, RGBA8: the slot + 1) gives a page's layer. Pressure (VramGuard) releases the pool and the layers
-  march. **Observed** (RTX 4090, 2560×1440, The Hub, Sho-Battai, Squin): 97 to 129 MiB, 0 with parallax off.
+  render thread ([Resizes off the render thread](#resizes-off-the-render-thread)). A swap copies live pages GPU-to-GPU, nearest the focus
+  first on shrink. A table per level (64² pages round the eye, toroidal, RGBA8, slot + 1) gives a page's layer.
+  **Observed** (RTX 4090, 2560×1440, The Hub, Sho-Battai, Squin): 97 to 129 MiB, 0 with parallax off.
+- **Budget** (engine choice, [guard](engine.md)). Unused capacity retires after 30 s. At 85% held, the pool tries to halve every 4 s,
+  fitting both pools under 88% during the copy. At 88% use with no room to shrink, or immediately under pressure, the pool releases
+  and the layers march. Growth waits 4 s after a guard clamp, trim or refusal. On restart after that wait and at 80% use or higher,
+  growth is one 128-page step per second. Otherwise the pool can double from 256 pages to avoid repeated allocations on flights.
 - **Which pages**: each frame the pages inside the view whose pixels read their level (the level of the distance band they lie in, with the
   upscaler's texture bias less half a level), nearest the focus first; 8 new pages a frame, 4 baked again; a page no frame of the last 90 wanted
   gives its slot. Whole levels round the eye (the cache before) held the fine ones over a few metres only: at 1440p native no pixel read them.
@@ -487,8 +489,9 @@ new array, then re-bakes the material cache there and bumps `HeightSnapshot.Vers
 
 ### Resizes off the render thread
 
-The material cache's pool and the near arrays are resized without allocating on the render thread (`OffThreadTextures`): the new arrays are
-made on a streaming thread (`IGpuContext.CreateTextureOffThread`: a large array is a dedicated allocation of its own), the old ones stay in use,
+**Observed** (`OffThreadTextures`): the material cache and near arrays reserve the full replacement alongside the old arrays.
+The reservation survives guard samples until the worker allocates the set or the render thread takes or discards a failed set.
+New arrays are made on a streaming thread (`IGpuContext.CreateTextureOffThread`: a large array is a dedicated allocation of its own), the old ones stay in use,
 and the frame after they are made the render thread records their layout, the GPU copy of the live layers (on the frame's upload commands,
 after every bake and upload of the frames before) and the swap. One size is made at a time; a shrink the demand outgrows before it is made, a
 release, a disable and the renderer's disposal drop it, and a dropped set is freed once made. The far arrays still grow on the render thread

@@ -19,7 +19,7 @@ internal static class PublicUnits
     /// <summary>
     /// The units, in wire order.
     /// </summary>
-    public static readonly UnitTable Table = new(Build());
+    public static readonly UnitTable Table = Complete(new UnitTable(Build(), Frequent));
 
     /// <summary>
     /// The range animation times are quantised over (seconds) and its bits: a step of 4 ms.
@@ -42,6 +42,12 @@ internal static class PublicUnits
     const int AnimationWeightBits = 10;
 
     /// <summary>
+    /// Keep moving characters' pose, status and animation bytes apart from their identity and equipment.
+    /// </summary>
+    static bool Frequent(string name) => name is "Position" or "Yaw" or "DrawYaw" or "Animations" or "Flags" or "Body" or "Build"
+        or "Knockdown" or "DrawnPose" or "Task" or "LookAt" or "Stealth" or "Light" or "Bar" or "AnimationIntent" or "Activity";
+
+    /// <summary>
     /// The units of the public members.
     /// </summary>
     static CharacterUnit[] Build() =>
@@ -61,6 +67,21 @@ internal static class PublicUnits
         AppearanceUnit(),
         ..Generic(),
     ];
+
+    /// <summary>
+    /// <paramref name="table"/>, once every public member of a character has its unit in it: one left out would silently never reach a client.
+    /// </summary>
+    static UnitTable Complete(UnitTable table)
+    {
+        var sent = table.Members.Append(nameof(CharacterSnapshot.Id)).ToHashSet();
+        foreach (var member in typeof(CharacterSnapshot).GetProperties())
+        {
+            if (SnapshotBucketAttribute.Of(member) == SnapshotBucket.Public && !sent.Contains(member.Name))
+                throw new InvalidOperationException($"CharacterSnapshot.{member.Name} is public but has no unit in PublicUnits.");
+        }
+
+        return table;
+    }
 
     /// <summary>
     /// A hand-written unit of one member.
@@ -160,6 +181,7 @@ internal static class PublicUnits
         new("ModOpensInventory", static c => c.ModOpensInventory, static (c, v) => c.ModOpensInventory = v),
         new("CarriedByConsent", static c => c.CarriedByConsent, static (c, v) => c.CarriedByConsent = v),
         new("IsSquadLeader", static c => c.IsSquadLeader, static (c, v) => c.IsSquadLeader = v),
+        new("Dormant", static c => c.Dormant, static (c, v) => c.Dormant = v),
     ];
 
     #endregion
@@ -269,6 +291,8 @@ internal static class PublicUnits
             static (a, b) => ReferenceEquals(a.StuckBolts, b.StuckBolts)),
         CharacterUnit.Value("Jobs", static c => c.Jobs, static (c, v) => c.Jobs = v, static c => c.Jobs.Count == 0,
             static (a, b) => ReferenceEquals(a.Jobs, b.Jobs)),
+        CharacterUnit.Value("JobsStuck", static c => c.JobsStuck, static (c, v) => c.JobsStuck = v, static c => c.JobsStuck.Count == 0,
+            static (a, b) => ReferenceEquals(a.JobsStuck, b.JobsStuck)),
         RecordDeltaUnits.Of("Body", static c => c.Body, static (c, v) => c.Body = v, SameBody),
         RecordDeltaUnits.Of("Build", static c => c.Build, static (c, v) => c.Build = v, SameBuild),
         CharacterUnit.Value("Slave", static c => c.Slave, static (c, v) => c.Slave = v, static c => c.Slave is null),
@@ -283,7 +307,10 @@ internal static class PublicUnits
         CharacterUnit.Value("HeldBy", static c => c.HeldBy, static (c, v) => c.HeldBy = v, static c => c.HeldBy == default),
         CharacterUnit.Value("Carry", static c => c.Carry, static (c, v) => c.Carry = v, static c => c.Carry is null),
         CharacterUnit.Value("Lean", static c => c.Lean, static (c, v) => c.Lean = v, static c => c.Lean is null),
+        CharacterUnit.Value("HeldFloor", static c => c.HeldFloor, static (c, v) => c.HeldFloor = v, static c => c.HeldFloor is null,
+            static (a, b) => a.HeldFloor == b.HeldFloor),
         CharacterUnit.Value("Anchor", static c => c.Anchor, static (c, v) => c.Anchor = v, static c => c.Anchor is null),
+        CharacterUnit.Value("BedPosition", static c => c.BedPosition, static (c, v) => c.BedPosition = v, static c => c.BedPosition is null),
         CharacterUnit.Value("DrawnPose", static c => c.DrawnPose, static (c, v) => c.DrawnPose = v, static c => c.DrawnPose is null),
         CharacterUnit.Value("BoneMeshes", static c => c.BoneMeshes, static (c, v) => c.BoneMeshes = v, static c => c.BoneMeshes.Count == 0,
             static (a, b) => ReferenceEquals(a.BoneMeshes, b.BoneMeshes)),

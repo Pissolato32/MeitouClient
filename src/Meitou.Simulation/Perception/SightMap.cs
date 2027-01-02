@@ -2,6 +2,7 @@ using System.Numerics;
 using Meitou.Data.Gameplay;
 using Meitou.Data.Gameplay.Bodies;
 using Meitou.Data.World;
+using Meitou.Simulation.Combat;
 using Meitou.Simulation.Aggro;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Movement;
@@ -80,6 +81,12 @@ public interface ISightSource
     GroundHit? TopAt(string record, string id, System.Numerics.Vector3 position, System.Numerics.Quaternion rotation, bool destroyed,
         System.Numerics.Vector2 at) =>
         TopAt(record, id, position, rotation, destroyed, at, float.PositiveInfinity);
+    /// <summary>
+    /// Where the weather's shelter ray cast straight down over <paramref name="at"/> (X, Z) meets a placed BUILDING <paramref name="record"/> first
+    /// (<see cref="BuildingShape.RoofTriangles"/>), cached by <paramref name="id"/>; null when nothing of it lies there (and by default).
+    /// </summary>
+    GroundHit? RoofAt(string record, string id, System.Numerics.Vector3 position, System.Numerics.Quaternion rotation, bool destroyed,
+        System.Numerics.Vector2 at) => null;
     /// <summary>
     /// The X/Z box outside which <see cref="TopAt(TownBuilding, bool, System.Numerics.Vector2, float)"/> meets nothing of the building; null when it is
     /// not known (and by default).
@@ -165,9 +172,10 @@ public sealed class SightMap
     readonly record struct SiteRoom(int Room, string Record, Vector3 Position, Quaternion Rotation, bool Live);
 
     /// <summary>
-    /// A player building's lights, and what they were made from: its record, place and whether it stands indoors.
+    /// A player building's lights, what they were made from (record, place and whether it stands indoors) and their position in registry order.
     /// </summary>
-    readonly record struct SiteLightsRead(string Record, Vector3 Position, Quaternion Rotation, bool Indoors, IReadOnlyList<WorldLight> Lights);
+    readonly record struct SiteLightsRead(string Record, Vector3 Position, Quaternion Rotation, bool Indoors, IReadOnlyList<WorldLight> Lights,
+        long Order);
 
     /// <summary>
     /// The player buildings' lights as last read, by site id: placing one building changes no other's, and reading thousands takes tens of
@@ -213,9 +221,13 @@ public sealed class SightMap
     /// </summary>
     readonly List<Lamp> _siteLamps = [];
     /// <summary>
-    /// Each completed player building that has a lamp, with its lights, read when the building registry changed; a change of rooms alone reuses them.
+    /// Each completed player building that has a lamp. Keep registry order across upgrades and removals so the light sum rounds identically.
     /// </summary>
-    readonly List<(Construction.BuildSite Site, IReadOnlyList<WorldLight> Lights)> _siteSources = [];
+    readonly SortedList<long, (Construction.BuildSite Site, IReadOnlyList<WorldLight> Lights)> _siteSources = [];
+    /// <summary>
+    /// Structural edits since the last registry pass, independent of the host's snapshot cadence.
+    /// </summary>
+    readonly Construction.SiteChanges _siteChanges = new();
     /// <summary>
     /// The completed player buildings' lamps whose radius overlaps each cell.
     /// </summary>
@@ -384,8 +396,9 @@ public sealed class SightMap
     void LampCells(int lamp, bool add)
     {
         var l = _lamps[lamp].Light;
-        for (int x = CellOf(l.Position.X - l.Radius); x <= CellOf(l.Position.X + l.Radius); x++)
-            for (int z = CellOf(l.Position.Z - l.Radius); z <= CellOf(l.Position.Z + l.Radius); z++)
+        float reach = l.Reach;
+        for (int x = CellOf(l.Position.X - reach); x <= CellOf(l.Position.X + reach); x++)
+            for (int z = CellOf(l.Position.Z - reach); z <= CellOf(l.Position.Z + reach); z++)
                 Toggle(_lampCells, (x, z), lamp, add);
     }
 
@@ -449,6 +462,7 @@ public sealed class SightMap
         _machines = world.Machines;
         _world = world;
         _relations = world.SystemOf<AggroSystem>()?.Relations;
+        _combat = world.SystemOf<CombatSystem>();
         _count = world.Characters.HighWater;
         if (_place.Length < _count) Grow();
 
@@ -769,6 +783,11 @@ public sealed class SightMap
     /// The relations <see cref="Contests"/> reads for treaties and coalitions between human factions (the aggro system's), null without them.
     /// </summary>
     FactionRelations? _relations;
+
+    /// <summary>
+    /// The turrets, whose lamps shine where their guns point (<see cref="CombatSystem.TurretTurn"/>); set at each update.
+    /// </summary>
+    CombatSystem? _combat;
     /// <summary>
     /// Each character's sight-cone forward: its drawn facing (<see cref="CharacterAnimation.DrawYaw"/>), else its facing.
     /// </summary>
@@ -845,9 +864,10 @@ public sealed class SightMap
     int RoomAt(Vector3 at)
     {
         if (!_roomCells.TryGetValue((CellOf(at.X), CellOf(at.Z)), out var list)) return -1;
+        int room = -1;
         foreach (int r in list)
-            if (_rooms[r].Volume.Contains(at)) return r;
-        return -1;
+            if (_rooms[r].Volume.Contains(at) && _rooms[r].Volume.Within(room < 0 ? null : _rooms[room].Volume)) room = r;
+        return room;
     }
 
     /// <summary>
@@ -918,14 +938,26 @@ public sealed class SightMap
         if (!Powered(lamp) || l.Interior != inside) return 0;
         // The original also matches the light's floor when both are inside; a lamp of another building's interior is taken as on another floor.
         if (inside && (room != _place[slot] || lampFloor != floor)) return 0;
-        float d2 = Vector3.DistanceSquared(l.Position, at), r2 = l.Radius * l.Radius;
+        // A lamp on a turret's gun shines where the gun points: the original's sampler reads the light node's place and direction as they are now
+        // (FUN_140a08da0, getDerivedPosition and getDerivedDirection, Verified).
+        var (source, direction) = (l.Position, l.Direction);
+        if (l.Joints is { } joints && _combat is { } combat)
+        {
+            float reach = l.Reach;
+            if (Vector3.DistanceSquared(l.Position, at) > reach * reach) return 0;
+
+            var turn = combat.TurretTurn(l.PlacementId, joints);
+            (source, direction) = (Vector3.Transform(source, turn), Vector3.TransformNormal(direction, turn));
+        }
+
+        float d2 = Vector3.DistanceSquared(source, at), r2 = l.Radius * l.Radius;
         if (d2 > r2) return 0;
         float f = 1 - d2 / r2;
         if (l.Type == WorldLightType.Spot)
         {
-            var to = at - l.Position;
+            var to = at - source;
             float len = to.Length();
-            float cos = len > 1e-4f ? Vector3.Dot(to / len, l.Direction) : 1;
+            float cos = len > 1e-4f ? Vector3.Dot(to / len, direction) : 1;
             float cosOuter = StrictMathF.Cos(l.OuterAngle * 0.5f), cosInner = StrictMathF.Cos(l.InnerAngle * 0.5f);
             f *= Math.Clamp(cosInner != cosOuter ? (cos - cosOuter) / (cosInner - cosOuter) : cos >= cosOuter ? 1 : 0, 0, 1);
         }
@@ -964,7 +996,7 @@ public sealed class SightMap
     static bool Clocked(ISightSource source, WorldLight light) => light.Rule == WorldLightRule.Night && source.IsLightBuilding(light.BuildingId);
 
     /// <summary>
-    /// Rebuilds the completed player buildings' rooms and lamps when the building registry changed (a level-placed building bought is a town
+    /// Updates the completed player buildings' rooms and lamps when the building registry changed (a level-placed building bought is a town
     /// building, already counted), and their lamps when a room comes or goes. The source is the population's own until a town building brings one,
     /// so a base with no town loaded near it has its rooms and lamps too. Per registry or room change, serial.
     /// </summary>
@@ -990,19 +1022,65 @@ public sealed class SightMap
     /// </summary>
     void ReadSites(World world)
     {
-        var lights = new Dictionary<string, SiteLightsRead>(_siteLights.Count, StringComparer.Ordinal);
-        _siteSources.Clear();
-        foreach (var site in world.Buildings.All)
+        var registry = world.Buildings;
+        bool incremental = _siteChanges.Read(registry);
+        var sites = incremental ? _siteChanges.Sites : registry.All;
+        var lights = incremental ? _siteLights : new Dictionary<string, SiteLightsRead>(_siteLights.Count, StringComparer.Ordinal);
+
+        if (incremental) ForgetSources();
+        else _siteSources.Clear();
+
+        foreach (var site in sites)
         {
-            if (!site.Complete || site.Destroyed || site.LevelPlacement is not null) continue;
-            var read = lights[site.Id] = LightsOf(site);
-            if (read.Lights.Any(Lights)) _siteSources.Add((site, read.Lights));
+            if (!Standing(site)) continue;
+
+            var read = LightsOf(site, registry.OrderOf(site));
+            lights[site.Id] = read;
+            if (read.Lights.Any(Lights)) _siteSources.Add(read.Order, (site, read.Lights));
+
             ShowSiteRoom(site);
         }
 
-        _siteLights = lights;
-        var gone = _siteRooms.Where(e => e.Value.Live && !lights.ContainsKey(e.Key)).ToList();
-        foreach (var (id, room) in gone) SiteRoomCells(id, room, live: false);
+        // Hide rooms after allocating the new ones, keeping each site's place number even if it is later restored.
+        if (incremental)
+        {
+            foreach (string id in _siteChanges.Ids)
+            {
+                if (Standing(registry.Find(id))) continue;
+
+                lights.Remove(id);
+                HideSiteRoom(id);
+            }
+        }
+        else
+        {
+            foreach (string id in _siteLights.Keys)
+                if (!lights.ContainsKey(id)) HideSiteRoom(id);
+
+            _siteLights = lights;
+        }
+    }
+
+    /// <summary>
+    /// An existing town placement bought by a player keeps its town room and lamps.
+    /// </summary>
+    static bool Standing(Construction.BuildSite? site) => site is { Complete: true, Destroyed: false, LevelPlacement: null };
+
+    /// <summary>
+    /// A replacement may reuse an id at a different registry position. Keep the cached lights until we know if their inputs changed.
+    /// </summary>
+    void ForgetSources()
+    {
+        foreach (string id in _siteChanges.Ids)
+            if (_siteLights.TryGetValue(id, out var read)) _siteSources.Remove(read.Order);
+    }
+
+    /// <summary>
+    /// A removed or no longer standing player building loses its room.
+    /// </summary>
+    void HideSiteRoom(string id)
+    {
+        if (_siteRooms.TryGetValue(id, out var room) && room.Live) SiteRoomCells(id, room, live: false);
     }
 
     /// <summary>
@@ -1013,16 +1091,16 @@ public sealed class SightMap
     /// <summary>
     /// The lights of <paramref name="site"/>: those read before when it still is what they were read from.
     /// </summary>
-    SiteLightsRead LightsOf(Construction.BuildSite site)
+    SiteLightsRead LightsOf(Construction.BuildSite site, long order)
     {
         bool indoors = site.Parent is not null && !site.Outside;
         if (_siteLights.TryGetValue(site.Id, out var had)
             && (had.Record, had.Position, had.Rotation, had.Indoors) == (site.Record, site.Position, site.Rotation, indoors))
         {
-            return had;
+            return had with { Order = order };
         }
 
-        return new SiteLightsRead(site.Record, site.Position, site.Rotation, indoors, _source!.SiteLights(site));
+        return new SiteLightsRead(site.Record, site.Position, site.Rotation, indoors, _source!.SiteLights(site), order);
     }
 
     /// <summary>
@@ -1078,7 +1156,7 @@ public sealed class SightMap
     {
         _siteLamps.Clear();
         _siteCells.Clear();
-        foreach (var (site, lights) in _siteSources)
+        foreach (var (site, lights) in _siteSources.Values)
         {
             int room = RoomOfLamp(site);
             foreach (var placed in lights)
@@ -1087,18 +1165,21 @@ public sealed class SightMap
                 var l = room >= 0 ? placed with { Interior = true, Floor = site.Floor } : placed;
                 int lamp = _siteLamps.Count;
                 _siteLamps.Add(new Lamp(l, room, l.Floor, false, Clocked(_source!, l), site.Id));
-                for (int x = CellOf(l.Position.X - l.Radius); x <= CellOf(l.Position.X + l.Radius); x++)
-                    for (int z = CellOf(l.Position.Z - l.Radius); z <= CellOf(l.Position.Z + l.Radius); z++)
+                float reach = l.Reach;
+                for (int x = CellOf(l.Position.X - reach); x <= CellOf(l.Position.X + reach); x++)
+                    for (int z = CellOf(l.Position.Z - reach); z <= CellOf(l.Position.Z + reach); z++)
                         Into(_siteCells, (x, z), lamp);
             }
         }
     }
 
     /// <summary>
-    /// The room key for <paramref name="site"/>'s parent: a town building's full key or a player building's site id.
+    /// The room key for <paramref name="site"/>'s parent (<see cref="Construction.TownLookup.HostKeyOf"/>): a town building's full key or a player
+    /// building's site id. The house can be of the zone beside the site's own (#4175: furniture in a house on a zone border).
     /// </summary>
     string ParentKey(Construction.BuildSite site, string parent) =>
-        parent.Contains(':') || _siteRooms.ContainsKey(parent) ? parent : BuildingKey.Of(site.Zone, parent);
+        _world is { } world ? Construction.TownLookup.HostKeyOf(world, site, parent)
+        : parent.Contains(':') || _siteRooms.ContainsKey(parent) ? parent : BuildingKey.Of(site.Zone, parent);
 
     /// <summary>
     /// The room of <paramref name="parent"/>, a building <paramref name="site"/> stands in or on, by its key (<see cref="ParentKey"/>); -1 when
@@ -1177,6 +1258,18 @@ public sealed class SightMap
     public int FloorOfFixture(World world, Locks.Fixture fixture) => HeldFloor(world, fixture, HolderRoom(world, fixture));
 
     /// <summary>
+    /// Whether a character at <paramref name="at"/> stands in the building <paramref name="fixture"/> is in (<see cref="BuildingOfFixture"/>; outdoors
+    /// for one in none) on the fixture's floor (<see cref="FloorOfFixture(World, Locks.Fixture)"/>).
+    /// </summary>
+    internal bool OnFloorOf(World world, Locks.Fixture fixture, Vector3 at)
+    {
+        int room = HolderRoom(world, fixture);
+        if (RoomAt(at) != room) return false;
+
+        return room < 0 || _rooms[room].Volume.FloorAt(at) == HeldFloor(world, fixture, room);
+    }
+
+    /// <summary>
     /// The floor of a fixture's object in its own building (its <c>getFloor</c>): the floor it stores there
     /// (<see cref="Locks.Fixture.Floor"/>), else the one at its position (<see cref="FloorAt(string, Vector3)"/>). A piece placed in another
     /// building reads 0 here: ask <see cref="FloorOfFixture(World, Locks.Fixture)"/> (this one is kept for built mods).
@@ -1205,10 +1298,60 @@ public sealed class SightMap
     /// </summary>
     public bool InRoomOfSite(Construction.BuildSite site, int place)
     {
-        if (!Construction.SiteReach.InBuilding(site)) return place < 0 || place == PlaceAt(site.Position);
+        bool inside = Construction.SiteReach.InBuilding(site);
+        return InRoom(inside, inside ? RoomOfSite(site) : PlaceAt(site.Position), place);
+    }
 
-        int room = RoomOfSite(site);
-        return room < 0 || place == room;
+    /// <summary>
+    /// Whether <paramref name="at"/> lies in the room of the building holding <paramref name="site"/>, widened by <paramref name="margin"/>; false
+    /// when the map holds no room for it.
+    /// </summary>
+    internal bool NearRoomOfSite(Construction.BuildSite site, Vector3 at, float margin) =>
+        RoomOfSite(site) is >= 0 and var room && NearRoom(room, at, margin);
+
+    /// <summary>
+    /// Whether <paramref name="at"/> lies in <paramref name="room"/> (<see cref="PlaceAt"/>), widened by <paramref name="margin"/>.
+    /// </summary>
+    internal bool NearRoom(int room, Vector3 at, float margin) => _rooms[room].Volume.Contains(at, margin);
+
+    /// <summary>
+    /// The nearest room (<see cref="PlaceAt"/>) within <paramref name="margin"/> of <paramref name="at"/>, to a quarter of it, the smaller of
+    /// two as near (<see cref="InteriorVolume.Within"/>); -1 when there is none.
+    /// </summary>
+    internal int RoomNear(Vector3 at, float margin)
+    {
+        const int steps = 4;
+        int room = -1, nearest = steps + 1;
+        for (int x = CellOf(at.X - margin); x <= CellOf(at.X + margin); x++)
+        {
+            for (int z = CellOf(at.Z - margin); z <= CellOf(at.Z + margin); z++)
+            {
+                if (!_roomCells.TryGetValue((x, z), out var list)) continue;
+
+                foreach (int r in list)
+                {
+                    while (nearest > 1 && NearRoom(r, at, margin * (nearest - 1) / steps)) (room, nearest) = (r, nearest - 1);
+                    if (room >= 0 && r != room && _rooms[r].Volume.Within(_rooms[room].Volume) && NearRoom(r, at, margin * nearest / steps)) room = r;
+                }
+            }
+        }
+
+        return room;
+    }
+
+    /// <summary>
+    /// The rule of <see cref="InRoomOfSite(Construction.BuildSite, int)"/> for a site in the place <paramref name="own"/>, in a building or not.
+    /// </summary>
+    static bool InRoom(bool inside, int own, int place) => place == own || (inside ? own : place) < 0;
+
+    /// <summary>
+    /// <see cref="InRoomOfSite(Construction.BuildSite, int)"/> for a search over many spots: the site's room is looked up once, not per spot.
+    /// </summary>
+    internal Func<Vector3, bool> InRoomOfSite(Construction.BuildSite site)
+    {
+        bool inside = Construction.SiteReach.InBuilding(site);
+        int own = inside ? RoomOfSite(site) : PlaceAt(site.Position);
+        return inside && own < 0 ? static _ => true : spot => InRoom(inside, own, PlaceAt(spot));
     }
 
     /// <summary>
@@ -1268,6 +1411,25 @@ public sealed class SightMap
     /// a building the map does not hold.
     /// </summary>
     public bool Covers(string building, float x, float z) => _roomOf.TryGetValue(building, out int r) && _rooms[r].Volume.ContainsGround(x, z);
+
+    /// <summary>
+    /// The key of the building whose indoor volume a ray cast straight down over the ground point (<paramref name="x"/>, <paramref name="z"/>) meets
+    /// first, whatever the point's height (<c>UtilityT::isIndoors_forWaypoint</c>, <c>FUN_1409b2ab0</c>, <b>Verified</b>: from 1000 above, collision
+    /// group 13, the interior masks): the one with the highest top; null when none lies under it.
+    /// </summary>
+    internal string? BuildingUnder(float x, float z)
+    {
+        if (!_roomCells.TryGetValue((CellOf(x), CellOf(z)), out var list)) return null;
+
+        int top = -1;
+        foreach (int r in list)
+        {
+            var volume = _rooms[r].Volume;
+            if ((top < 0 || volume.YMax > _rooms[top].Volume.YMax) && volume.ContainsGround(x, z)) top = r;
+        }
+
+        return top >= 0 ? _rooms[top].Key : null;
+    }
 
     /// <summary>
     /// Whether the map holds an indoor volume for <paramref name="building"/> (the key of a fixture's building): its <c>isIndoors</c> handle is then

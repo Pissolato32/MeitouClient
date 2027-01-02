@@ -60,6 +60,16 @@ sealed class ServerHubHost : IDisposable
     readonly ReplicationHub _hub;
 
     /// <summary>
+    /// Administration data for this server's data directory.
+    /// </summary>
+    readonly Administration.ServerDatabase? _database;
+
+    /// <summary>
+    /// Optional outgoing staff notifications, independent of the tick loop.
+    /// </summary>
+    readonly DiscordAlerts? _alerts;
+
+    /// <summary>
     /// The lobby and presence of a hub that listens over Steam (null otherwise).
     /// </summary>
     readonly SteamHosting? _hosting;
@@ -75,6 +85,11 @@ sealed class ServerHubHost : IDisposable
     readonly PlayerPositionHistory? _positions;
 
     /// <summary>
+    /// Dedicated server Meitou weapon possession log, independent of the web dashboard.
+    /// </summary>
+    readonly MeitouHolderLog? _meitouLog;
+
+    /// <summary>
     /// Dedicated server 30-day economy statistics and monitoring, independent of the web dashboard.
     /// </summary>
     readonly Administration.EconomyMonitor? _economy;
@@ -83,6 +98,11 @@ sealed class ServerHubHost : IDisposable
     /// Dedicated server economy monitor, or null on client-hosted runs.
     /// </summary>
     internal Administration.EconomyMonitor? Economy => _economy;
+
+    /// <summary>
+    /// Distinct logins in server history, including players absent from the current world.
+    /// </summary>
+    internal long? TotalPlayers => _database?.TotalPlayers;
 
     /// <summary>
     /// What the server says of itself to anyone who asks on its UDP port.
@@ -110,38 +130,69 @@ sealed class ServerHubHost : IDisposable
     long _loggedSends;
 
     /// <summary>
+    /// Optional snapshots of shareable data mods.
+    /// </summary>
+    readonly ModPublisher? _publisher;
+
+    /// <summary>
     /// A host for a hub accepting on <paramref name="port"/> over the transport of <paramref name="options"/>, with the roster put in its player mode before
     /// the first client joins, the loose sound files of <paramref name="mods"/> named on the wire and the mods' <paramref name="commands"/> taken from
     /// players (docs/modding.md "Networked commands").
     /// </summary>
-    ServerHubHost(GameOptions options, int port, Func<IReadOnlyList<LoadedMod>> mods, ModCommands? commands, ModParityManifest parity,
-        IHubHostActions hostActions)
+    ServerHubHost(Content.GameInstall install, GameOptions options, int port, Func<IReadOnlyList<LoadedMod>> mods, ModCommands? commands,
+        ModParityManifest parity, IHubHostActions hostActions)
     {
         var listener = OpenListener(options, port);
         bool dedicated = !options.StopWithHost;
+        string? adminPassword = ResolveAdminPassword(options);
+
+        try
+        {
+            if (dedicated || File.Exists(ServerFiles.Database)) _database = new(adminPassword, dedicated);
+        }
+        catch (Exception e)
+        {
+            listener.Dispose();
+            throw new ListenFailedException("storage", $"Cannot open {ServerFiles.Database}: {e.Message}", e);
+        }
+
         double joinRate = options.JoinRate ?? (dedicated ? HubSettings.DefaultJoinRate : 0);
-        int maxQueue = options.MaxQueue ?? (dedicated || options.MaxPlayers > 0 ? HubSettings.DefaultMaxQueue : 0);
-        int maxClients = options.MaxPlayers > 0 ? options.MaxPlayers + Math.Max(0, maxQueue) + 16 : 0;
+        string? password = ResolveServerPassword(options);
+        _identity = new ServerIdentity(options, parity, password is { Length: > 0 });
+        if (dedicated) _alerts = DiscordAlerts.Start(options, _identity.Info.Name, _database);
+
+        if (!string.IsNullOrWhiteSpace(options.ShareMods)) _publisher = new ModPublisher(install, parity, options.ShareMods);
+
         var settings = new HubSettings
         {
             Mode = options.PlayerMode,
             NoPlayerShops = options.NoPlayerShops,
+            HideSpeedVoters = options.HideSpeedVoters,
             MutualWar = options.MutualWar,
             Motd = options.Motd,
+            DiscordUrl = options.DiscordUrl,
+            KofiUrl = options.KofiUrl,
             ModParity = parity,
+            ModDownloads = _publisher,
             HostToken = ResolveHostToken(options),
             LocalSteamId = options.StopWithHost && SteamTransports.Wanted(options) ? SteamSession.Current?.Online?.LocalSteamId ?? 0 : 0,
-            AdminPassword = ResolveAdminPassword(options),
-            ServerPassword = ResolveServerPassword(options),
-            ModerationFile = Multiplayer.ServerFiles.Moderation,
+            AdminPassword = adminPassword,
+            ServerPassword = password,
+            Store = _database,
+            Dedicated = dedicated,
+            TicketServer = _identity.Info.Name,
+            TicketFile = dedicated ? ServerFiles.Database : null,
+            Notify = _alerts is null ? null : _alerts.Enqueue,
+            ModerationFile = _database is null ? ServerFiles.Moderation : ServerFiles.Database,
             RulesFile = Multiplayer.ServerFiles.Rules,
-            ChannelsFile = Multiplayer.ServerFiles.Channels,
+            ChannelsFile = _database is null ? ServerFiles.Channels : ServerFiles.Database,
             PlayerChatChannels = options.PlayerChatChannels,
             GlobalChatOptOut = options.GlobalChatOptOut,
-            MaxClients = maxClients,
+            MaxClients = options.ClientLimit,
+            MaxUnseated = options.MaxPlayers > 0 ? 0 : HubSettings.MostPlayers + options.PendingSlots,
             MaxPlayers = options.MaxPlayers,
             JoinRate = joinRate,
-            MaxQueue = maxQueue,
+            MaxQueue = options.QueueSlots,
             MaxKeyframesPerSend = dedicated ? HubSettings.DefaultMaxKeyframesPerSend : 0,
             ChatLocalRadius = options.ChatLocalRadius,
             MeitouChatHighlight = !options.NoMeitouChatHighlight,
@@ -156,14 +207,14 @@ sealed class ServerHubHost : IDisposable
         Console.WriteLine($"{ListeningLine} {_hub.Endpoint}{SecretsNote(settings)}");
         if (SteamTransports.Wanted(options)) _hosting = SteamHosting.Start(port, options.MaxPlayers);
 
-        _identity = new ServerIdentity(options, parity, settings.ServerPassword is { Length: > 0 });
         if (listener is UdpServerListener udp) udp.Query = () => _identity.Info;
         if (!options.StopWithHost)
         {
             _positions = new PlayerPositionHistory();
+            _meitouLog = new MeitouHolderLog();
             _economy = new Administration.EconomyMonitor();
         }
-        if (options.Public) _listing = new ServerListing(options.PublicPort ?? port);
+        if (options.Public) _listing = new ServerListing(options.PublicPort ?? port, options.PublicHost);
     }
 
     /// <summary>
@@ -190,10 +241,15 @@ sealed class ServerHubHost : IDisposable
     /// </summary>
     static IListener OpenListenerOn(GameOptions options, int port)
     {
-        if (!SteamTransports.Wanted(options)) return Transports.Listen(options.EffectiveTransport, port, ListenBind(options));
+        if (!SteamTransports.Wanted(options))
+        {
+            var udp = new UdpOptions { MaxConnections = options.UdpLimit };
+            return Transports.Listen(options.EffectiveTransport, port, ListenBind(options), udp);
+        }
 
         var steam = SteamTransports.Listen(port, out string? problem)
             ?? throw new ListenFailedException("hub", $"Steam refused port {port}: {problem}");
+        steam.UnlimitedPlayers = options.MaxPlayers <= 0;
         if (!options.StopWithHost) return steam;
 
         try
@@ -257,9 +313,9 @@ sealed class ServerHubHost : IDisposable
     /// "Mod parity") once the hub is to listen: a client whose mods differ is refused with it. <paramref name="commands"/> are the mods' command types
     /// players may send (null: none). <paramref name="hostActions"/> carry out the host's saves and loads.
     /// </summary>
-    public static ServerHubHost? Start(GameOptions options, Func<IReadOnlyList<LoadedMod>> mods, ModCommands? commands,
+    public static ServerHubHost? Start(Content.GameInstall install, GameOptions options, Func<IReadOnlyList<LoadedMod>> mods, ModCommands? commands,
         Func<ModParityManifest> parity, IHubHostActions hostActions) =>
-        options.Listen is { } port ? new ServerHubHost(options, port, mods, commands, parity(), hostActions) : null;
+        options.Listen is { } port ? new ServerHubHost(install, options, port, mods, commands, parity(), hostActions) : null;
 
     /// <summary>
     /// Whether the server's host is gone (<c>--stop-with-host</c>) and the run is to end.
@@ -324,6 +380,7 @@ sealed class ServerHubHost : IDisposable
     {
         _hub.Frame(world, overloaded);
         _positions?.Sample(_hub, world);
+        _meitouLog?.Sample(world);
         if (_economy is not null)
         {
             world.Economy ??= _economy;
@@ -378,6 +435,9 @@ sealed class ServerHubHost : IDisposable
         _listing?.Dispose();
         _hosting?.Dispose();
         _hub.Dispose();
+        _publisher?.Dispose();
+        _alerts?.Dispose();
+        _database?.Dispose();
         _positions?.Dispose();
         _economy?.Dispose();
     }

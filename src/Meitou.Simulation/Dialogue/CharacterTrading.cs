@@ -11,9 +11,7 @@ using Meitou.Simulation.Population;
 namespace Meitou.Simulation.Dialogue;
 
 /// <summary>
-/// What the character trading window trades (the original's <c>CharacterTrading_*</c> handler classes). The original's window also serves bail (DA
-/// 43, <c>CharacterTrading_PrisonerBailout</c>; Meitou shows bail as a conversation list, <see cref="DialogueSystem"/>) and animals (DA 48,
-/// <c>CharacterTrading_AnimalBuying</c>).
+/// The services of the character trading window (the original's <c>CharacterTrading_*</c> handlers).
 /// </summary>
 public enum CharacterTradeKind : byte
 {
@@ -28,7 +26,11 @@ public enum CharacterTradeKind : byte
     /// <summary>
     /// The player buys animals (DA 48, <c>CharacterTrading_AnimalBuying</c>).
     /// </summary>
-    AnimalBuying
+    AnimalBuying,
+    /// <summary>
+    /// The player pays bail (DA 43, <c>CharacterTrading_PrisonerBailout</c>).
+    /// </summary>
+    PrisonerBail
 }
 
 /// <summary>
@@ -55,10 +57,10 @@ public sealed record ConfirmCharacterTrade(IReadOnlyList<CharacterId> Selected) 
 public sealed record CloseCharacterTrade : SimCommand;
 
 /// <summary>
-/// DA 41 <c>CHOOSE_SLAVES_SELLING</c>, DA 42 <c>CHOOSE_SLAVES_BUYING</c> and DA 48 <c>CHOOSE_ANIMALS_BUYING</c> (<c>FUN_140680560</c>,
-/// docs/game/economy.md section 12): the character trading window (<c>FUN_14072a880</c>), opened as the conversation closes, with the speaker as the
-/// slaver or animal seller and the player character as the customer. At most one window per seat; it closes on confirm, cancel, or when its seat is
-/// gone or the seller or customer is no longer awake (engine choice).
+/// DA 41 / 42 (slaves), 43 (prisoner bail) and 48 (animals) (<c>FUN_140680560</c>,
+/// docs/game/economy.md 11.5 and 12): the character trading window (<c>FUN_14072a880</c>), opened as the conversation closes, with the speaker as the
+/// slaver, jailer or animal seller and the player character as the customer. Each seat has at most one window. It closes on confirm, cancel,
+/// loss of the seat or when either participant is no longer awake (engine choice).
 /// </summary>
 sealed class CharacterTrading(DialogueSystem system, PopulationData data)
 {
@@ -124,7 +126,7 @@ sealed class CharacterTrading(DialogueSystem system, PopulationData data)
     public CharacterTradeView? ViewOf(int seat) => _characterTradeViews.GetValueOrDefault(seat);
 
     /// <summary>
-    /// Asks for the window a DA 41 / 42 / 48 line chose for <paramref name="seat"/>, opened by <see cref="OpenCharacterTrade"/> (val0 the price
+    /// Asks for the window a DA 41 / 42 / 43 / 48 line chose for <paramref name="seat"/>, opened by <see cref="OpenCharacterTrade"/> (val0 the price
     /// override).
     /// </summary>
     public void OpenAfter(int seat, CharacterTradeKind kind, CharacterId slaver, CharacterId player, int price) =>
@@ -164,10 +166,7 @@ sealed class CharacterTrading(DialogueSystem system, PopulationData data)
     }
 
     /// <summary>
-    /// Opens the window a DA 41 / 42 / 48 line asked for on <paramref name="seat"/> (as the conversation ends), when the customer is a player
-    /// character. Selling lists the customer's squad members that are not dead and within 300 units of the slaver, the customer included; buying
-    /// lists every character in slave state 1 owned by the slaver's faction that is not dead (engine reading of the original's per-owner slave set);
-    /// animal buying lists the seller's town and squad animals in range.
+    /// Opens the requested character trading window as the conversation ends, when the customer is a player character.
     /// </summary>
     public void OpenCharacterTrade(World world, int seat)
     {
@@ -179,42 +178,77 @@ sealed class CharacterTrading(DialogueSystem system, PopulationData data)
         {
             return;
         }
+
         var rows = new List<CharacterTradeRow>();
         if (t.Kind == CharacterTradeKind.SlaveSelling)
         {
-            if (world.Squads.Find(pc.SquadId) is { } squad)
+            AddSaleRows(rows, world, pc, s, t.Price);
+        }
+        else if (t.Kind == CharacterTradeKind.PrisonerBail)
+        {
+            if (system.Arrests is not { } arrests) return;
+
+            foreach (var (id, _, price) in arrests.BailOffers(world, t.Slaver, t.Player))
             {
-                foreach (var id in squad.Members)
-                {
-                    if (table.TryResolveNext(id, out int m) && table.Cold(m) is { Medical.Dead: false } mc
-                        && Vector3.Distance(table.Next[m].Position, table.Next[s].Position) <= SlaveSaleRange)
-                    {
-                        string name = world.ShownName(mc, ShownPlace.Window);
-                        rows.Add(new(id, name, SalePrice(mc, t.Price),
-                            [(Loc.Tr("Name:"), name), (Loc.Tr("WARNING: Character will become a slave!"), "")], []));
-                    }
-                }
+                if (table.TryResolveNext(id, out int slot) && table.Cold(slot) is { } prisoner)
+                    rows.Add(PurchaseRow(world, id, prisoner, price, true));
             }
+
+            if (rows.Count == 0) world.PostAbout(pc, Loc.Tr("Nobody here to bail out."));
         }
         else if (t.Kind == CharacterTradeKind.AnimalBuying)
         {
             foreach (var (id, ac) in AnimalsForSale(world, s, sc))
             {
                 string name = world.ShownName(ac, ShownPlace.Window);
-                rows.Add(new(id, name, AnimalPrice(ac, t.Price), AnimalPanel(ac), [(name, ""), (Loc.Tr("Age:"), AgeLine(ac))]));
+                rows.Add(new(id, name, AnimalPrice(ac, t.Price), AnimalPanel(ac), [(name, ""), ("Age:", AgeLine(ac))]));
             }
         }
         else
         {
             foreach (var (id, c) in SlavesForSale(world, s, sc))
-                rows.Add(new(id, world.ShownName(c, ShownPlace.Window), PurchasePrice(world, c, t.Price),
-                    StatLines(c, StatsEnumerated.Strength, StatsEnumerated.Dexterity, StatsEnumerated.Toughness, StatsEnumerated.MeleeAttack,
-                        StatsEnumerated.MeleeDefence),
-                    StatLines(c, StatsEnumerated.Labouring, StatsEnumerated.Farming, StatsEnumerated.Cooking, StatsEnumerated.Engineering,
-                        StatsEnumerated.Medic)));
+                rows.Add(PurchaseRow(world, id, c, PurchasePrice(world, c, t.Price), false));
         }
 
         _characterTrades[seat] = new(++_characterTradeId, t.Kind, t.Slaver, t.Player, rows);
+    }
+
+    /// <summary>
+    /// DA 41 offers living squad members in range of the slaver, the customer included.
+    /// </summary>
+    static void AddSaleRows(List<CharacterTradeRow> rows, World world, CharacterCold customer, int slaver, int price)
+    {
+        if (world.Squads.Find(customer.SquadId) is not { } squad) return;
+
+        var table = world.Characters;
+        foreach (var id in squad.Members)
+        {
+            if (!table.TryResolveNext(id, out int m) || table.Cold(m) is not { Medical.Dead: false } member) continue;
+            if (Vector3.Distance(table.Next[m].Position, table.Next[slaver].Position) > SlaveSaleRange) continue;
+
+            string name = world.ShownName(member, ShownPlace.Window);
+            rows.Add(new(id, name, SalePrice(member, price),
+                [("Name:", name), ("WARNING: Character will become a slave!", "")], []));
+        }
+    }
+
+    /// <summary>
+    /// DA 42 and 43 show the same stats. Bail also puts the prisoner's faction above Strength (FUN_1406ab890).
+    /// </summary>
+    CharacterTradeRow PurchaseRow(World world, CharacterId id, CharacterCold c, long price, bool bail)
+    {
+        var combat = StatLines(c, StatsEnumerated.Strength, StatsEnumerated.Dexterity, StatsEnumerated.Toughness, StatsEnumerated.MeleeAttack,
+            StatsEnumerated.MeleeDefence);
+        var skills = StatLines(c, StatsEnumerated.Labouring, StatsEnumerated.Farming, StatsEnumerated.Cooking, StatsEnumerated.Engineering,
+            StatsEnumerated.Medic);
+
+        if (bail && ((uint)c.Faction < (uint)data.Factions.Count || data.Relations.IsClan(c.Faction)))
+        {
+            string faction = world.ShownFactionName(c.Faction, data.FactionRecord(c.Faction));
+            combat = [("Faction:", faction), .. combat];
+        }
+
+        return new(id, world.ShownName(c, ShownPlace.Window), price, combat, skills);
     }
 
     /// <summary>
@@ -282,37 +316,37 @@ sealed class CharacterTrading(DialogueSystem system, PopulationData data)
     {
         float k = c.Stats?.Scale ?? 1;
         string Whole(StatsEnumerated stat) => ((int)((c.Stats?[stat] ?? 0) * k)).ToString(CultureInfo.InvariantCulture);
-        return [(Loc.Tr("Strength:"), Whole(StatsEnumerated.Strength)), (Loc.Tr("Melee Attack:"), Whole(StatsEnumerated.MeleeAttack)),
-            (Loc.Tr("Gender:"), Loc.Tr(c.Appearance?.Female == true ? "Female" : "Male"))];
+        return [("Strength:", Whole(StatsEnumerated.Strength)), ("Melee Attack:", Whole(StatsEnumerated.MeleeAttack)),
+            ("Gender:", c.Appearance?.Female == true ? "Female" : "Male")];
     }
 
     /// <summary>
-    /// The Age row: the age word (<see cref="AnimalData.AgeWord"/>) and the age x 100, as "Adult (85)".
+    /// The Age row: the English age word (<see cref="AnimalData.AgeWord"/>, translated by the client UI) and the age x 100, as "Adult (85)".
     /// </summary>
     static string AgeLine(CharacterCold c)
     {
         float age = c.Stats?.Scale ?? 1;
-        return $"{Loc.Tr(AnimalData.AgeWord(age))} ({((int)(age * 100)).ToString(CultureInfo.InvariantCulture)})";
+        return $"{AnimalData.AgeWord(age)} ({((int)(age * 100)).ToString(CultureInfo.InvariantCulture)})";
     }
 
     /// <summary>
-    /// One label/value line per stat: its name and its whole raw value.
+    /// One label/value line per stat: its English <c>main.pot</c> <c>msgid</c> and its whole raw value.
     /// </summary>
     static (string, string)[] StatLines(CharacterCold c, params StatsEnumerated[] stats) =>
-        [.. stats.Select(s => (Loc.Tr(StatName(s)), ((int)(c.Stats?[s] ?? 0)).ToString(CultureInfo.InvariantCulture)))];
+        [.. stats.Select(s => (StatName(s), ((int)(c.Stats?[s] ?? 0)).ToString(CultureInfo.InvariantCulture)))];
 
     /// <summary>
-    /// A stat's label.
+    /// A stat's <c>CharacterTrading</c> label (<c>FUN_1406a7970</c>, <c>main.pot</c> <c>msgid</c>s with trailing colons).
     /// </summary>
     static string StatName(StatsEnumerated s) => s switch
     {
-        StatsEnumerated.MeleeAttack => "Melee Attack",
-        StatsEnumerated.MeleeDefence => "Melee Defence",
-        _ => s.ToString(),
+        StatsEnumerated.MeleeAttack => "Melee Attack:",
+        StatsEnumerated.MeleeDefence => "Melee Defence:",
+        _ => s + ":",
     };
 
     /// <summary>
-    /// The buyer's money the window shows and gates the confirm by: the player's when buying; when selling the slaver's squad purse (its shop's money
+    /// The money shown and checked on confirm: the player's when buying or paying bail, else the slaver's purse (its shop's money
     /// for a trader), with <see cref="World.SlaveSaleFix"/> (Meitou, #2615) at least the price of every row, as the purse is never paid from.
     /// </summary>
     long BuyerMoney(World world, CharacterTrade t)
@@ -362,14 +396,14 @@ sealed class CharacterTrading(DialogueSystem system, PopulationData data)
 
         foreach (var (seat, t) in _characterTrades)
         {
-            bool buying = t.Kind != CharacterTradeKind.SlaveSelling;
-            string title = t.Kind switch
+            var (title, confirm) = t.Kind switch
             {
-                CharacterTradeKind.SlaveBuying => "Buying Slaves",
-                CharacterTradeKind.AnimalBuying => "Buying Animals",
-                _ => "Selling Slaves",
+                CharacterTradeKind.SlaveBuying => ("Buying Slaves", "Buy"),
+                CharacterTradeKind.AnimalBuying => ("Buying Animals", "Buy"),
+                CharacterTradeKind.PrisonerBail => ("Pay Bounty", "Pay"),
+                _ => ("Selling Slaves", "Sell"),
             };
-            _characterTradeViews[seat] = new(t.Id, t.Kind, t.Slaver, t.Player, Loc.Tr(title), Loc.Tr(buying ? "Buy" : "Sell"),
+            _characterTradeViews[seat] = new(t.Id, t.Kind, t.Slaver, t.Player, title, confirm,
                 BuyerMoney(world, t), t.Rows);
         }
     }
@@ -386,6 +420,12 @@ sealed class CharacterTrading(DialogueSystem system, PopulationData data)
         long buyerMoney = BuyerMoney(world, t);
         var table = world.Characters;
         if (!table.TryResolveNext(t.Slaver, out int s) || table.Cold(s) is not { } sc) return;
+
+        if (t.Kind == CharacterTradeKind.PrisonerBail)
+        {
+            ConfirmBail(world, t, selected, buyerMoney);
+            return;
+        }
 
         var customer = CustomerFaction(world, t);
         var chosen = new List<(int Slot, CharacterCold Cold, long Price)>();
@@ -428,6 +468,24 @@ sealed class CharacterTrading(DialogueSystem system, PopulationData data)
                 world.Economy?.Record(world, Trading.EconomyEvent.Cash(world.Tick, Trading.EconomyFlowKind.Outflow,
                     Trading.EconomySource.SlavePurchase, total, customer.Index, -1, chosen.Count));
         }
+    }
+
+    /// <summary>
+    /// Recheck the desk's offers before paying. Skip released prisoners and never charge more than the displayed price.
+    /// </summary>
+    void ConfirmBail(World world, CharacterTrade trade, IReadOnlyList<CharacterId> selected, long money)
+    {
+        if (system.Arrests is not { } arrests) return;
+
+        var prices = arrests.BailOffers(world, trade.Slaver, trade.Player)
+            .ToDictionary(o => o.Prisoner, o => o.Price);
+        var chosen = trade.Rows
+            .Where(row => selected.Contains(row.Character) && prices.TryGetValue(row.Character, out int price) && price == row.Price)
+            .ToList();
+
+        if (chosen.Sum(row => row.Price) > money) return;
+
+        foreach (var row in chosen) arrests.PayBail(world, row.Character, trade.Player);
     }
 
     /// <summary>
@@ -548,7 +606,7 @@ sealed class CharacterTrading(DialogueSystem system, PopulationData data)
     /// relations toward the player's faction: the slaver's +4, the sold one's own -4; it obeys the slaver's squad (job 187) and is chained
     /// (<see cref="Chain"/>).
     /// </summary>
-    void Sell(World world, CharacterCold c, CharacterCold slaver, CharacterId customer)
+    internal void Sell(World world, CharacterCold c, CharacterCold slaver, CharacterId customer)
     {
         Locks.FixtureRegistry.Enslave(world, c, slaver.Faction, slaver.SquadId);
         Chain(c);

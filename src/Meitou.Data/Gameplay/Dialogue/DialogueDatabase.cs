@@ -65,6 +65,11 @@ public static class DialogueEvents
     public const int DefeatedSquad = 15;
 
     /// <summary>
+    /// 48 ENTER_BIOME: the area arrival banter's (<c>runCustomDialog</c> <c>FUN_140684d70</c> writes 0x30, <b>Verified</b>).
+    /// </summary>
+    public const int EnterBiome = 48;
+
+    /// <summary>
     /// 70 LOST_LEG: what a character cries when a leg is cut off.
     /// </summary>
     public const int LostLeg = 70;
@@ -497,8 +502,8 @@ public sealed class DialogueSet
     }
 
     /// <summary>
-    /// A line under its event-1 dialogue opens a window other than a trade (conditions not checked): the character sells or buys slaves, sells
-    /// animals or opens the character editor (a plastic surgeon) when talked to.
+    /// A line under its event-1 dialogue offers a service other than a trade (conditions not checked): the character sells or buys slaves, sells
+    /// animals, opens the character editor (a plastic surgeon) or grants faction membership (a Shinobi Thieves boss) when talked to.
     /// </summary>
     public bool Serves
     {
@@ -510,12 +515,17 @@ public sealed class DialogueSet
     }
 
     /// <summary>
-    /// Whether a line's action opens a window other than a trade that serves the player: selling or buying slaves, buying animals, the character
-    /// editor.
+    /// Whether the player's conversation can open the animal purchase window (DA 48), regardless of line conditions.
+    /// </summary>
+    public bool SellsAnimals => TalkReaches(static action => action == DialogueActions.ChooseAnimalsBuying);
+
+    /// <summary>
+    /// Whether a line's action provides a player service other than a trade: selling or buying slaves, buying animals, the character editor, or
+    /// raising faction rank (Shinobi Thieves membership).
     /// </summary>
     public static bool IsService(int action) =>
         action is DialogueActions.ChooseSlavesSelling or DialogueActions.ChooseSlavesBuying or DialogueActions.ChooseAnimalsBuying
-            or DialogueActions.CharacterEditor;
+            or DialogueActions.CharacterEditor or DialogueActions.IncreaseFactionRank;
 
     /// <summary>
     /// Whether a line under the event-1 dialogue has an effect whose action passes <paramref name="test"/>.
@@ -556,10 +566,21 @@ public sealed class DialogueSet
     /// Whether a line under any of the set's dialogues has the effect <paramref name="action"/> (conditions not checked): the debug menu's Recruit
     /// row asks it for <see cref="DialogueActions.JoinSquadWithEdit"/> and <see cref="DialogueActions.JoinSquadFast"/>.
     /// </summary>
-    public bool HasEffect(int action)
+    public bool HasEffect(int action) => HasLine(n => n.Effects.Any(e => e.Action == action));
+
+    /// <summary>
+    /// Whether a line under any of the set's dialogues hires the speaker's squad for a time (<see cref="DialogueNode.AiContract"/>, conditions not
+    /// checked), as a mercenary captain's does.
+    /// </summary>
+    public bool OffersContract() => HasLine(static n => n.AiContract is not null);
+
+    /// <summary>
+    /// Whether <paramref name="test"/> holds for a line under any of the set's dialogues.
+    /// </summary>
+    bool HasLine(Func<DialogueNode, bool> test)
     {
         var seen = new HashSet<DialogueNode>();
-        bool Walk(DialogueNode n) => seen.Add(n) && (n.Effects.Any(e => e.Action == action) || n.Children.Any(Walk));
+        bool Walk(DialogueNode n) => seen.Add(n) && (test(n) || n.Children.Any(Walk));
         return ByEvent.Values.Any(nodes => nodes.Any(Walk));
     }
 }

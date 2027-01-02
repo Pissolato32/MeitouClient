@@ -184,6 +184,11 @@ sealed class FrontendScreens(PlayerInterface player)
         public bool SplitAmount { get; init; }
 
         /// <summary>
+        /// Live progress of an optional, cancellable mod transfer.
+        /// </summary>
+        public Func<Host.Replica.ModProgress>? Download { get; set; }
+
+        /// <summary>
         /// A text-entry prompt in place of the text (<see cref="MessageTextInput"/>).
         /// </summary>
         public MessageTextInput? TextInput { get; init; }
@@ -541,8 +546,15 @@ sealed class FrontendScreens(PlayerInterface player)
     /// Asks before restarting in a new clan from the server's start (the one its game was begun with), confirming against the faction shown now so
     /// a later seat change cannot kill the new faction.
     /// </summary>
-    void ConfirmRestart() =>
-        AskRestart("Start a new clan? All your characters will die and leave corpses. The main faction and shared clans are spared.");
+    void ConfirmRestart()
+    {
+        bool spared = RestartSparesFaction(player.Session.CurrentSnapshot, player.Viewer.Faction);
+        string text = spared
+            ? "Leave this faction and start a new solo faction with a fresh character? "
+                + "Nobody in your current faction will be harmed, even if other members are offline."
+            : "Start a new faction? All characters in your current faction will die and leave corpses, and your faction will be dissolved.";
+        AskRestart(text, spared);
+    }
 
     /// <summary>
     /// Requests multiplayer character unstuck for the seat's currently selected character(s) and closes the Esc menu if open.
@@ -559,25 +571,38 @@ sealed class FrontendScreens(PlayerInterface player)
     /// <summary>
     /// Offers a player whose faction has nobody left (<see cref="Simulation.Player.SeatView.NobodyLeft"/>) a new clan, as the Restart button does.
     /// </summary>
-    internal void OfferRestart() => AskRestart("Nobody is left in your faction. Start a new one?");
+    internal void OfferRestart()
+    {
+        bool spared = RestartSparesFaction(player.Session.CurrentSnapshot, player.Viewer.Faction);
+        AskRestart("Nobody is left in your faction. Start a new one?", spared);
+    }
+
+    /// <summary>
+    /// Whether the viewer's current faction stays intact on a restart: it is shared with another player (online or offline) or is the main faction,
+    /// matching the server's <c>SessionCommands.Alone</c>.
+    /// </summary>
+    static bool RestartSparesFaction(Simulation.WorldSnapshot snapshot, int faction) =>
+        !Ui.ClanSection.IsSolo(snapshot) || snapshot.HumanFactions.Any(hf => hf.Index == faction && !hf.Clan);
 
     /// <summary>
     /// The Restart message box with the question <paramref name="text"/>; confirming opens a second confirmation with a 5-second countdown before
     /// sending the command for the faction shown now.
     /// </summary>
-    void AskRestart(string text)
+    void AskRestart(string text, bool spared)
     {
         if (!CanRestart) return;
 
         int faction = player.Viewer.Faction;
+        string second = spared
+            ? "Are you really sure you want to leave this faction and start a new one? "
+                + "Your current faction will not be harmed, and this cannot be undone."
+            : "Are you really sure you want to restart your faction? This cannot be undone.";
         player.Confirm("Restart", text, AskReallySure, "Restart");
 
         void AskReallySure()
         {
             long unlockAt = System.Diagnostics.Stopwatch.GetTimestamp() + (long)(5.0 * System.Diagnostics.Stopwatch.Frequency);
-            player.Confirm("Are you really sure?",
-                "Are you really sure you want to restart your clan? This cannot be undone.",
-                Restart, "Restart", confirmUnlockAt: unlockAt);
+            player.Confirm("Are you really sure?", second, Restart, "Restart", confirmUnlockAt: unlockAt);
         }
 
         void Restart()
@@ -715,7 +740,7 @@ sealed class FrontendScreens(PlayerInterface player)
         switch (e.Widget)
         {
             case "ResumeButton": player.FaithfulScreens.Close("menu"); break;
-            case "RestartButton" when !title: ConfirmRestart(); break;
+            case Multiplayer.MultiplayerLayouts.RestartButton when !title: ConfirmRestart(); break;
             case Multiplayer.MultiplayerLayouts.UnstuckButton when !title: RequestUnstuck(); break;
             case "NewGameButton" when title || CanUseLocalSaves():
                 if (!wasOpen)
@@ -735,9 +760,16 @@ sealed class FrontendScreens(PlayerInterface player)
                 }
 
                 break;
-            case "ExtrasButton":
             case "OptionsButton": player.RaiseScreenAction(e); break;
             case Multiplayer.MultiplayerLayouts.TitleButton: player.MultiplayerDialog.Open(); break;
+            case "ReplaysButton":
+                player.FaithfulScreens.Close("menu");
+                player.OpenReplays?.Invoke();
+                break;
+            case Multiplayer.TicketWindow.Button:
+                player.FaithfulScreens.Close("menu");
+                player.Help.Open();
+                break;
             case Multiplayer.MultiplayerLayouts.MenuButton:
                 player.FaithfulScreens.Close("menu");
                 player.HostMenu.OpenForRole();
@@ -1037,13 +1069,9 @@ sealed class FrontendScreens(PlayerInterface player)
     /// <summary>
     /// Makes the named buttons live: enabled, each its own action.
     /// </summary>
-    static void Enable(UiBindings b, params string[] names)
+    internal static void Enable(UiBindings b, params string[] names)
     {
-        foreach (string name in names)
-        {
-            b.Disabled.Remove(name);
-            b.Actions[name] = name;
-        }
+        foreach (string name in names) b.Enable(name);
     }
 
     /// <summary>
@@ -1062,6 +1090,35 @@ sealed class FrontendScreens(PlayerInterface player)
     }
 
     /// <summary>
+    /// Only controls offered by this connection take space in the game menu.
+    /// </summary>
+    void BindServerButtons(UiBindings b)
+    {
+        if (player.HostMenu.Offered)
+        {
+            Enable(b, Multiplayer.MultiplayerLayouts.UnstuckButton);
+            b.Text[Multiplayer.MultiplayerLayouts.UnstuckButton] = UpperCaption("Unstuck");
+        }
+        else b.Hidden.Add(Multiplayer.MultiplayerLayouts.UnstuckButton);
+
+        if (CanRestart)
+        {
+            Enable(b, Multiplayer.MultiplayerLayouts.RestartButton);
+            b.Text[Multiplayer.MultiplayerLayouts.RestartButton] = UpperCaption("Restart");
+        }
+        else b.Hidden.Add(Multiplayer.MultiplayerLayouts.RestartButton);
+
+        if (player.Tickets.Offered)
+        {
+            Enable(b, Multiplayer.TicketWindow.Button);
+            b.Text[Multiplayer.TicketWindow.Button] = player.Help.Caption.ToUpperInvariant();
+        }
+        else b.Hidden.Add(Multiplayer.TicketWindow.Button);
+
+        BindHostMenuButton(b);
+    }
+
+    /// <summary>
     /// The title's buttons (with Continue only while its save exists) and its credits, or the Esc menu's.
     /// </summary>
     void BindTitle(string id, UiBindings b)
@@ -1075,7 +1132,7 @@ sealed class FrontendScreens(PlayerInterface player)
 
         if (id == "menu")
         {
-            Enable(b, "ExitGameButton", "ResumeButton");
+            Enable(b, "ExitGameButton", "ResumeButton", "ReplaysButton");
             if (local && player.Viewer.Exists) Enable(b, "SaveGameButton");
             else b.Disabled.Add("SaveGameButton");
 
@@ -1084,25 +1141,12 @@ sealed class FrontendScreens(PlayerInterface player)
 
             foreach (var (widget, caption) in TitleMenu.MenuCaptions) b.Text[widget] = UpperCaption(caption);
 
-            if (player.HostMenu.Offered)
-            {
-                Enable(b, Multiplayer.MultiplayerLayouts.UnstuckButton);
-                b.Text[Multiplayer.MultiplayerLayouts.UnstuckButton] = UpperCaption("Unstuck");
-            }
-            else b.Hidden.Add(Multiplayer.MultiplayerLayouts.UnstuckButton);
-
-            if (CanRestart)
-            {
-                Enable(b, "RestartButton");
-                b.Text["RestartButton"] = UpperCaption("Restart");
-            }
-            else b.Hidden.Add("RestartButton");
-
-            BindHostMenuButton(b);
+            BindServerButtons(b);
+            Multiplayer.MultiplayerLayouts.PlaceMenuButtons(player.FaithfulScreens.Layout("menu"), b, player.InterfaceScale);
             return;
         }
 
-        Enable(b, "ExitButton", "ExtrasButton", "CreditsButton", Multiplayer.MultiplayerLayouts.TitleButton);
+        Enable(b, "ExitButton", "CreditsButton", "ReplaysButton", Multiplayer.MultiplayerLayouts.TitleButton);
         bool mergedImport = player.MeitouMainMenu && player.NativeMeitouHud;
         if (mergedImport)
         {
@@ -1306,7 +1350,7 @@ sealed class FrontendScreens(PlayerInterface player)
     {
         bool confirmLocked = PendingConfirmation is { } pending && pending.RemainingConfirmSeconds() > 0;
         b.Text["Root"] = PendingConfirmation?.Title ?? "";
-        b.Text["MessageText"] = PendingConfirmation?.Text ?? "";
+        b.Text["MessageText"] = PendingConfirmation?.Download?.Invoke().Text ?? PendingConfirmation?.Text ?? "";
         b.Text["ButtonA"] = PendingConfirmation?.ConfirmCaption() ?? "YES";
 
         if (PendingConfirmation is { OkOnly: true })
@@ -1529,6 +1573,13 @@ sealed class FrontendScreens(PlayerInterface player)
         }
 
         ScrollMessageText(controls);
+        if (PendingConfirmation?.Download?.Invoke() is { } progress && controls.FirstOrDefault(c => c.Name == "MessageText") is { } text)
+        {
+            float height = 10 * player.UiScale;
+            var bounds = text.Bounds;
+            var bar = new UiRect(bounds.X, bounds.Y + bounds.Height - height, bounds.Width, height);
+            ProgressLine.Add(controls, player.UiResources, player.Width, player.Height, bar, progress.Fraction, "mod-download-", text.Clip);
+        }
     }
 
     /// <summary>
@@ -1661,7 +1712,7 @@ sealed class FrontendScreens(PlayerInterface player)
 
         AddDatapanel(controls, "InfoPanel",
         [
-            (Loc.Tr("Date"), SlotDate(slot)), (Loc.Tr("File version"), info.Version.Length > 0 ? info.Version : "Ancient"),
+            (Loc.Tr("Date"), SlotDate(slot)), (Loc.Tr("File version"), info.Version.Length > 0 ? info.Version : Loc.Tr("Ancient")),
             (Loc.Tr("Faction name"), info.Faction), (Loc.Tr("Funds"), "c." + info.Funds.ToString(CultureInfo.InvariantCulture)),
             (Loc.Tr("Members size"), info.Members.ToString(CultureInfo.InvariantCulture)), (Loc.Tr("Location"), info.Area),
             (Loc.Tr("Day"), info.Day.ToString(CultureInfo.InvariantCulture)),

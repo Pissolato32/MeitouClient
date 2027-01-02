@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Meitou.Data.Fcs;
 using Meitou.Data.Gameplay;
 using Meitou.Data.Gameplay.Ai;
@@ -42,12 +43,12 @@ public sealed partial class ProductionSystem
     /// Cached operator counts by site during an open <see cref="ProductionJobRound"/> (null outside a round), built once per look in
     /// <see cref="PrepareJobChecks"/> so worker checks avoid rescanning <see cref="ColdColumn.Operator"/> per job.
     /// </summary>
-    Dictionary<string, int>? _roundOperators;
+    OperatorCounts? _roundOperators;
 
     /// <summary>
-    /// Reused dictionary backing <see cref="_roundOperators"/> across look rounds.
+    /// Reused index backing <see cref="_roundOperators"/> across look rounds.
     /// </summary>
-    readonly Dictionary<string, int> _roundOperatorPool = new(StringComparer.Ordinal);
+    readonly OperatorCounts _roundOperatorPool = new();
 
     /// <summary>
     /// Gives each player character named a job of the order's type on its site (when the site exists); a type a code mod offers on buildings goes
@@ -190,7 +191,7 @@ public sealed partial class ProductionSystem
     /// The per-job Haul to storage override of <paramref name="cold"/>'s currently running list job, or null to follow the faction's
     /// <see cref="PlayerFaction.HaulReach"/>.
     /// </summary>
-    static HaulReach? RunningJobReach(CharacterCold cold) =>
+    internal static HaulReach? RunningJobReach(CharacterCold cold) =>
         cold.Running is { Source: TaskSource.Job, Implicit: false, Job: >= 0 } run && run.Job < cold.Jobs.Count
             ? cold.Jobs[run.Job].HaulReach
             : null;
@@ -281,9 +282,14 @@ public sealed partial class ProductionSystem
                 return DecisionCheck.Blocked("blocked", default);
 
             if (PermaJobs.Follows(type)) return FollowCheck(world, slot, cold, k, runs);
+
+            // The engineer job goes on with the work it is on, whatever its finder would pick from here. When that work is out of range the job
+            // plans again, so it starts on the finder's pick.
+            bool replans = runs && type == TaskType.JobBuilder;
+            if (replans && owner.EngineerGoesOn(world, slot, cold)) return DecisionCheck.Runs;
             if (!owner.Runnable(world, slot, cold, k, out var stuck)) return DecisionCheck.Blocked("blocked", stuck);
 
-            return runs ? DecisionCheck.Runs : DecisionCheck.Run;
+            return runs && !replans ? DecisionCheck.Runs : DecisionCheck.Run;
         }
 
         /// <summary>
@@ -503,9 +509,10 @@ public sealed partial class ProductionSystem
     }
 
     /// <summary>
-    /// Nearby chairs and suppliers, shared across workers until the layout changes.
+    /// The seats (<see cref="MachineRegistry.Seats"/>) within an idle character's walk (<see cref="FindSeat"/>), shared across workers until the
+    /// layout changes.
     /// </summary>
-    readonly MachineNeighborhood _chairs = new(SeatRange);
+    readonly MachineNeighborhood _chairs = new(MathF.Sqrt(ConstructionSystem.SourceRangeSquared));
 
     /// <summary>
     /// Supplier buckets cover the horizontal projection of the item finder's sphere.
@@ -523,7 +530,8 @@ public sealed partial class ProductionSystem
     readonly MachineNeighborhood _putTargetsInReach = new(MathF.Sqrt(ConstructionSystem.SourceRangeSquared));
 
     /// <summary>
-    /// How far (X/Z) from where it idles a character sits down on a chair (engine choice: the original's sitter looks in its home town only).
+    /// How far (X/Z) from where it idles a character sits down on a chair that is not of the player town it stands in, such as one in a bought
+    /// house (engine choice: the original's sitter looks in the player town it stands in only, <see cref="SeatTown"/>).
     /// </summary>
     public const float SeatRange = 600;
 
@@ -538,7 +546,7 @@ public sealed partial class ProductionSystem
     /// with the jobs switch on and not sneaking (the tail has no slave test); Sleep and Sit not while it holds position, carries someone or is selected. <see cref="SquadAi.Ditch"/>: carried items a
     /// storage or machine takes go there (242; only with no queued orders). <see cref="SquadAi.Sleep"/>: an injured character lies in the bed the bed search
     /// finds (153, whose target finder it is, <b>Verified</b>; <see cref="Locks.FixtureRegistry.FindBed"/>) until healed (then 257 gets it up).
-    /// <see cref="SquadAi.Sit"/>: a free chair (275). The one it is on is kept while it holds (a bed within
+    /// <see cref="SquadAi.Sit"/>: a free chair (275, <see cref="FindSeat"/>). The one it is on is kept while it holds (a bed within
     /// <see cref="Locks.FixtureRegistry.BedSearchRange"/>). Distances are from the character.
     /// </summary>
     internal (TaskType Type, string Site)? ImplicitPick(World world, int slot)
@@ -582,16 +590,81 @@ public sealed partial class ProductionSystem
         // around does (Ai.IdleSeatPolicy); the building's own flag is not asked, so the player's people still sit in their private houses.
         if ((options & SquadAi.Sit) != 0)
         {
+            CampaignTown? town = null;
             if (on == TaskType.SitAround && cold.OperateSite is { } seat && Site(world, seat) is { Public: true } kept
-                && Gap(kept.Position, at) <= SeatRange)
+                && SeatInReach(world, slot, cold, kept, at, ref town))
                 return (TaskType.SitAround, seat);
 
-            var seats = _chairs.Within(world, SiteStamp(world), world.Machines.Seats, at, world.Machines.SeatsRevision);
-            if (NearestSite(world, cold, at, SeatRange, seats, IsSeat, (s, m) => s.Public && Free(world, slot, cold, s, m)) is { } free)
-                return (TaskType.SitAround, free);
+            if (FindSeat(world, slot, cold, at, ref town) is { } free) return (TaskType.SitAround, free);
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// The town whose seats an idle character takes wherever they stand in it: the one it stands in when its side owns it (275's finder
+    /// <c>FUN_1408caf00</c>, <b>Verified</b>: the character's current town, vfunc 0x78, owned by a player's faction); none otherwise.
+    /// </summary>
+    CampaignTown SeatTown(World world, int slot, CharacterCold cold)
+    {
+        if (_towns is not { } towns) return CampaignTown.None;
+
+        var town = Ai.AiSystem.StatusTownNow(towns, world, slot, cold);
+        return !town.IsNone && world.Players.SideOwns(cold, town.Owner(world, towns)) ? town : CampaignTown.None;
+    }
+
+    /// <summary>
+    /// Whether an idle character at <paramref name="at"/> goes to the seat <paramref name="site"/>: one of <paramref name="town"/>
+    /// (<see cref="SeatTown"/>; <c>FUN_1408cebe0</c> keeps the pieces whose town it is, <see cref="TownLookup.TownOf"/>, whatever their distance)
+    /// within the bound of a job's walk (<c>FUN_1405a3370</c>, docs/game/ai-tasks.md "Perma-jobs", Range), or any within <see cref="SeatRange"/>.
+    /// The town is asked for with the first seat it matters to (null before).
+    /// </summary>
+    bool SeatInReach(World world, int slot, CharacterCold cold, BuildSite site, Vector3 at, ref CampaignTown? town)
+    {
+        if (Gap(site.Position, at) <= SeatRange) return true;
+        if (!InFinderRange(site.Position, at)) return false;
+
+        var own = town ??= SeatTown(world, slot, cold);
+        return !own.IsNone && TownLookup.TownOf(world, site) == own;
+    }
+
+    /// <summary>
+    /// The seat an idle character sits down on (275's finder <c>FUN_1408caf00</c>, <b>Verified</b>): in reach (<see cref="SeatInReach"/>), one it
+    /// may use, open to the public itself, not one it just found no way to (<c>FUN_1405b0290</c>) and not taken by another, walkers to it included.
+    /// The nearest, ties to the lower site id (engine choice: the original takes the first of an arbitrary order). Null when there is none.
+    /// </summary>
+    string? FindSeat(World world, int slot, CharacterCold cold, Vector3 at, ref CampaignTown? town)
+    {
+        if (world.Machines.Seats.Count == 0) return null;
+
+        var seats = _chairs.WithinFor(world, SiteStamp(world), world.Machines.Seats, at, world.Players.OfCharacter(cold)?.Index ?? -1,
+            includeOpen: true, world.Machines.SeatsRevision);
+
+        // Outside a look round (the tick thread) the operators are counted once for this search, with the first seat that could do.
+        bool counted = false;
+        string? best = null;
+        float bestGap = float.MaxValue;
+        for (int k = 0; k < seats.Count; k++)
+        {
+            var m = seats[k];
+            if (Site(world, m) is not { Complete: true, Public: true } site) continue;
+
+            float gap = Gap(site.Position, at);
+            if (gap > bestGap || (gap == bestGap && string.CompareOrdinal(m.Site, best) > 0) || !SeatInReach(world, slot, cold, site, at, ref town))
+                continue;
+            if (!world.Players.MayUse(cold, site) || cold.IsUnreachable(site.Id, world.Tick)) continue;
+            if (_roundOperators is null)
+            {
+                BuildRoundOperators(world);
+                counted = true;
+            }
+            if (!Free(world, slot, cold, site, m)) continue;
+
+            (best, bestGap) = (m.Site, gap);
+        }
+
+        if (counted) _roundOperators = null;
+        return best;
     }
 
     /// <summary>
@@ -632,59 +705,111 @@ public sealed partial class ProductionSystem
         world.Fixtures.PrepareBedSearches();
         TownBuildingIndex();
         BuildRoundOperators(world);
+        _claims.BeginRound(world);
     }
 
     /// <summary>
-    /// Clears the per-round operator count map when <see cref="ProductionJobRound"/> closes.
+    /// Clears the per-round operator count map and haul loads when <see cref="ProductionJobRound"/> closes.
     /// </summary>
-    internal void EndJobChecks() => _roundOperators = null;
+    internal void EndJobChecks()
+    {
+        _roundOperators = null;
+        _claims.EndRound();
+    }
 
     /// <summary>
     /// Counts living operators per site once across <see cref="ColdColumn.Operator"/> for O(1) lookups during <see cref="ProductionJobRound"/>.
     /// </summary>
     void BuildRoundOperators(World world)
     {
-        var counts = _roundOperatorPool;
-        counts.Clear();
-        var table = world.Characters;
-        foreach (int i in table.Slots(ColdColumn.Operator))
-        {
-            ref readonly var n = ref table.Next[i];
-            if (!n.Alive || table.Cold(i) is not { } cold) continue;
-
-            string? s1 = cold.OperateSite is { } opSite && OnOperateTask(in n, cold, opSite, world.Machines.Find(opSite)) ? opSite : null;
-            string? s2 = null, s3 = null, s4 = null;
-            if (cold.Ai is { } mind)
-            {
-                if (mind.WorkPost is { } post) s2 = WorkSiteId(post);
-                if (mind.WorkOperate is { } op) s3 = WorkSiteId(op);
-                if (mind.PretendAt is { Kind: Meitou.Data.World.HomeSpotKind.Workstation, Piece: { } piece }
-                    && mind.Behaviour is Ai.AiBehaviour.Sit or Ai.AiBehaviour.Relax
-                    && (CharacterTask)n.Task == CharacterTask.Idle)
-                {
-                    s4 = TownWorkPrefix + piece;
-                }
-            }
-
-            if (s1 is not null) IncrementOperator(counts, s1);
-            if (s2 is not null && !string.Equals(s2, s1, StringComparison.Ordinal)) IncrementOperator(counts, s2);
-            if (s3 is not null && !string.Equals(s3, s1, StringComparison.Ordinal) && !string.Equals(s3, s2, StringComparison.Ordinal))
-                IncrementOperator(counts, s3);
-            if (s4 is not null && !string.Equals(s4, s1, StringComparison.Ordinal) && !string.Equals(s4, s2, StringComparison.Ordinal)
-                && !string.Equals(s4, s3, StringComparison.Ordinal))
-            {
-                IncrementOperator(counts, s4);
-            }
-        }
-
-        _roundOperators = counts;
+        _roundOperatorPool.Gather(world);
+        _roundOperators = _roundOperatorPool;
     }
 
     /// <summary>
-    /// Increments the operator count for <paramref name="site"/> in <paramref name="counts"/>.
+    /// Operators per site for a single read-only sweep. Keep town keys separate so an AI workstation or layout piece needs no prefixed string.
     /// </summary>
-    static void IncrementOperator(Dictionary<string, int> counts, string site) =>
-        counts[site] = counts.GetValueOrDefault(site) + 1;
+    internal sealed class OperatorCounts
+    {
+        /// <summary>
+        /// Player-built sites, indexed by site id.
+        /// </summary>
+        readonly Dictionary<string, (int Last, int Count)> _sites = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Town workplaces and pieces, indexed by their unprefixed keys.
+        /// </summary>
+        readonly Dictionary<string, (int Last, int Count)> _town = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Operators counted for a site, excluding the additional pretend users of training dummies, which are checked live.
+        /// </summary>
+        public int Count(string site)
+        {
+            if (!IsTownWork(site)) return _sites.GetValueOrDefault(site).Count;
+
+            var key = site.AsSpan(TownWorkPrefix.Length);
+            return _town.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(key, out var entry) ? entry.Count : 0;
+        }
+
+        /// <summary>
+        /// Each character contributes once to every site it works, even when it also holds that site as an AI post.
+        /// </summary>
+        public void Gather(World world)
+        {
+            _sites.Clear();
+            _town.Clear();
+
+            var table = world.Characters;
+            foreach (int i in table.Slots(ColdColumn.Operator))
+            {
+                ref readonly var next = ref table.Next[i];
+                if (!next.Alive || table.Cold(i) is not { } cold) continue;
+
+                if (next.Task == (byte)CharacterTask.Operate && cold.OperateSite is { } site)
+                {
+                    var machine = world.Machines.Find(site);
+                    if (OnOperateTask(in next, cold, site, machine)) AddSite(i, site, machine);
+                }
+
+                if (cold.Ai is not { } mind) continue;
+
+                if (mind.WorkPost is { } post) AddWorkplace(i, post);
+                if (mind.WorkOperate is { } work && !ReferenceEquals(work, mind.WorkPost)) AddWorkplace(i, work);
+                if (PretendPiece(in next, cold) is { } piece) Add(_town, piece, i);
+            }
+        }
+
+        /// <summary>
+        /// Counts a work post or an AI's current workplace under the same id as <see cref="WorkSiteId"/>.
+        /// </summary>
+        void AddWorkplace(int slot, TownBuilding building)
+        {
+            if (building.RuntimeKey is { } site) AddSite(slot, site, null);
+            else Add(_town, building.Key, slot);
+        }
+
+        /// <summary>
+        /// Uses a machine's cached key when it has one. A workplace can be held before its machine exists.
+        /// </summary>
+        void AddSite(int slot, string site, Machine? machine)
+        {
+            if (IsTownWork(site)) Add(_town, machine?.Place ?? WorkplaceKey(site), slot);
+            else Add(_sites, site, slot);
+        }
+
+        /// <summary>
+        /// Within a single slot's turn, a second mention of the same key counts no extra operator.
+        /// </summary>
+        static void Add(Dictionary<string, (int Last, int Count)> counts, string key, int slot)
+        {
+            ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(counts, key, out bool exists);
+            if (exists && entry.Last == slot) return;
+
+            entry.Last = slot;
+            entry.Count++;
+        }
+    }
 
     /// <summary>
     /// The training dummy's gain per second of the continuous entry (<b>Verified</b>, <c>UseableStuff</c> vfunc 0x4b0: <c>FUN_1408c64f0</c> with
@@ -1005,8 +1130,17 @@ public sealed partial class ProductionSystem
     /// </summary>
     string? DitchStore(World world, int slot, CharacterCold cold, Vector3 at, float range = float.MaxValue)
     {
-        if (PlayerOrders.Holds(world, slot) || cold.Inventory is not { } carried || !Ditchable(world, cold, carried).Any()) return null;
+        if (PlayerOrders.Holds(world, slot) || cold.Inventory is not { } carried) return null;
+        if (!HasDitchable(world, cold, carried)) return null;
 
+        return FindDitchTarget(world, cold, carried, at, range);
+    }
+
+    /// <summary>
+    /// Creates the storage ranking callback only after the character found something to ditch.
+    /// </summary>
+    string? FindDitchTarget(World world, CharacterCold cold, Inventory carried, Vector3 at, float range)
+    {
         var reach = world.Players.StoreReachOf(world, cold);
         int owner = world.Players.OfCharacter(cold)?.Index ?? -1;
         var targets = _putTargetsInReach.WithinFor(world, SiteStamp(world), world.Machines.PutTargets, at, owner,
@@ -1131,7 +1265,8 @@ public sealed partial class ProductionSystem
                 return false;
             }
 
-            // A pick whose plan fails on state 82 (no room for the material to fetch) fails the job (ConstructionSystem.EngineerPlans).
+            // The job starts on the finder's pick (EngineerGoesOn keeps one at work). A pick whose plan fails on state 82 (no room for the
+            // material to fetch) fails the job (ConstructionSystem.EngineerPlans).
             return Construction?.EngineerWork(world, slot) is { } pick
                 && Vector3.DistanceSquared(at, pick.Position) < JobRangeSq && Construction.EngineerPlans(world, slot, pick);
         }
@@ -1151,6 +1286,15 @@ public sealed partial class ProductionSystem
         stuck = cause;
         return false;
     }
+
+    /// <summary>
+    /// Whether the engineer job the character is on goes on with its work (<b>Verified</b>, <c>FUN_140510650</c> with <c>FUN_140506c00</c>:
+    /// docs/game/ai-tasks.md "Pick"): the pick keeps the running goal while its finder's score is above 0, whatever it would pick now, and plans
+    /// nothing again. The walk under way needs state 27 on its own target, so the character is not getting up and has the target in range.
+    /// </summary>
+    bool EngineerGoesOn(World world, int slot, CharacterCold cold) =>
+        Construction is { } sites && ConstructionSystem.HasWorkingArm(cold) && !CharacterFacts.GettingUp(cold, world.Tick)
+            && sites.EngineerTargetInRange(world, slot, cold) && sites.EngineerHasWork(world, slot, cold);
 
     /// <summary>
     /// A blocked job with no cause to show.
@@ -1237,6 +1381,8 @@ public sealed partial class ProductionSystem
                 ? Nothing
                 : null;
         }
+        if (IsShopCounter(m))
+            return OperatorsOf(world, id) - (OperatesAt(cold, id, m) ? 1 : 0) >= 1 ? Nothing : null;
         if (!m.Data.Operable) return Nothing;
         if (Staffed(world, slot, site, id, m, cold)) return Stuck(JobStuckKind.InUse);
         if (!HasWorkingArm(cold)) return Stuck(JobStuckKind.NoArm);
@@ -1281,7 +1427,7 @@ public sealed partial class ProductionSystem
     {
         if (m.Data.IsHauledAutomatic || FilledByHauler(m)) return AutoWork(world, site, m, cold, reach) ? null : Nothing;
         if (!CanHaulTo(m) || m.Closed || cold.Inventory is not { } inv) return Nothing;
-        if (CarriesFor(world, slot, m, inv, out var full)) return null;
+        if (CarriesFor(world, slot, cold, m, inv, out var full)) return null;
         if (FetchesLoose(world, cold, id)) return null;
         if (LooseFor(world, cold, at, m) is not null || (!m.Data.IsFurnace && HaulSource(world, cold, site, m, inv, reach) is not null)) return null;
 
@@ -1292,14 +1438,14 @@ public sealed partial class ProductionSystem
     /// Whether a carried item can go to <paramref name="store"/>. Keep the first item blocked by space on the same walk, for the case where
     /// there is nothing to fetch either.
     /// </summary>
-    bool CarriesFor(World world, int slot, Machine store, Inventory inv, out ItemInstance? full)
+    bool CarriesFor(World world, int slot, CharacterCold cold, Machine store, Inventory inv, out ItemInstance? full)
     {
         full = null;
         if (store.Storage is not { } grid) return false;
 
         foreach (var item in inv.Searched(carriedBags: false))
         {
-            if (!Accepted(store, item)) continue;
+            if (!Accepted(store, item) && !AcceptsBackLoad(cold, store, item)) continue;
 
             bool fits = Fits(grid, item);
             if (!fits && full is not null) continue;
@@ -1322,7 +1468,7 @@ public sealed partial class ProductionSystem
     /// <summary>
     /// A carried item the operator puts into the machine it works, an input with room for it (<see cref="PutCarried"/>): a "Hauling to" job does not
     /// count it, so a job above the machine's does not put back what Auto haul has just fetched for the machine, trip after trip (#3428). Engine
-    /// choice, as the fetch is: the original's operate job fetches nothing. Not for a "Hauling to" hauler that fills a machine, a job of the
+    /// choice. Not for a "Hauling to" hauler that fills a machine, a job of the
     /// original's.
     /// </summary>
     bool ForMachine(World world, int slot, Items.ItemInstance item)
@@ -1406,13 +1552,15 @@ public sealed partial class ProductionSystem
 
     /// <summary>
     /// <see cref="OutputStuck"/> of a full bench: with AutoHaul the operator takes its finished items into its own inventory when no storage takes
-    /// them (<see cref="FitsPack"/>), else the first one has to go to a storage (#762).
+    /// them (<see cref="FitsPack"/>) and it waits for none (<see cref="WaitsForStorage"/>), else the first one has to go to a storage (#762).
     /// </summary>
     JobStuck? BenchStuck(World world, BuildSite site, CraftState craft, CharacterCold cold, HaulReach? reach = null)
     {
-        if (Settings.AutoHaul && cold.Inventory is { } inv && FitsPack(craft, inv)) return null;
+        var done = craft.Done is [var first, ..] ? first : null;
+        bool waits = done is not null && WaitsForStorage(world, site, cold, done);
+        if (!waits && Settings.AutoHaul && cold.Inventory is { } inv && FitsPack(craft, inv)) return null;
 
-        return Unhauled(world, site, cold, craft.Done is [var done, ..] ? done : null, reach);
+        return Unhauled(world, site, cold, done, reach);
     }
 
     /// <summary>
@@ -1434,10 +1582,16 @@ public sealed partial class ProductionSystem
     }
 
     /// <summary>
-    /// An empty input the operator cannot fill (<see cref="Unsupplied"/>) as a stuck cause naming its item; null when every input is supplied.
+    /// An empty input the operator cannot fill (<see cref="Unsupplied"/>) as a stuck cause naming its item; null when every input is supplied. No
+    /// cause when a source holds the item but others' fetches have claimed it all (<see cref="Claimed"/>): the well is not dry.
     /// </summary>
-    JobStuck? NoSupply(World world, BuildSite site, Machine m, CharacterCold cold, HaulReach? reach = null) =>
-        Unsupplied(world, site, m, cold, reach) is { } missing ? Stuck(JobStuckKind.NoSupply, ShownItemName(missing)) : null;
+    JobStuck? NoSupply(World world, BuildSite site, Machine m, CharacterCold cold, HaulReach? reach = null)
+    {
+        if (Unsupplied(world, site, m, cold, reach) is not { } missing) return null;
+        if (Settings.AutoHaul && NearestSource(world, site, missing, cold, reach, claimed: false) is not null) return Nothing;
+
+        return Stuck(JobStuckKind.NoSupply, ShownItemName(missing));
+    }
 
     /// <summary>
     /// Leftovers in a drawn section of a bench (state 169): hauled away only with AutoHaul and room to carry the first listed record
@@ -1452,26 +1606,44 @@ public sealed partial class ProductionSystem
     }
 
     /// <summary>
-    /// Every input holds something or the operator can fill it: it carries the item or, with AutoHaul, <see cref="CanFetch"/> holds.
+    /// Every input holds something, or the operator has something to fill (<see cref="Unsupplied"/>).
     /// </summary>
     bool Supplied(World world, BuildSite site, Machine m, CharacterCold cold, HaulReach? reach = null) =>
         Unsupplied(world, site, m, cold, reach) is null;
 
     /// <summary>
     /// The item of the first input that is empty and that the operator can neither fill from what it carries nor, with AutoHaul, fetch
-    /// (<see cref="CanFetch"/>); null when every input is supplied.
+    /// (<see cref="CanFetch"/>); null when every input is supplied. Also null while it carries something an input has room for
+    /// (<see cref="CarriesFill"/>): it puts that in first, whether or not it can get the rest, and what it carries may leave no room to fetch it
+    /// (docs/game/buildings-production.md "Hauling").
     /// </summary>
     string? Unsupplied(World world, BuildSite site, Machine m, CharacterCold cold, HaulReach? reach = null)
     {
+        if (cold.Inventory is { } held && CarriesFill(held, m)) return null;
+
         foreach (var input in m.Inputs)
         {
-            if (input.Rate <= 0 || input.Level + input.Count > 0) continue;
+            if (!Machine.IsEmptyInput(input)) continue;
             if (cold.Inventory is { } inv && CarriesLoose(inv, input.Item)) continue;
             if (Settings.AutoHaul && CanFetch(world, site, m, cold, input.Item, reach)) continue;
             return input.Item;
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="inv"/> holds something the fill puts into <paramref name="m"/> (<see cref="PutCarried"/>: room after leftovers, loose
+    /// stacks).
+    /// </summary>
+    static bool CarriesFill(Inventory inv, Machine m)
+    {
+        foreach (var input in m.Inputs)
+        {
+            if (input.FillRoom > 0 && CarriesLoose(inv, input.Item)) return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -1499,12 +1671,12 @@ public sealed partial class ProductionSystem
         if (cold.HaulSite is not null && cold.OperateSite == site.Id) return true;
         if (FilledByHauler(m) && m.Craft is { NextCraft: null }) return false;
 
-        // The carried test is the fill's own (PutCarried: room after leftovers, loose stacks), so a job never runs on what it cannot put in.
+        // The carried test is the fill's own, so a job never runs on what it cannot put in.
+        if (CarriesFill(inv, m)) return true;
+
         bool unstocked = m.HasUnstockedInput;
         foreach (var input in m.Inputs)
         {
-            if (input.Rate <= 0) continue;
-            if (input.FillRoom > 0 && CarriesLoose(inv, input.Item)) return true;
             if (Refills(input, unstocked) && CanFetch(world, site, m, cold, input.Item, reach)) return true;
         }
 
@@ -1522,7 +1694,7 @@ public sealed partial class ProductionSystem
         if (!o.Full) return null;
 
         var one = _items.Create(o.Recipe.Item, 1);
-        if (CarriesUnstored(world, cold, one, m)) return null;
+        if (CarriesUnstored(world, site, cold, one, m)) return null;
 
         return Unhauled(world, site, cold, one, reach);
     }
@@ -1532,11 +1704,34 @@ public sealed partial class ProductionSystem
     /// (<see cref="World.CarryUnstoredOutput"/>, Meitou, with AutoHaul): a unit fits its inventory or backpack. The game's take moves only what
     /// the town's storages take, so its operator stands idle at the full machine (#2428). At a machine <paramref name="m"/> whose goods the Loot
     /// window would mark as stolen (<see cref="TheftMark"/>) the switch changes nothing: an operator's take is never a crime, so it would empty a
-    /// lived-in house's machine for free (engine choice).
+    /// lived-in house's machine for free (engine choice). Nor does it for an operator that waits for a storage (<see cref="WaitsForStorage"/>).
     /// </summary>
-    bool CarriesUnstored(World world, CharacterCold cold, ItemInstance? one, Machine m) =>
+    bool CarriesUnstored(World world, BuildSite site, CharacterCold cold, ItemInstance? one, Machine m) =>
         world.CarryUnstoredOutput && Settings.AutoHaul && one is not null && cold.Inventory is { } inv && inv.HasRoomFor(one)
-        && (TheftMark(world, TownGoods(m.Site), cold) ?? StolenMark.None) == StolenMark.None;
+        && (TheftMark(world, TownGoods(m.Site), cold) ?? StolenMark.None) == StolenMark.None
+        && !WaitsForStorage(world, site, cold, one);
+
+    /// <summary>
+    /// Whether an operator leaves <paramref name="item"/> in the full machine or bench at <paramref name="site"/> when no storage has room for it
+    /// (<see cref="World.CarryUnstoredOutput"/>, Meitou): its job list has a "Hauling to" job (124), within the storage finder's range of the
+    /// machine, for a storage or machine that takes the item once it has room (<see cref="AcceptsOutput"/>). The assigned job says the item has
+    /// somewhere to go, so the operator keeps its inventory free and its list passes on to the next job. The job check (<see cref="NoWork"/>) and
+    /// the take (<see cref="StartHaul"/>) both ask this, or the job would start and end over and over.
+    /// </summary>
+    bool WaitsForStorage(World world, BuildSite site, CharacterCold cold, ItemInstance item)
+    {
+        if (!world.CarryUnstoredOutput) return false;
+
+        string? own = world.Machines.Find(site.Id)?.Data.Id;
+        foreach (var job in cold.Jobs)
+        {
+            if (job.Type != TaskType.OperateStorage || job.Site is not { } id || id == site.Id) continue;
+            if (Site(world, id) is not { Complete: true } target || !InFinderRange(target.Position, site.Position)) continue;
+            if (world.Machines.Find(target.Id) is { } store && AcceptsOutput(store, own, item)) return true;
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Why the operator cannot haul a unit <paramref name="one"/> of a full output or bench away (null: it can): only with AutoHaul (else the
@@ -1554,19 +1749,22 @@ public sealed partial class ProductionSystem
 
     /// <summary>
     /// Whether an operator can haul a full output or bench's <paramref name="item"/>: it carries some loose already (<see cref="StartHaul"/> takes
-    /// that to the storage; a worn or wielded one stays on it) or a unit finds room in its inventory or backpack (state 82, which the original's
+    /// that to the storage; a worn or wielded one stays on it) or a unit finds room (<see cref="CanCarry"/>; state 82, which the original's
     /// take, row 92, needs). Without either the haul moves nothing, so the job is skipped as the original skips operating a full machine and the
     /// character goes down its list (#1484: an operator with a cluttered inventory stood at a full mine).
     /// </summary>
     static bool CanTake(CharacterCold cold, ItemInstance item) =>
-        cold.Inventory is { } inv && (CarriesLoose(inv, item.Record) || inv.HasRoomFor(item));
+        cold.Inventory is { } inv && (CarriesLoose(inv, item.Record) || CanCarry(cold, inv, item)
+            || inv.Items.Exists(i => i.Record == item.Record && IsBackLoad(cold, i)));
 
     /// <summary>
-    /// A carried item a "Hauling to" job takes to its storage: a loose stack (not the character's own kit), that the storage takes and has room for,
+    /// A carried item a "Hauling to" job takes to its storage: a loose stack (not the character's own kit) or the load on its back
+    /// (<see cref="AcceptsBackLoad"/>), that the storage takes and has room for,
     /// of a record its <c>limit inventory</c> lists (what <see cref="LooseFor"/> picks up), of the type of a storage that takes any of it
     /// (<see cref="MachineData.HaulsAnyOfType"/>), or that a player machine makes or crafts.
     /// </summary>
-    static bool Takes(World world, Machine store, Items.ItemInstance item) => Stores(store, item) && HaulWants(world, store, item);
+    static bool Takes(World world, CharacterCold cold, Machine store, Items.ItemInstance item) =>
+        (Stores(store, item) || AcceptsBackLoad(cold, store, item) && Fits(store.Storage!, item)) && HaulWants(world, store, item);
 
     /// <summary>
     /// Whether a "Hauling to" job brings <paramref name="item"/> to <paramref name="store"/>: its record is in the storage's <c>limit inventory</c>,
@@ -1586,33 +1784,42 @@ public sealed partial class ProductionSystem
     /// nearest loose item of it (<see cref="LooseSource.Nearest"/> from <paramref name="at"/>), while a unit fits the hauler's main grid (row 92
     /// Collecting resource needs state 82, room for it). Engine choices: an item another faction owns is never picked up, so a hauler steals
     /// nothing (the ownership test alone lets one in a player town take such an item, which marks it stolen); a storage for one kind of gear
-    /// (<see cref="MachineData.HaulsAnyOfType"/>) takes the nearest loose item of its type; any other storage with no <c>limit inventory</c>
-    /// wants nothing from the ground.
+    /// (<see cref="MachineData.HaulsAnyOfType"/>) takes the nearest loose item of its type, but no backpack somebody put down with things in it; any
+    /// other storage with no <c>limit inventory</c> wants nothing from the ground.
     /// </summary>
     GroundItem? LooseFor(World world, CharacterCold cold, Vector3 at, Machine store)
     {
         if (store.Storage is not { } grid || store.Closed || cold.Inventory is not { } inv) return null;
         if (store.Data.IsFurnace || store.Data.HaulsAnyOfType)
-            return LooseSource.Nearest(world, _towns, cold, at, g => StoresLoose(store, g.Item) && Fits(inv, g.Item), ownOnly: true);
+            return LooseSource.Nearest(world, _towns, cold, at, g => PicksUpAnyOfType(world, store, cold, inv, g.Item), ownOnly: true);
 
         foreach (string record in store.Data.StorageLimit)
         {
             if (!world.GroundItems.Holds(record)) continue;
             if (_items.Create(record, 1) is not { } one || !store.Data.Accepts(record, one.Type) || !Fits(grid, one) || !Fits(inv, one)) continue;
-            if (LooseSource.Nearest(world, _towns, cold, at, record, ownOnly: true) is { } loose) return loose;
+            if (LooseSource.Nearest(world, _towns, cold, at, record, ownOnly: true) is { } loose && RoomLeft(world, store, loose.Item, cold))
+                return loose;
         }
 
         return null;
     }
 
     /// <summary>
+    /// Whether <paramref name="cold"/> picks <paramref name="item"/> off the ground for a <paramref name="store"/> that takes any item of its kind: no
+    /// backpack with things in it, one the storage still has room for beside the loads on their way (<see cref="RoomLeft"/>), and one that fits
+    /// <paramref name="inv"/>.
+    /// </summary>
+    bool PicksUpAnyOfType(World world, Machine store, CharacterCold cold, Items.Inventory inv, Items.ItemInstance item) =>
+        item.Contents is not { Items.Count: > 0 } && StoresLoose(store, item) && Fits(inv, item) && RoomLeft(world, store, item, cold);
+
+    /// <summary>
     /// A loose item on the ground the storage takes and has room for. Its section is not asked: a loose item keeps the one it was saved or dropped
     /// with (<b>Observed</b>, the owner's save: an item spawned on the ground has an empty section; one taken off the body keeps its equipment
-    /// section), and picking it up puts it in <c>main</c>.
+    /// section), and picking it up puts it in <c>main</c>. A backpack goes with what it holds, as in <see cref="Accepted"/>.
     /// </summary>
     static bool StoresLoose(Machine store, Items.ItemInstance item) =>
-        !item.LockedOn && item.Contents is null && !store.Closed
-            && (store.Data.IsFurnace ? item.ItemFunction == SeveredLimbFunction : store.Data.Accepts(item.Record, item.Type))
+        !item.LockedOn && !store.Closed
+            && (store.Data.IsFurnace ? item.ItemFunction == SeveredLimbFunction : Keeps(store, item))
             && store.Storage is { } grid && Fits(grid, item);
 
     /// <summary>
@@ -1621,11 +1828,20 @@ public sealed partial class ProductionSystem
     internal static bool Stores(Machine store, Items.ItemInstance item) => Accepted(store, item) && store.Storage is { } grid && Fits(grid, item);
 
     /// <summary>
-    /// A loose stack (not the character's own kit) the storage takes, room aside.
+    /// A loose stack (not the character's own kit) the storage takes, room aside. A backpack in the main grid goes whole with what it holds: the
+    /// original's movers (<see cref="MachineData.Accepts(FcsRecordType, IReadOnlyList{string}, string, FcsRecordType)"/>) never ask for the contents
+    /// (<c>FUN_140340f10</c> the record, <c>FUN_140343780</c> the record type and the worn flag; <b>Verified</b>).
     /// </summary>
     static bool Accepted(Machine store, Items.ItemInstance item) =>
-        item.Section is "main" or "backpack_content" && !item.LockedOn && item.Contents is null && !store.Closed
-            && (store.Data.IsFurnace ? item.ItemFunction == SeveredLimbFunction : store.Data.Accepts(item.Record, item.Type));
+        InGrid(item) && !store.Closed
+            && (store.Data.IsFurnace ? item.ItemFunction == SeveredLimbFunction : Keeps(store, item));
+
+    /// <summary>
+    /// Whether an open storage takes the load a hauler has on its back (<see cref="IsBackLoad"/>), room aside: one for weapons, or one that takes
+    /// the weapon among other things, since the hauler took it up for a storage that does (<see cref="HaulCarries"/>).
+    /// </summary>
+    static bool AcceptsBackLoad(CharacterCold cold, Machine store, Items.ItemInstance item) =>
+        store is { Closed: false, Storage: not null, Data.IsFurnace: false } && IsBackLoad(cold, item) && Keeps(store, item);
 
     /// <summary>
     /// A stack 184 Ditching loot puts in the storage (<see cref="Data.Gameplay.Construction.MachineData.TakesLoot"/>) with room for it, out of
@@ -1633,19 +1849,20 @@ public sealed partial class ProductionSystem
     /// </summary>
     internal static bool StoresLoot(Machine store, Items.ItemInstance item) =>
         MovesLoot(item, !store.Data.IsStorageBuilding, store.Data.ItemTypeLimit) && store.Data.TakesLoot(item.Record, item.Type)
-            && store.Storage is { } grid && Fits(grid, item);
+            && InventoryCommands.KeptIn(store.Data.Id, item) && store.Storage is { } grid && Fits(grid, item);
 
     /// <summary>
-    /// Whether 184 Ditching loot moves the item out of where its carrier has it (#3578). Into a <paramref name="general"/> storage (function 13) also
-    /// what the carrier wears: its mover <c>FUN_140340da0</c> goes over the finder's own list (<c>FUN_140748bc0</c>), worn weapons and armour
-    /// included. Into a function 2 one (<c>FUN_140343780</c>) no item whose worn flag (<c>+0x129</c>) is set, but where it holds weapons
-    /// (<paramref name="type"/>) also the one on the back (<c>FUN_140747e00</c>). <b>Verified</b>. The original does not ask whether that one is
-    /// stolen; here only stolen ones are asked about (engine choice), and a fitted limb stays on.
+    /// Whether 184 Ditching loot moves the item out of where its carrier has it (#3578). Into a <paramref name="general"/> storage (function 13)
+    /// also what the carrier wears: its mover <c>FUN_140340da0</c> goes over the finder's own list (<c>FUN_140748bc0</c>,
+    /// <see cref="Kidnap.TownDutySystem.LootOf"/>), worn weapons and armour included. A bag goes whole with what it holds: neither the list, the
+    /// mover nor the store's add (<c>FUN_140745c80</c>) asks for its contents. Into a function 2 one (<c>FUN_140343780</c>) no item whose worn flag
+    /// (<c>+0x129</c>) is set, but where it holds weapons (<paramref name="type"/>) also the one on the back (<c>FUN_140747e00</c>).
+    /// <b>Verified</b>. The original does not ask whether that one is stolen; here only stolen ones are asked about (engine choice), and a fitted
+    /// limb stays on.
     /// </summary>
     internal static bool MovesLoot(Items.ItemInstance item, bool general, FcsRecordType type) =>
-        !item.LockedOn && item.Contents is null
-            && (IsLoose(item) || (general ? !InventoryCommands.IsLimbSection(item.Section)
-                : type == FcsRecordType.Weapon && item.Section == "back"));
+        InGrid(item)
+            || !item.LockedOn && (general ? !InventoryCommands.IsLimbSection(item.Section) : type == FcsRecordType.Weapon && item.Section == "back");
 
     /// <summary>
     /// The record the storage filters are asked about for a ditch trip: the one every ditchable item shares, else null; none without a filter.
@@ -1666,7 +1883,32 @@ public sealed partial class ProductionSystem
     /// A storage or machine that takes something 242 Ditch all resources carries off from <paramref name="inv"/> (<see cref="DitchesInto"/>).
     /// </summary>
     static bool TakesDitched(World world, CharacterCold cold, Inventory inv, Machine m) =>
-        m.IsPutTarget && Ditchable(world, cold, inv).Any(item => DitchesInto(m, item));
+        m.IsPutTarget && HasDitchable(world, cold, inv, m);
+
+    /// <summary>
+    /// Whether there is a ditchable item, optionally one this target accepts. Without a worn bag or a filter the search visits only the
+    /// inventory's own list, so an idle character needs no iterators for the implicit job check.
+    /// </summary>
+    static bool HasDitchable(World world, CharacterCold cold, Inventory inv, Machine? target = null)
+    {
+        if (world.DitchItemFilters.Active || inv.Backpack?.Contents is not null)
+        {
+            foreach (var item in Ditchable(world, cold, inv))
+            {
+                if (target is null || DitchesInto(target, item)) return true;
+            }
+
+            return false;
+        }
+
+        bool fed = false;
+        foreach (var item in inv.Items)
+        {
+            if (IsDitchable(item, ref fed) && (target is null || DitchesInto(target, item))) return true;
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// What 242 Ditch all resources carries off (finder <c>FUN_1405a59a0</c>, its item collection <c>FUN_140749490</c>, <b>Verified</b>): ITEMs with
@@ -1708,11 +1950,32 @@ public sealed partial class ProductionSystem
     }
 
     /// <summary>
+    /// What <paramref name="cold"/>, on its way to <paramref name="store"/> with a load, puts in there if it has the room: a hauler's
+    /// <see cref="Delivered"/> before the room is asked, an operator's carried output of its machine (<see cref="HaulAt"/>).
+    /// </summary>
+    internal static IEnumerable<ItemInstance> HaulLoad(World world, CharacterCold cold, Machine store)
+    {
+        if (cold.Inventory is not { } inv) return [];
+        if (cold.HaulTo is null)
+        {
+            return cold.OperateSite is { } at && world.Machines.Find(at) is { } machine
+                ? CarriedMade(cold, inv, machine).Where(i => AcceptsOutput(store, own: null, i))
+                : [];
+        }
+
+        return Ditching(cold)
+            ? Ditchable(world, cold, inv).Where(i => IsLoose(i) && AcceptsOutput(store, own: null, i))
+            : inv.Searched(carriedBags: false).Where(i => (Accepted(store, i) || AcceptsBackLoad(cold, store, i)) && HaulWants(world, store, i));
+    }
+
+    /// <summary>
     /// What a hauler puts into the target: for a ditch run what <see cref="Ditchable"/> lists and <see cref="DitchesInto"/> takes, else what
     /// <see cref="Takes"/> allows.
     /// </summary>
     static IEnumerable<Items.ItemInstance> Delivered(World world, CharacterCold cold, Items.Inventory inv, Machine store, bool ditch) =>
-        ditch ? Ditchable(world, cold, inv).Where(i => DitchesInto(store, i)) : inv.Searched(carriedBags: false).Where(i => Takes(world, store, i));
+        ditch
+            ? Ditchable(world, cold, inv).Where(i => DitchesInto(store, i))
+            : inv.Searched(carriedBags: false).Where(i => Takes(world, cold, store, i));
 
     /// <summary>
     /// The player's complete machine (not a storage) nearest a storage within <see cref="InFinderRange"/> whose output (a bench's:
@@ -1735,7 +1998,7 @@ public sealed partial class ProductionSystem
 
             float gap = Gap(site.Position, storage.Position);
             if (gap > bestGap || (gap == bestGap && string.CompareOrdinal(s.Site, best) > 0)) continue;
-            if (!InFinderRange(site.Position, storage.Position) || !Offers(s, store, inv)) continue;
+            if (!InFinderRange(site.Position, storage.Position) || !Offers(world, s, store, by, inv)) continue;
 
             best = s.Site;
             bestGap = gap;
@@ -1755,7 +2018,7 @@ public sealed partial class ProductionSystem
         if (job.Type == TaskType.JobBuilder)
         {
             End(world, slot);
-            Construction!.StartBuilding(world, slot, Construction.EngineerWork(world, slot)!.Value, k);
+            if (Construction!.EngineerWork(world, slot) is { } work) Construction.StartBuilding(world, slot, work, k);
             return;
         }
 
@@ -1839,7 +2102,7 @@ public sealed partial class ProductionSystem
     /// (<see cref="DepositInputs"/>), else into its grid until one does not fit, which goes back into its inventory (or onto the ground). A storage
     /// that clears marks (<see cref="Player.HeldItemTheft.ClearsMarks"/>) takes each item unmarked.
     /// </summary>
-    static void Deposit(World world, CharacterCold cold, Items.Inventory inv, Machine store)
+    void Deposit(World world, CharacterCold cold, Items.Inventory inv, Machine store)
     {
         var items = Delivered(world, cold, inv, store, Ditching(cold)).ToList();
         if (!(store.Data.IsStorage || store.Data.IsFurnace) || store.Storage is not { } grid)
@@ -1852,12 +2115,17 @@ public sealed partial class ProductionSystem
         foreach (var item in items)
         {
             var mark = item.Mark;
+            bool onBack = IsBackLoad(cold, item);
             inv.Remove(item);
             if (clears) item.Mark = StolenMark.None;
-            if (grid.Add(item)) continue;
+            if (grid.Add(item))
+            {
+                if (onBack) Assembly?.RefreshEquipment(cold);
+                continue;
+            }
 
             item.Mark = mark;
-            if (!inv.Add(item)) world.GroundItems.Drop(item, store.Position, 0);
+            if (!KeepLoad(cold, inv, item, onBack)) world.GroundItems.Drop(item, store.Position, 0);
             break;
         }
     }
@@ -1927,7 +2195,7 @@ public sealed partial class ProductionSystem
         if (!AtSite(world, n, atSite, there)) return;
         if (at != storeId)
         {
-            TakeForHaul(world, inv, there, store);
+            TakeForHaul(world, cold, inv, there, store);
 
             // The walk stops here, as at a loose item (PickUpLoose), so the leg to the storage starts after the beat.
             StopWalk(ref n, cold);
@@ -1950,22 +2218,22 @@ public sealed partial class ProductionSystem
     /// list the source pick offered (<see cref="HaulOffer"/>), up to <see cref="StorageLoad"/>: the original's count for a storage that takes the
     /// item, which the job's storage is.
     /// </summary>
-    void TakeForHaul(World world, Inventory inv, Machine there, Machine store)
+    void TakeForHaul(World world, CharacterCold cold, Inventory inv, Machine there, Machine store)
     {
         if (there.Output is { Count: > 0 } output && Accepts(store, output.Recipe.Item))
         {
             int before = output.Count;
-            TakeOutput(there, output.Recipe.Item, StorageLoad(world, store, output.Recipe.Item, before), inv);
+            TakeOutput(there, output.Recipe.Item, StorageLoad(world, store, cold, Units(output.Recipe.Item, before)), inv);
             if (output.Count != before) world.Machines.Touch();
         }
 
         if (there.Craft is not { Done.Count: > 0 }) return;
 
-        var entry = HaulOffer(there, store, inv);
+        var entry = HaulOffer(world, there, store, cold, inv);
         if (entry.Item is null) return;
 
-        int count = StorageLoad(world, store, entry.Item, DoneCount(there.Craft, entry.Item));
-        TakeListed(world, inv, there, entry.Slot, entry.Item, count);
+        int count = StorageLoad(world, store, cold, Listed(there, entry.Slot, entry.Item));
+        TakeListed(world, cold, inv, there, entry.Slot, entry.Item, count);
     }
 
     /// <summary>
@@ -1990,7 +2258,7 @@ public sealed partial class ProductionSystem
 
     /// <summary>
     /// A hauler at the loose item it fetches (<c>Task_Pickup</c>, docs/game/buildings-production.md "Hauling"): the stack goes into the inventory
-    /// (what does not fit stays on the ground), then it makes for the storage with what the storage takes; with nothing it can take the trip ends.
+    /// (what does not fit, or with <see cref="World.FullHaulLoads"/> finds no room in the storage, stays on the ground), then it makes for the storage with what the storage takes; with nothing it can take the trip ends.
     /// The walk to the item stops at the pick-up, so the leg to the storage starts after <see cref="StepPauseSeconds"/>: a walk left to end by
     /// itself set the idle wait of a finished path, and the hauler stood up to 10 s with its load. Not there yet: nothing happens (the walk is <see cref="ApproachLoose"/>'s).
     /// </summary>
@@ -2006,14 +2274,35 @@ public sealed partial class ProductionSystem
         if (!PickUps.InReach(n.Position, loose.Position)) return;
 
         int before = loose.Item.Quantity;
-        bool whole = inv.Add(loose.Item);
-        if (whole) world.GroundItems.Take(item);
-        if (whole || loose.Item.Quantity < before) world.EmitSound(SoundKind.PickedUp, slot, n.Position);
+        int wanted = world.FullHaulLoads ? StorageLoad(world, store, cold, [loose.Item]) : before;
+        if (TakeLoose(world, inv, loose, wanted) > 0) world.EmitSound(SoundKind.PickedUp, slot, n.Position);
 
         cold.HaulItem = null;
         StopWalk(ref n, cold);
         if (Delivered(world, cold, inv, store, ditch: false).Any()) cold.HaulSite = store.Site;
         else End(world, slot);
+    }
+
+    /// <summary>
+    /// Moves up to <paramref name="wanted"/> units of a loose stack into <paramref name="inv"/>, the rest staying on the ground; the units moved.
+    /// </summary>
+    static int TakeLoose(World world, Inventory inv, GroundItem loose, int wanted)
+    {
+        var stack = loose.Item;
+        if (wanted >= stack.Quantity)
+        {
+            int before = stack.Quantity;
+            if (!inv.Add(stack)) return before - stack.Quantity;
+
+            world.GroundItems.Take(loose.Id);
+            return before;
+        }
+
+        if (wanted <= 0) return 0;
+
+        int moved = Placed(inv, stack.WithQuantity(wanted));
+        stack.Quantity -= moved;
+        return moved;
     }
 
     /// <summary>

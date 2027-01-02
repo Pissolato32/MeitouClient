@@ -444,8 +444,9 @@ sealed class TradeWindows(PlayerInterface player)
     }
 
     /// <summary>
-    /// A copy of the placed money box and its panel to its right for the restock line (<see cref="AddTraderContent"/>): in Faithful mode a tenth of
-    /// its width apart; in Meitou mode fitted cleanly between the money box and the top-right ARRANGE button.
+    /// A copy of the placed money box and its panel to its right for the restock line (<see cref="AddTraderContent"/>): widened up to 1.35x the
+    /// money box when room permits so the "(in-game)" label fits; in Faithful mode a tenth of the money box's width apart, in Meitou mode fitted
+    /// cleanly between the money box and the top-right ARRANGE button.
     /// </summary>
     void AddRestockBox(List<UiControl> controls)
     {
@@ -459,8 +460,8 @@ sealed class TradeWindows(PlayerInterface player)
 
         var money = controls[boxIndex];
         var moneyPanel = controls[panelIndex];
+        float targetWidth = money.Bounds.Width * 1.35f;
         UiRect boxBounds;
-        UiRect panelBounds;
 
         if (UseMeitouLayout && controls.FirstOrDefault(x => x.Name == "ArrangeButton") is { } arrange)
         {
@@ -469,16 +470,26 @@ sealed class TradeWindows(PlayerInterface player)
             float maxWidth = arrange.Bounds.X - gap - left;
             if (maxWidth <= 20f * player.UiScale) return;
 
-            boxBounds = new(left, money.Bounds.Y, MathF.Min(money.Bounds.Width, maxWidth), money.Bounds.Height);
-            panelBounds = panel.Position.RelativeTo(boxBounds, true);
+            boxBounds = new(left, money.Bounds.Y, MathF.Min(targetWidth, maxWidth), money.Bounds.Height);
         }
         else
         {
             float shift = money.Bounds.Width * 1.1f;
-            boxBounds = money.Bounds with { X = money.Bounds.X + shift };
-            panelBounds = moneyPanel.Bounds with { X = moneyPanel.Bounds.X + shift };
+            float left = money.Bounds.X + shift;
+            float width = targetWidth;
+            if (controls.FirstOrDefault(x => x.Name == "Content") is { } content)
+            {
+                float margin = MathF.Max(0f, money.Bounds.X - content.Bounds.X);
+                float maxWidth = content.Bounds.X + content.Bounds.Width - margin - left;
+                width = MathF.Max(money.Bounds.Width, MathF.Min(targetWidth, maxWidth));
+            }
+
+            boxBounds = new(left, money.Bounds.Y, width, money.Bounds.Height);
         }
 
+        float inset = MathF.Min(MathF.Max(0f, moneyPanel.Bounds.X - money.Bounds.X), 10f * player.UiScale);
+        var panelBounds = new UiRect(boxBounds.X + inset, moneyPanel.Bounds.Y,
+            MathF.Max(0f, boxBounds.Width - 2f * inset), moneyPanel.Bounds.Height);
         var panelClip = money.Clip is { } outer ? boxBounds.Intersect(outer) : boxBounds;
 
         // After the money panel, so the stock grid still draws over both boxes as over the layout's one.
@@ -503,7 +514,8 @@ sealed class TradeWindows(PlayerInterface player)
         if (trade.RestockHours is { } hours)
         {
             AddRestockBox(controls);
-            player.AddLines(controls, RestockPanel, [new("Restock in:", FactionWindow.TotalTime(hours))], 20 * player.UiScale);
+            player.AddLines(controls, RestockPanel, [new("Restock in:", Loc.Tr("{1} (in-game)", FactionWindow.TotalTime(hours)))],
+                20 * player.UiScale);
         }
 
         var slot = controls.First(c => c.Name == gridName);
@@ -614,7 +626,7 @@ sealed class TradeWindows(PlayerInterface player)
 
     #region Character trading
 
-    // The character trading window (docs/game/ui-screens.md "Character trading", DA 41 / 42), shown while the world publishes one
+    // The character trading window (docs/game/ui-screens.md "Character trading", DA 41 / 42 / 43 / 48), shown while the world publishes one
     // (CharacterTradeView), the same in both UI modes: <c>Kenshi_CharacterSelectionWindow</c> with a <c>Kenshi_CharacterSelectionBox</c> row per
     // character stacked in its scroll view. A row's tick box selects it; the total, the selected count and the buyer's money are kept up to date; the
     // confirm button is enabled while a row is ticked and the total is within the buyer's money (<c>FUN_1407281c0</c>), else the total shows in the
@@ -725,14 +737,14 @@ sealed class TradeWindows(PlayerInterface player)
         bool affordable = total <= trade.BuyerMoney;
         b.Text["CaptionTextBox"] = trade.Title;
         b.Text["ConfirmButton"] = trade.ConfirmCaption;
-        b.Text["CancelButton"] = Loc.Tr("Cancel");
-        b.Text["lbTotalMoney"] = Loc.Tr("Total:");
+        b.Text["CancelButton"] = "Cancel";
+        b.Text["lbTotalMoney"] = "Total:";
         b.Text["MoneyAmountTextBox"] = "c." + Money(total);
         if (!affordable)
             b.Properties["MoneyAmountTextBox"] = new Dictionary<string, string> { ["TextColour"] = PlayerInterface.BadColour };
 
         b.Text["SelectedTotalTextBox"] = $"{count}/{trade.Rows.Count}";
-        b.Text["lbBuyersMoney"] = Loc.Tr("Buyer's money:");
+        b.Text["lbBuyersMoney"] = "Buyer's money:";
         b.Text["TotalMoneyBuyer"] = "c." + Money(trade.BuyerMoney);
         b.Actions["CancelButton"] = "CancelButton";
         b.Disabled.Remove("CancelButton");
@@ -808,10 +820,28 @@ sealed class TradeWindows(PlayerInterface player)
                 if (lines.Count == 0 || controls.FirstOrDefault(c => c.Name == prefix + panel) is not { } host)
                     continue;
 
-                player.AddLines(controls, prefix + panel, [.. lines.Select(l => new PlayerInterface.HudLine(l.Label, l.Value))],
-                    host.Bounds.Height / 5, PlayerInterface.StandardTextPixels * player.UiScale);
+                float lineHeight = host.Bounds.Height / Math.Max(5, lines.Count);
+                float font = PlayerInterface.StandardTextPixels * player.UiScale;
+                player.AddLines(controls, prefix + panel,
+                    [.. lines.Select(l => new PlayerInterface.HudLine(l.Label, LocaliseTradeRowValue(trade.Kind, l.Label, l.Value)))],
+                    lineHeight, lines.Count > 5 ? Math.Min(lineHeight, font) : font);
             }
         }
+    }
+
+    /// <summary>
+    /// Translates composite row values that carry a parameter after an English catalog word (such as an animal's <c>"Adult (85)"</c> age line) in
+    /// the viewer's own language; plain values are translated by <see cref="PlayerInterface.AddLines"/>.
+    /// </summary>
+    static string LocaliseTradeRowValue(CharacterTradeKind kind, string label, string value)
+    {
+        if (kind == CharacterTradeKind.AnimalBuying && label == "Age:"
+            && value.LastIndexOf(" (", StringComparison.Ordinal) is int paren and > 0)
+        {
+            return Loc.Tr(value[..paren]) + value[paren..];
+        }
+
+        return value;
     }
 
     /// <summary>

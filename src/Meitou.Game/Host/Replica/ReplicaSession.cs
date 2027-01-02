@@ -214,6 +214,11 @@ public sealed class ReplicaSession : ClientSession
     ReplicaFrame? _shown;
 
     /// <summary>
+    /// The shown snapshot before the seat's own commands were echoed on it: what the server selected and sent panels for.
+    /// </summary>
+    WorldSnapshot? _unechoed;
+
+    /// <summary>
     /// The latest pending move and its ping and send time.
     /// </summary>
     (MovePrediction Move, uint Ping, long SentAt)? _prediction;
@@ -248,6 +253,7 @@ public sealed class ReplicaSession : ClientSession
         var managed = _managementEcho.Apply(frame.Current);
         if (!ReferenceEquals(managed, frame.Current)) frame = frame with { Current = managed };
 
+        _unechoed = frame.Current;
         frame = _echo.Apply(frame, _details);
 
         var produced = _productionEcho.Apply(frame.Current);
@@ -573,6 +579,20 @@ public sealed class ReplicaSession : ClientSession
     public override WorldSnapshot ServerSnapshot => _connection.Latest?.Current ?? _frame.Current;
 
     /// <inheritdoc/>
+    internal override bool PanelsAreCurrent(CharacterId id)
+    {
+        _ = Shown;
+        // Without a command in flight the picture is the server's own frame.
+        if (!_echo.Active) return true;
+
+        var characters = _unechoed!.Characters;
+        for (int i = 0; i < characters.Count; i++)
+            if (characters[i].Id == id) return characters[i].Selected || characters[i].Inspected;
+
+        return true;
+    }
+
+    /// <inheritdoc/>
     public override bool Predicts => true;
 
     /// <inheritdoc/>
@@ -692,7 +712,7 @@ public sealed class ReplicaSession : ClientSession
 
             if (frame.Epoch != _fedEpoch) _timeline.Reset();
 
-            // The timeline uses nominal 30 Hz ticks. A slowshift tick covers twice as much game time at the same voted speed.
+            // The timeline uses nominal 30 Hz ticks. A slowshift tick covers two or three times as much game time at the same voted speed.
             var clock = frame.Current.Clock;
             double seconds = clock.TickSeconds > 0 ? clock.TickSeconds : 1 / ReplicaTimeline.TicksPerSecond;
             double rate = clock.IsPaused ? 0 : clock.Mode.Speed / (seconds * ReplicaTimeline.TicksPerSecond);
@@ -758,6 +778,16 @@ public sealed class ReplicaSession : ClientSession
         SettleVote(latest.Current);
         _ground.Take(latest.Current, latest.Epoch);
         _derived?.Derive(_frame.Current, latest.Epoch);
+    }
+
+    /// <summary>
+    /// Re-publishes the replica's current terrain and map patches to <see cref="Data.World.TerrainEditLayer.Shared"/> after returning from live
+    /// replay rewind.
+    /// </summary>
+    internal void RepublishGround()
+    {
+        _ground.ForceRepublish();
+        if (_frame is { } f) _ground.Take(f.Current, f.Epoch);
     }
 
     /// <summary>
@@ -1173,13 +1203,7 @@ public sealed class ReplicaSession : ClientSession
     /// </summary>
     static PlayerSeat.ClockRequest? SnapshotVote(WorldSnapshot snapshot)
     {
-        int seat = snapshot.Viewer.SeatId;
-        foreach (var vote in snapshot.Clock.Votes)
-        {
-            if (vote.Seat == seat) return new(vote.Paused, vote.Speed) { Forced = vote.Forced };
-        }
-
-        return null;
+        return Ui.Hud.ClockVotes.Own(snapshot) is { } vote ? new(vote.Paused, vote.Speed) { Forced = vote.Forced } : null;
     }
 
     /// <summary>

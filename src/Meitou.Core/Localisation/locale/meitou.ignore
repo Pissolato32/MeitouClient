@@ -369,8 +369,10 @@ I can't carry anyone with this arm.
 I can't get out of here.
 I can't get there.
 I don't have a medkit.
+I don't have a repair kit.
 I don't have a splint kit.
 I don't have any building materials.
+I don't have any tools
 ILLEGAL GOODS!
 Idle characters at home will sit down on chairs and benches, if you have any
 Idle:
@@ -420,6 +422,7 @@ It is currently raining acid, your gear is providing you with {1} protection.
 It is not raining. Nothing to collect.
 It needs electricity.
 It will no longer close and needs to be repaired.
+It's locked.
 Jobs
 KO point:
 Katana class
@@ -577,6 +580,7 @@ Paid c.{1} for bed rental.
 Paid c.{1}k
 Passive
 Pause Game
+Pay
 Pay Bounty
 Pay c.{1,num}
 Perception
@@ -985,6 +989,8 @@ when finished
 {1,num} hour
 {1,num} hr
 {1,num} kg
+{1,num} location added to the map.
+{1,num} locations added to the map.
 {1,num} mins
 {1,num} mph
 {1,num} pts
@@ -1000,6 +1006,7 @@ when finished
 {1} are now your allies
 {1} can't talk to people
 {1} has arrived at {2}
+{1} has been butchered
 {1} has been discovered smuggling {2}
 {1} has been eaten alive.
 {1} has been enslaved
@@ -1008,6 +1015,7 @@ when finished
 {1} has died from blood loss.
 {1} has died from starvation.
 {1} has redirected to {2}
+{1} is butchering {2} for meat!!
 {1} is dead.
 {1} more 'Building Materials' will be needed to complete this construction.
 {1} on the way to {2}
@@ -1024,7 +1032,6 @@ ACES
 AgX
 AgX (KenshiNative)
 Alert
-Ancient
 Arach
 Arm of Okran
 Ashlands
@@ -1085,7 +1092,6 @@ Generator
 Good
 Greenbeach
 Grey Desert
-Greyed
 Greyshelf
 Group
 Gut
@@ -1121,6 +1127,7 @@ Metabolic Traversal
 Metal
 Google
 Azure
+HTTP 
 Mg
 Movement
 Nest
@@ -1133,12 +1140,12 @@ OpenAL Soft on
 Outpost
 Paladin
 Panel
-Password
 Player XP Only x10 RE
 Portrait
 Prison
 Purple Sands
 Quiet
+REC  {1}
 Raptor Island
 Rebirth
 Red
@@ -1194,11 +1201,9 @@ The Swamp
 The Unwanted Zone
 Thrall
 Thrall Masters
-Title
 Title dust
 Tooltip
 Top
-Town
 Track
 Vain
 Venge
@@ -1208,7 +1213,6 @@ Vulkan
 Walk
 Watcher's Rim
 Watchtower
-Water wave resolution (FFT size)
 Wend
 White
 Widget
@@ -1301,7 +1305,6 @@ URL:Meitou join link
 [Meitou Client] Work for Cats Port
 [Meitou Client] XP Info Port
 [MeitouClient] Cannibalism Port
-[MeitouClient] Nitoryu Port
 [MeitouClient] Sparring Port
 [MeitouClient & Kenshi] Lost Property Barrel
 [MeitouClient] Skill Level Up Info Port
@@ -1327,6 +1330,7 @@ max faction size
 max squad size
 max squads
 meitou world states
+not supported in this version of your compiler
 npc range
 run lower
 run upper

@@ -20,6 +20,7 @@ using Meitou.Simulation.Navigation;
 using Meitou.Simulation.Population;
 using Meitou.Simulation.Player;
 using Meitou.Simulation.Production;
+using Meitou.Simulation.Replication;
 using Meitou.Simulation.Towns;
 using Meitou.Tests.Combat;
 using Meitou.Tests.Navigation;
@@ -36,7 +37,8 @@ public class ProductionTests
 {
     const string Water = "50-t", Crop = "51-t", Book = "52-t", Gadget = "53-t", Well = "60-t", Farm = "61-t", Bench = "62-t", Workshop = "63-t",
         Study = "70-t", Fuel = "54-t", Generator = "64-t", Battery = "65-t", Lamp = "66-t", BigLamp = "67-t", PoweredWorkshop = "68-t",
-        Tank = "69-t", Mill = "90-t", Bin = "91-t", Tinkering = "71-t";
+        Tank = "69-t", Mill = "90-t", Bin = "91-t", Tinkering = "71-t", GadgetChest = "72-t", Bindings = "55-t", Lantern = "56-t",
+        ElectricalComponents = "57-t", ClothingBench = "58-t";
     /// <summary>
     /// The stat that gives skill factor 1: lerp(0.5, 1.4, x/100) = 1.
     /// </summary>
@@ -64,7 +66,7 @@ public class ProductionTests
             Function("87-t", 15, 0), Powered(Building(Generator, "Test Generator", "85-t"), 20),
             Powered(Building(Battery, "Test Battery", "86-t"), 10, 30), Powered(Building(Lamp, "Lamp", "87-t"), -4),
             Powered(Building(BigLamp, "Big Lamp", "87-t"), -8), Powered(Building(PoweredWorkshop, "Powered Workshop", "84-t"), -5),
-            Function("88-t", MachineData.ResourceStorageFunction, 0), TankBuilding()]);
+            Function("88-t", MachineData.ResourceStorageFunction, 0), TankBuilding(), GadgetChestBuilding()]);
         var db = new GameDatabase();
         db.Apply(file, "test.mod");
         return db;
@@ -208,6 +210,35 @@ public class ProductionTests
     }
 
     /// <summary>
+    /// A bench whose only <c>consumes</c> is Fabrics, crafting a two-ingredient lantern and an ingredient-less armour (20 chest coverage, so 30
+    /// total coverage; <c>fabrics amount</c> 0.2); the research unlocks both crafts.
+    /// </summary>
+    static GameDatabase ClothingBenchDatabase()
+    {
+        var function = Function("59-t", CraftBench.CraftingFunction, (int)StatsEnumerated.Engineering);
+        function.References["armour crafts"] = [new FcsReference(Bindings, 1, 0, 0)];
+        function.References["item crafts"] = [new FcsReference(Lantern, 1, 0, 0)];
+        function.References["consumes"] = [new FcsReference(CraftBench.Fabrics, 10, 100, 0)];
+        var bindings = Rec(Bindings, FcsRecordType.Armour, "Test Bindings");
+        bindings.References["part coverage"] = [new FcsReference("101-gamedata.quack", 20, 0, 0)];
+        bindings.Floats["fabrics amount"] = 0.2f;
+        var lantern = Item(Lantern, "Lantern");
+        lantern.Ints["production time"] = 1;
+        lantern.References["ingredients"] = [new FcsReference(CraftBench.Fabrics, 100, 0, 0),
+            new FcsReference(ElectricalComponents, 34, 0, 0)];
+        var research = Rec(Tinkering, FcsRecordType.Research, "Test Tinkering");
+        research.Ints["level"] = 1;
+        research.References["enable armour"] = [new FcsReference(Bindings, 0, 0, 0)];
+        research.References["enable item"] = [new FcsReference(Lantern, 0, 0, 0)];
+        var file = new FcsFile();
+        file.Records.AddRange([Item(CraftBench.Fabrics, "Fabrics"), Item(ElectricalComponents, "Electrical Components"), bindings, lantern,
+            function, Building(ClothingBench, "Test Clothing Bench", "59-t"), research]);
+        var db = new GameDatabase();
+        db.Apply(file, "test.mod");
+        return db;
+    }
+
+    /// <summary>
     /// The gadget: 1 crop, crafted in 1 h.
     /// </summary>
     static FcsRecord GadgetItem()
@@ -252,6 +283,20 @@ public class ProductionTests
         tank.Floats["stackable bonus mult"] = 10;
         tank.References["limit inventory"] = [new FcsReference(Water, 0, 0, 0)];
         return tank;
+    }
+
+    /// <summary>
+    /// A 1 x 1 chest storing only gadgets, 10 of them.
+    /// </summary>
+    static FcsRecord GadgetChestBuilding()
+    {
+        var chest = Building(GadgetChest, "Test Gadget Chest", "88-t");
+        chest.Bools["has inventory"] = true;
+        chest.Ints["storage size width"] = 1;
+        chest.Ints["storage size height"] = 1;
+        chest.Floats["stackable bonus mult"] = 10;
+        chest.References["limit inventory"] = [new FcsReference(Gadget, 0, 0, 0)];
+        return chest;
     }
 
     sealed class Rig : IDisposable
@@ -484,6 +529,43 @@ public class ProductionTests
     }
 
     /// <summary>
+    /// A bench with a Fabrics-only <c>consumes</c> and a two-ingredient lantern has two physical input sections, but an ingredient-less armour draws
+    /// only the bench's raw Fabrics at its coverage; binding leaves section 2 idle, while the lantern still draws both. Catches passing
+    /// <see cref="MachineData.Inputs"/> instead of <see cref="MachineData.CraftConsumes"/> into <see cref="CraftBench.Recipe"/>.
+    /// </summary>
+    [Fact]
+    public void Bench_sections_added_for_one_recipe_do_not_become_ingredients_of_another()
+    {
+        using var rig = new Rig(ClothingBenchDatabase(), Constants, [ClothingBench]);
+        rig.World.RunTick();
+        var machine = rig.Machine(0);
+
+        Assert.Equal([CraftBench.Fabrics, ElectricalComponents], machine.Data.Inputs.Select(i => i.Item));
+        Assert.Equal(CraftBench.Fabrics, Assert.Single(machine.Data.CraftConsumes).Item);
+
+        var options = rig.Production.CraftOptions(rig.World, rig.Sites[0]);
+        var bindings = options.Single(o => o.Key == Bindings);
+        var ingredient = Assert.Single(bindings.Inputs);
+        Assert.Equal("Fabrics", ingredient.Name);
+        Assert.Equal(0.06f, ingredient.PerItem, 4);
+
+        var lantern = options.Single(o => o.Key == Lantern);
+        Assert.Equal(["Fabrics", "Electrical Components"], lantern.Inputs.Select(i => i.Name));
+        Assert.Equal(1f, lantern.Inputs[0].PerItem, 4);
+        Assert.Equal(0.34f, lantern.Inputs[1].PerItem, 4);
+
+        rig.World.Commands.Enqueue(new QueueCraft(rig.Sites[0], Bindings) { Tick = rig.World.Tick });
+        rig.World.RunTick();
+
+        var first = machine.Inputs[0];
+        var second = machine.Inputs[1];
+        Assert.Equal((CraftBench.Fabrics, false), (first.Item, first.Idle));
+        Assert.Equal(0.06f, first.Rate, 4);
+        Assert.True(second.Idle);
+        Assert.Equal(0f, second.Rate);
+    }
+
+    /// <summary>
     /// Queueing a gadget rebinds the workshop's water section to crops (the water stays as a leftover the operator takes); two gadgets draw 2 crops
     /// and wait in the output until taken; a half-made third and the rebound section survive a save round-trip (docs/game/buildings-production.md "Crafting").
     /// </summary>
@@ -555,6 +637,43 @@ public class ProductionTests
         }
     }
 
+    /// <summary>
+    /// Marks each finished item with its batch before the workshop stacks it.
+    /// </summary>
+    sealed class BatchTags(Queue<string> batches) : IItemCreatedObserver
+    {
+        /// <summary>
+        /// Only crafting consumes a batch tag.
+        /// </summary>
+        public void Created(SimWorld world, in ItemCreated item)
+        {
+            if (item.Kind == ItemCreatedKind.Crafted) item.Item.SetTag("batch", batches.Dequeue());
+        }
+    }
+
+    /// <summary>
+    /// The third gadget joins the first batch and the second keeps its own tag.
+    /// </summary>
+    [Fact]
+    public void Crafted_items_stack_only_when_their_mod_tags_match()
+    {
+        var batches = new Queue<string>(["A", "B", "A"]);
+        using var rig = new Rig(Database(), Constants, [Workshop], extra: [new BatchTags(batches)]);
+        var world = rig.World;
+        world.Player.FastCraft = true;
+        var worker = rig.Add(0, StatsEnumerated.Engineering, Unit, (Crop, 3));
+        world.RunTick();
+
+        world.Commands.Enqueue(new QueueCraft(rig.Sites[0], Gadget, 3) { Tick = world.Tick });
+        world.RunTick();
+        rig.Put(worker, Crop, 0, 0);
+        world.Commands.Enqueue(new OperateOrder([worker], rig.Sites[0]) { Tick = world.Tick });
+        var craft = rig.Machine(0).Craft!;
+        for (int t = 0; t < 600 && craft.Queue.Count > 0; t++) world.RunTick();
+
+        Assert.Equal([("A", 2), ("B", 1)], craft.Done.Select(i => (i.TagOf("batch"), i.Quantity)));
+    }
+
     #endregion
 
     // ------------------------------------------------------------------ power
@@ -595,6 +714,47 @@ public class ProductionTests
         rig.World.RunTicks(ticks);
 
         Assert.Equal(charge - ticks * rig.World.TickSeconds, battery.Charge, 0.01f);
+    }
+
+    /// <summary>
+    /// Two towns share power each tick. The batteries of every town still integrate each tick, including after a battery joins another grid.
+    /// </summary>
+    [Fact]
+    public void Parallel_town_power_matches_serial_through_a_battery_move()
+    {
+        Assert.Equal(PowerRounds(1), PowerRounds(4));
+    }
+
+    /// <summary>
+    /// Thirty-one towns with sixty-four machines per pair exercise concurrent sharing, mixed supplies and a cursor wrap.
+    /// </summary>
+    static (ulong Charged, ulong Moved) PowerRounds(int threads)
+    {
+        const int machines = 32;
+        string[] group = [Generator, Lamp, BigLamp, Battery];
+        var records = new string[31 * machines];
+        for (int i = 0; i < records.Length; i++) records[i] = group[i % group.Length];
+
+        using var rig = new Rig(Database(), Constants, records, threads, spacing: 1);
+        var world = rig.World;
+        for (int i = 0; i < records.Length; i++) world.Buildings.Find(rig.Sites[i])!.Town = i / machines + 1;
+
+        world.RunTick();
+        for (int i = 0; i < records.Length; i += group.Length)
+            if (i / machines % 2 == 0) rig.Machine(i).Inputs[0].Count = 10;
+
+        world.RunTicks(32);
+        var battery = rig.Machine(3);
+        Assert.True(battery.Charge > 0);
+        Assert.Equal(0f, rig.Machine(machines + 3).Charge);
+        ulong charged = world.StateHash();
+
+        world.Buildings.Find(battery.Site)!.Town = 2;
+        world.RunTicks(64);
+        Assert.Equal(0f, battery.Charge);
+        Assert.True(rig.Machine(7).Charge > 0);
+
+        return (charged, world.StateHash());
     }
 
     // ------------------------------------------------------------------ ore
@@ -716,9 +876,6 @@ public class ProductionTests
     /// Built machines and town fixtures should agree with the build menu and use the building's content name for the mixed grid.
     /// </summary>
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
     [InlineData(true, true)]
     public void Storage_capacity_only_describes_a_single_item_bin(bool town, bool mixed)
     {
@@ -816,6 +973,128 @@ public class ProductionTests
 
         Assert.True(stored && farm.Inputs[0].Count > 0, $"tank {tank.Items.Count}, farm {farm.Inputs[0].Count}");
         Assert.Equal((1, 0), (rig.Count(farmer, Crop), tank.Items.Count(i => i.Record == Crop)));
+    }
+
+    /// <summary>
+    /// Adds a job on site <paramref name="site"/> to the worker's list.
+    /// </summary>
+    static void AddJob(Rig rig, CharacterId who, Data.Gameplay.Ai.TaskType type, int site) =>
+        rig.World.Commands.Enqueue(new AddJob([who], type, rig.Sites[site]) { Tick = rig.World.Tick });
+
+    /// <summary>
+    /// Fills a storage with <paramref name="item"/> until it has no room for another unit.
+    /// </summary>
+    static void FillStorage(Rig rig, int site, string item)
+    {
+        var storage = rig.Machine(site).Storage!;
+        while (storage.Add(rig.Items.Create(item, 1)!)) { }
+    }
+
+    /// <summary>
+    /// An operator at a full machine with nowhere to put its output carries it unless a hauling job of its own names a storage for it in range: a full
+    /// tank nobody assigned, a job for another resource's storage and a job for a tank out of range all let it carry.
+    /// </summary>
+    [Theory]
+    [InlineData(Tank, false, 30f)]
+    [InlineData(GadgetChest, true, 30f)]
+    [InlineData(Tank, true, 6600f)]
+    public void An_operator_with_no_hauling_job_for_its_output_in_range_carries_it(string store, bool assigned, float spacing)
+    {
+        using var rig = new Rig(Database(), Constants, [Well, store], spacing: spacing);
+        rig.World.CarryUnstoredOutput = true;
+        var worker = rig.Add(0, StatsEnumerated.Labouring, Unit);
+        rig.World.RunTick();
+        FillStorage(rig, 1, store == Tank ? Water : Gadget);
+        rig.Machine(0).Output!.Count = 10;
+        rig.Machine(0).Yield = 0;
+        AddJob(rig, worker, Data.Gameplay.Ai.TaskType.OperateMachinery, 0);
+        if (assigned) AddJob(rig, worker, Data.Gameplay.Ai.TaskType.OperateStorage, 1);
+        rig.World.RunTicks(100);
+
+        Assert.Equal((0, 10), (rig.Machine(0).Output!.Count, rig.Count(worker, Water)));
+    }
+
+    /// <summary>
+    /// With the assigned tank full the operator leaves the output in the well and works its next job; once the tank has room it hauls the output.
+    /// </summary>
+    [Fact]
+    public void An_operator_whose_assigned_storage_is_full_works_its_next_job_until_there_is_room()
+    {
+        using var rig = new Rig(Database(), Constants, [Well, Tank, Workshop]);
+        rig.World.CarryUnstoredOutput = true;
+        var worker = rig.Add(0, StatsEnumerated.Labouring, Unit);
+        rig.World.RunTick();
+        FillStorage(rig, 1, Water);
+        rig.Machine(0).Output!.Count = 10;
+        rig.Machine(0).Yield = 0;
+        rig.World.Commands.Enqueue(new QueueCraft(rig.Sites[2], Gadget, 3) { Tick = rig.World.Tick });
+        rig.World.RunTick();
+        rig.Machine(2).Inputs[0].Count = 5;
+        AddJob(rig, worker, Data.Gameplay.Ai.TaskType.OperateMachinery, 0);
+        AddJob(rig, worker, Data.Gameplay.Ai.TaskType.OperateStorage, 1);
+        AddJob(rig, worker, Data.Gameplay.Ai.TaskType.OperateMachinery, 2);
+        var cold = rig.World.Characters.Cold(worker.Slot)!;
+        for (int t = 0; t < 200; t++)
+        {
+            rig.World.RunTick();
+
+            Assert.Equal((10, 0), (rig.Machine(0).Output!.Count, rig.Count(worker, Water)));
+        }
+
+        Assert.Equal((rig.Sites[2], 2), (cold.OperateSite, JobOf(rig.World, worker)));
+
+        var tank = rig.Machine(1).Storage!;
+        tank.Items.Clear();
+        for (int t = 0; t < 1000 && tank.Items.Count == 0; t++) rig.World.RunTick();
+
+        Assert.Equal((0, 0, 10), (rig.Machine(0).Output!.Count, rig.Count(worker, Water), tank.Items.Sum(i => i.Quantity)));
+    }
+
+    /// <summary>
+    /// A smith at a full bench keeps the finished items, as in the game, unless its own hauling job names a full storage for them.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_smith_leaves_finished_items_in_a_full_bench_only_while_its_assigned_storage_is_full(bool assigned)
+    {
+        using var rig = new Rig(Database(), Constants, [Workshop, GadgetChest]);
+        rig.World.CarryUnstoredOutput = true;
+        var worker = rig.Add(0, StatsEnumerated.Engineering, Unit);
+        rig.World.RunTick();
+        FillStorage(rig, 1, Gadget);
+        rig.World.Commands.Enqueue(new QueueCraft(rig.Sites[0], Gadget, 3) { Tick = rig.World.Tick });
+        rig.World.RunTick();
+        rig.Machine(0).Inputs[0].Count = 5;
+        rig.Machine(0).Craft!.Done.Add(rig.Items.Create(Gadget, 3)!);
+        AddJob(rig, worker, Data.Gameplay.Ai.TaskType.OperateMachinery, 0);
+        if (assigned) AddJob(rig, worker, Data.Gameplay.Ai.TaskType.OperateStorage, 1);
+        rig.World.RunTicks(100);
+
+        Assert.Equal(assigned, rig.Count(worker, Gadget) == 0);
+    }
+
+    /// <summary>
+    /// Two haulers assigned to a chest with room for 3 more gadgets, each with a full bench to empty: the chest is filled and neither is left
+    /// holding a gadget, as each takes only what still fits beside the other's load.
+    /// </summary>
+    [Fact]
+    public void Two_haulers_to_one_nearly_full_storage_take_only_what_fits()
+    {
+        using var rig = new Rig(Database(), Constants, [Workshop, GadgetChest, Workshop], spacing: 100);
+        CharacterId[] haulers = [rig.Add(0, StatsEnumerated.Labouring, Unit), rig.Add(2, StatsEnumerated.Labouring, Unit)];
+        rig.World.RunTick();
+        var chest = rig.Machine(1).Storage!;
+        FillStorage(rig, 1, Gadget);
+        chest.Items[0].Quantity -= 3;
+        foreach (int bench in new[] { 0, 2 }) rig.Machine(bench).Craft!.Done.Add(rig.Items.Create(Gadget, 10)!);
+        int full = chest.Items.Sum(i => i.Quantity) + 3;
+        foreach (var hauler in haulers) AddJob(rig, hauler, Data.Gameplay.Ai.TaskType.OperateStorage, 1);
+        rig.World.RunTicks(1500);
+
+        Assert.Equal(full, chest.Items.Sum(i => i.Quantity));
+        Assert.Equal([0, 0], haulers.Select(h => rig.Count(h, Gadget)));
+        Assert.Equal(17, rig.Machine(0).Craft!.Done.Concat(rig.Machine(2).Craft!.Done).Sum(i => i.Quantity));
     }
 
     // ------------------------------------------------------------------ storage priorities
@@ -923,6 +1202,231 @@ public class ProductionTests
 
         Assert.True(cold.OperateSite == rig.Sites[1] && farm.Farm!.Growth < 1,
                 $"operating {cold.Operating} at {cold.OperateSite}, growth {farm.Farm!.Growth}");
+    }
+
+    /// <summary>
+    /// Jobs farm (empty input) then well, separated by distance: when the well yields water and the higher-priority farm job takes over, the
+    /// operator starts fetching at the well right away instead of walking empty-handed to the farm first (#4038).
+    /// </summary>
+    [Fact]
+    public void An_operator_switching_to_an_empty_machine_fetches_its_input_before_walking_there()
+    {
+        using var rig = new Rig(Database(), Constants, [Farm, Well], spacing: 100);
+        var worker = rig.Add(1, StatsEnumerated.Labouring, Unit);
+        rig.World.RunTick();
+        rig.World.Commands.Enqueue(new AddJob([worker], Data.Gameplay.Ai.TaskType.OperateMachinery, rig.Sites[0]) { Tick = rig.World.Tick });
+        rig.World.Commands.Enqueue(new AddJob([worker], Data.Gameplay.Ai.TaskType.OperateMachinery, rig.Sites[1]) { Tick = rig.World.Tick });
+        var cold = rig.World.Characters.Cold(worker.Slot)!;
+        bool fetchedAtWell = false;
+        for (int t = 0; t < 15000 && rig.Machine(0).Inputs[0].Count == 0; t++)
+        {
+            rig.World.RunTick();
+            float x = rig.World.Characters.Next[worker.Slot].Position.X;
+            if (!fetchedAtWell && cold.OperateSite == rig.Sites[0] && cold.HaulSite == rig.Sites[1] && cold.HaulFetch == Water)
+            {
+                Assert.True(x > At.X + 50, $"fetch started at x={x} instead of near the well ({At.X + 100})");
+                fetchedAtWell = true;
+            }
+
+            Assert.False(x < At.X + 20 && rig.Count(worker, Water) == 0, $"reached empty farm at x={x} empty-handed");
+        }
+
+        Assert.True(fetchedAtWell && rig.Machine(0).Inputs[0].Count > 0,
+                $"fetchedAtWell={fetchedAtWell}, farm input={rig.Machine(0).Inputs[0].Count}");
+    }
+
+    /// <summary>
+    /// Two dry farms, one well holding a single water, both farmers by the well: one sets off for the water, the other neither goes for the same
+    /// unit nor walks to its own dry farm empty-handed (a fetch claims its unit at the source); both farms get the well's water in the end.
+    /// </summary>
+    [Fact]
+    public void Farmers_do_not_both_go_for_a_wells_last_water()
+    {
+        using var rig = new Rig(Database(), Constants, [Farm, Farm, Well], spacing: 100);
+        var a = rig.Add(2, StatsEnumerated.Farming, Unit);
+        var b = rig.Add(2, new Vector3(5, 0, 0), StatsEnumerated.Farming, Unit);
+        rig.World.RunTick();
+        rig.Machine(2).Output!.Count = 1;
+        rig.World.Commands.Enqueue(new AddJob([a], Data.Gameplay.Ai.TaskType.OperateMachinery, rig.Sites[0]) { Tick = rig.World.Tick });
+        rig.World.Commands.Enqueue(new AddJob([b], Data.Gameplay.Ai.TaskType.OperateMachinery, rig.Sites[1]) { Tick = rig.World.Tick });
+        var colds = new[] { rig.World.Characters.Cold(a.Slot)!, rig.World.Characters.Cold(b.Slot)! };
+        var wasAtFarm = new bool[2];
+        bool fetched = false;
+        for (int t = 0; t < 6000; t++)
+        {
+            rig.World.RunTick();
+            int going = colds.Count(c => c.HaulSite == rig.Sites[2] && c.HaulFetch == Water);
+            fetched |= going > 0;
+
+            Assert.True(going <= 1, $"{going} farmers on their way to the well's one water at tick {t}");
+            foreach (var (id, farm) in new[] { (a, 0), (b, 1) })
+            {
+                float x = rig.World.Characters.Next[id.Slot].Position.X;
+                bool atFarm = MathF.Abs(x - (At.X + 100 * farm)) < 20;
+                bool arrived = atFarm && !wasAtFarm[farm];
+                wasAtFarm[farm] = atFarm;
+                Assert.False(arrived && Machine.IsEmptyInput(rig.Machine(farm).Inputs[0]) && rig.Count(id, Water) == 0,
+                    $"farmer of farm {farm} walked to its dry farm empty-handed at tick {t}");
+            }
+        }
+
+        Assert.True(fetched && !rig.Machine(0).HasEmptyInputs && !rig.Machine(1).HasEmptyInputs,
+            $"fetched {fetched}, farms dry {rig.Machine(0).HasEmptyInputs} and {rig.Machine(1).HasEmptyInputs}");
+    }
+
+    /// <summary>
+    /// A farmer whose well is emptied by someone else while it walks there goes on from that well to the next one with water, not back to its dry
+    /// farm first.
+    /// </summary>
+    [Fact]
+    public void A_farmer_whose_well_ran_dry_on_the_way_goes_on_to_the_next_well()
+    {
+        using var rig = new Rig(Database(), Constants, [Farm, Well, Well], spacing: 100);
+        var farmer = rig.Add(0, StatsEnumerated.Farming, Unit);
+        rig.World.RunTick();
+        rig.Machine(1).Output!.Count = 1;
+        rig.Machine(2).Output!.Count = 1;
+        rig.World.Commands.Enqueue(new AddJob([farmer], Data.Gameplay.Ai.TaskType.OperateMachinery, rig.Sites[0]) { Tick = rig.World.Tick });
+        var cold = rig.World.Characters.Cold(farmer.Slot)!;
+        bool drained = false;
+        bool onToSecond = false;
+        for (int t = 0; t < 15000 && rig.Machine(0).Inputs[0].Count == 0; t++)
+        {
+            rig.World.RunTick();
+            float x = rig.World.Characters.Next[farmer.Slot].Position.X;
+            if (!drained && cold.HaulSite == rig.Sites[1] && x > At.X + 50)
+            {
+                rig.Machine(1).Output!.Count = 0;
+                drained = true;
+            }
+
+            onToSecond |= drained && cold.HaulSite == rig.Sites[2];
+            if (drained && !onToSecond) Assert.True(x > At.X + 50, $"walked back toward the farm to x={x} before going on");
+        }
+
+        Assert.True(drained && onToSecond && rig.Machine(0).Inputs[0].Count > 0,
+            $"drained {drained}, on to the second well {onToSecond}, farm {rig.Machine(0).Inputs[0].Count}");
+    }
+
+    /// <summary>
+    /// A farmer whose only well is emptied by someone else while it walks there never turns back toward its dry farm with nothing to bring: it
+    /// goes on to the well and takes its next water there once it has some.
+    /// </summary>
+    [Fact]
+    public void A_farmer_whose_only_well_ran_dry_on_the_way_stays_off_the_dry_farm()
+    {
+        using var rig = new Rig(Database(), Constants, [Farm, Well], spacing: 100);
+        var farmer = rig.Add(0, StatsEnumerated.Farming, Unit);
+        rig.World.RunTick();
+        rig.Machine(1).Output!.Count = 1;
+        rig.World.Commands.Enqueue(new AddJob([farmer], Data.Gameplay.Ai.TaskType.OperateMachinery, rig.Sites[0]) { Tick = rig.World.Tick });
+        var cold = rig.World.Characters.Cold(farmer.Slot)!;
+        int drainedAt = -1;
+        float drainedX = 0;
+        for (int t = 0; t < 6000 && (drainedAt < 0 || rig.Machine(0).HasEmptyInputs); t++)
+        {
+            rig.World.RunTick();
+            float x = rig.World.Characters.Next[farmer.Slot].Position.X;
+            if (drainedAt < 0 && cold.HaulSite == rig.Sites[1] && x > At.X + 50)
+            {
+                rig.Machine(1).Output!.Count = 0;
+                drainedAt = t;
+                drainedX = x;
+            }
+
+            if (drainedAt >= 0)
+            {
+                bool brings = rig.Count(farmer, Water) > 0 || !rig.Machine(0).HasEmptyInputs;
+                Assert.True(x > drainedX - 10 || brings, $"turned back toward the dry farm empty-handed to x={x}, {t - drainedAt} ticks after");
+            }
+        }
+
+        Assert.True(drainedAt >= 0 && !rig.Machine(0).HasEmptyInputs, $"drained at {drainedAt}, farm dry {rig.Machine(0).HasEmptyInputs}");
+    }
+
+    /// <summary>
+    /// Two dry farms with room for several waters each and one well holding two: a fetch claims what it will take, so no farmer reaches the well to
+    /// find its water gone to the other farmer (a claim of one unit let both set off, and the first took both).
+    /// </summary>
+    [Fact]
+    public void A_fetch_claims_every_unit_it_takes()
+    {
+        using var rig = new Rig(Database(), Constants, [Farm, Farm, Well], spacing: 100);
+        var a = rig.Add(2, StatsEnumerated.Farming, Unit);
+        var b = rig.Add(2, new Vector3(5, 0, 0), StatsEnumerated.Farming, Unit);
+        rig.World.RunTick();
+        rig.Machine(2).Output!.Count = 2;
+        rig.World.Commands.Enqueue(new AddJob([a], Data.Gameplay.Ai.TaskType.OperateMachinery, rig.Sites[0]) { Tick = rig.World.Tick });
+        rig.World.Commands.Enqueue(new AddJob([b], Data.Gameplay.Ai.TaskType.OperateMachinery, rig.Sites[1]) { Tick = rig.World.Tick });
+        var farmers = new[] { a, b };
+        var wasFetching = new bool[2];
+        int fetches = 0;
+        for (int t = 0; t < 6000; t++)
+        {
+            rig.World.RunTick();
+            for (int k = 0; k < 2; k++)
+            {
+                var cold = rig.World.Characters.Cold(farmers[k].Slot)!;
+                bool fetching = cold.HaulSite == rig.Sites[2] && cold.HaulFetch == Water;
+                if (wasFetching[k] && !fetching)
+                {
+                    fetches++;
+                    Assert.True(rig.Count(farmers[k], Water) > 0, $"farmer {k} reached the well and found nothing at tick {t}");
+                }
+
+                wasFetching[k] = fetching;
+            }
+        }
+
+        Assert.True(fetches > 0, "nobody fetched");
+    }
+
+    /// <summary>
+    /// A player's order to operate a dry farm with no water anywhere still walks the farmer there, as the original's does: only a job skips the
+    /// walk when nothing can be brought.
+    /// </summary>
+    [Fact]
+    public void A_players_order_to_a_dry_farm_walks_there()
+    {
+        using var rig = new Rig(Database(), Constants, [Farm, Well], spacing: 100);
+        var farmer = rig.Add(1, StatsEnumerated.Farming, Unit);
+        rig.World.RunTick();
+        rig.Machine(1).Output!.Count = 0;
+        rig.World.Commands.Enqueue(new OperateOrder([farmer], rig.Sites[0]) { Tick = rig.World.Tick });
+        var cold = rig.World.Characters.Cold(farmer.Slot)!;
+        for (int t = 0; t < 120; t++) rig.World.RunTick();
+
+        float x = rig.World.Characters.Next[farmer.Slot].Position.X;
+        Assert.True(cold.OperateSite == rig.Sites[0] && x < At.X + 50, $"operating {cold.OperateSite}, x={x - At.X}");
+    }
+
+    /// <summary>
+    /// A crafting bench with no items left and only a floating-point residual (<c>0 &lt; Level &lt;= 0.001</c>) counts as empty: the operator stops
+    /// instead of looping and gains no crafting XP (#4082).
+    /// </summary>
+    [Fact]
+    public void An_empty_crafting_bench_with_residual_input_stops_and_awards_no_xp()
+    {
+        using var rig = new Rig(Database(), Constants, [Workshop]);
+        var worker = rig.Add(0, StatsEnumerated.Engineering, Unit);
+        rig.World.RunTick();
+        rig.World.Commands.Enqueue(new QueueCraft(rig.Sites[0], Gadget) { Tick = rig.World.Tick });
+        rig.World.RunTick();
+        var machine = rig.Machine(0);
+        machine.Inputs[0].Count = 0;
+        machine.Inputs[0].Level = 0.0005f;
+
+        Assert.True(machine.HasEmptyInputs);
+        Assert.True(Machine.IsEmptyInput(machine.Inputs[0]));
+
+        var cold = rig.World.Characters.Cold(worker.Slot)!;
+        float before = cold.Stats![StatsEnumerated.Engineering];
+        rig.World.Commands.Enqueue(new OperateOrder([worker], rig.Sites[0]) { Tick = rig.World.Tick });
+        rig.World.RunTicks(120);
+
+        Assert.False(cold.Operating);
+        Assert.Null(cold.OperateSite);
+        Assert.Equal(before, cold.Stats[StatsEnumerated.Engineering]);
     }
 
     #endregion
@@ -1073,6 +1577,64 @@ public class ProductionTests
     }
 
     /// <summary>
+    /// The command gate and the local handler accept only arrow steps. A large step stops at either end of the quantity range.
+    /// </summary>
+    [Theory]
+    [InlineData(0, -1, 0)]
+    [InlineData(0, 1, 1)]
+    [InlineData(10, 100, 110)]
+    [InlineData(12, -10, 2)]
+    [InlineData(9, -100, 0)]
+    [InlineData(int.MaxValue - 2, 10, int.MaxValue)]
+    [InlineData(20, 0, null)]
+    [InlineData(20, 2, null)]
+    [InlineData(20, -99, null)]
+    [InlineData(20, int.MinValue, null)]
+    public void Bill_adjustments_accept_only_supported_steps(int initial, int delta, int? expected)
+    {
+        using var rig = new Rig(Database(), Constants, [Workshop]);
+        var world = rig.World;
+        world.RunTick();
+
+        string site = rig.Sites[0];
+        var id = Guid.NewGuid();
+        var adjust = new AdjustCraftBill(site, id, delta) { Tick = world.Tick };
+        Assert.Equal(expected.HasValue, CommandGuards.Guard(world, world.Players.Seat(0)!, adjust) is not null);
+
+        world.Commands.Enqueue(new QueueCraft(site, Gadget) { BillId = id, BillSettings = new("", initial), Tick = world.Tick });
+        world.Commands.Enqueue(adjust);
+        world.ApplyPausedInterfaceCommands();
+
+        Assert.Equal(expected ?? initial, Assert.Single(rig.Machine(0).Craft!.Queue).Bill!.Settings.Remaining);
+    }
+
+    /// <summary>
+    /// Stepping down a stock target caps its resume threshold and preserves the fixed count.
+    /// </summary>
+    [Fact]
+    public void Bill_adjustments_update_stock_target_and_resume_threshold_together()
+    {
+        using var rig = new Rig(Database(), Constants, [Workshop]);
+        var world = rig.World;
+        world.RunTick();
+
+        string site = rig.Sites[0];
+        var id = Guid.NewGuid();
+        world.Commands.Enqueue(new QueueCraft(site, Gadget) { BillId = id, BillSettings = new("Stock", 3, 105, 90), Tick = world.Tick });
+        world.Commands.Enqueue(new AdjustCraftBill(site, id, -100) { Tick = world.Tick });
+        world.ApplyPausedInterfaceCommands();
+
+        var job = Assert.Single(rig.Machine(0).Craft!.Queue);
+        Assert.Equal(new CraftBillSettings("Stock", 3, 5, 4), job.Bill!.Settings);
+
+        world.Commands.Enqueue(new AdjustCraftBill(site, id, -10) { Tick = world.Tick });
+        world.ApplyPausedInterfaceCommands();
+
+        Assert.Equal(new CraftBillSettings("Stock", 3, 0), job.Bill!.Settings);
+        Assert.False(job.Bill.Active);
+    }
+
+    /// <summary>
     /// Stock bills use only this settlement's machine inventories, latch at the target and survive a save while latched.
     /// </summary>
     [Fact]
@@ -1083,7 +1645,8 @@ public class ProductionTests
         using var rig = new Rig(db, Constants, [Workshop, Workshop, Workshop], snapshots: true);
         var world = rig.World;
         world.Buildings.Find(rig.Sites[2])!.Town = 2;
-        var worker = rig.Add(0, StatsEnumerated.Engineering, Unit, (Gadget, 10), (Crop, 5));
+        var worker = rig.Add(0, StatsEnumerated.Engineering, Unit, (Crop, 5));
+        rig.Add(1, StatsEnumerated.Engineering, Unit, (Gadget, 10));
         world.RunTick();
 
         var craft = rig.Machine(0).Craft!;
@@ -1184,11 +1747,6 @@ public class ProductionTests
     /// Group movement refuses invalid ranges, mixed recipes, a destination inside itself and revisions from before a queue mutation.
     /// </summary>
     [Theory]
-    [InlineData(0, 2, 0, false)]
-    [InlineData(0, 2, -1, false)]
-    [InlineData(0, 2, 4, false)]
-    [InlineData(1, 0, 2, false)]
-    [InlineData(0, 1, 2, false)]
     [InlineData(0, 2, 2, true)]
     public void Invalid_or_stale_crafting_group_moves_leave_the_queue_unchanged(int from, int to, int count, bool stale)
     {

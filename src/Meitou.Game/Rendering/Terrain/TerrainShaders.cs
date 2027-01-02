@@ -42,6 +42,7 @@ static partial class TerrainShaders
         uniform vec2 uFineCells;
         uniform float uFineBand;           // world units over which the region fades into the coarse grid
         uniform bool uHasFine;
+        uniform vec3 uEye;
 
         """;
 
@@ -63,7 +64,16 @@ static partial class TerrainShaders
         {
             if (!uHasFine) return 0.0;
             vec2 d = min(p - uFineRect.xy, uFineRect.zw - p);
-            return clamp(min(d.x, d.y) / uFineBand, 0.0, 1.0);
+            float box = clamp(min(d.x, d.y) / max(uFineBand, 1.0), 0.0, 1.0);
+        #ifndef FINE_NO_RADIAL
+            // Camera-centred radial fade strictly inside the minimum recenter margin (0.5 - RecentreFraction = 0.375) so recentering uFineRect
+            // never pops cliff normals or creates forward/backward hysteresis.
+            float outer = min(uFineRect.z - uFineRect.x, uFineRect.w - uFineRect.y) * 0.34;
+            float radial = clamp((outer - length(p - uEye.xz)) / max(uFineBand, 1.0), 0.0, 1.0);
+            return min(box, radial);
+        #else
+            return box;
+        #endif
         }
         float terrainHeight(vec2 p)
         {
@@ -2165,14 +2175,32 @@ static partial class TerrainShaders
             float far = clamp(distance * fade.a - 0.3, 0.0, 1.0);
             float mirrors = TERRAIN_NORMAL_MAPS ? P(b, 12).z : 0.0;
 
-            // A layer whose weight is exactly 0 at this pixel is not sampled (and its groundCoord/LOD is never computed, keeping only one GradCoord
-            // live at a time and fusing diffuse + normal tier decoding per layer).
+            // A layer whose weight is exactly 0 or that is fully covered (weight 1) by a later RGBA layer is not sampled (and its groundCoord/LOD is
+            // never computed, keeping only one GradCoord live at a time). Far fade and Road only mix RGB (preserving s.albedo.a gloss), so they do not
+            // cover earlier layers; Cliff (w.y), Dirt (map.b), Slope (w.x), and Grass (map.r) overwrite all four channels of albedo and normal.
+            bool cov = w.y >= 1.0;
+            bool needRoad = map.a != 0.0 && !cov;
+            bool needDirt = map.b != 0.0 && !cov;
+            cov = cov || map.b >= 1.0;
+            bool needSlope = w.x != 0.0 && !cov;
+            cov = cov || w.x >= 1.0;
+            bool needGrass = map.r != 0.0 && !cov;
+            bool needBase = !cov && map.r < 1.0;
+
             Surface s;
-            GradCoord c = groundCoord(sB.xy);
-            c.p += relief.ground * sB.xy;
-            sampleLayerPair(c, nearA.x, layersA.x, mirrors, 0, s.albedo, s.normal);
-            s.albedo *= colour;
-            if (map.r != 0.0)
+            if (needBase)
+            {
+                GradCoord c = groundCoord(sB.xy);
+                c.p += relief.ground * sB.xy;
+                sampleLayerPair(c, nearA.x, layersA.x, mirrors, 0, s.albedo, s.normal);
+                s.albedo *= colour;
+            }
+            else
+            {
+                s.albedo = vec4(0.0);
+                s.normal = vec4(0.5, 0.5, 1.0, 1.0);
+            }
+            if (needGrass)
             {
                 GradCoord g = groundCoord(sB.zw);
                 g.p += relief.ground * sB.zw;
@@ -2182,7 +2210,7 @@ static partial class TerrainShaders
                 s.albedo = mix(s.albedo, ga * mix(white, colour, omult.y), map.r);
                 if (TERRAIN_NORMAL_MAPS) s.normal = mix(s.normal, gn, map.r);
             }
-            if (w.x != 0.0)
+            if (needSlope)
             {
                 GradCoord sc = groundCoord(sA.xy);
                 sc.p += relief.ground * sA.xy;
@@ -2192,7 +2220,7 @@ static partial class TerrainShaders
                 s.albedo = mix(s.albedo, sa * colour, w.x);
                 if (TERRAIN_NORMAL_MAPS) s.normal = mix(s.normal, sn, w.x);
             }
-            if (map.b != 0.0)
+            if (needDirt)
             {
                 GradCoord d = groundCoord(sC.xy);
                 d.p += relief.ground * sC.xy;
@@ -2204,7 +2232,7 @@ static partial class TerrainShaders
             }
             s.albedo.rgb = mix(s.albedo.rgb, fade.rgb * colour.rgb, far);
             if (TERRAIN_NORMAL_MAPS) s.normal = mix(s.normal, vec4(0.5, 0.5, 1.0, 1.0), far);
-            if (map.a != 0.0)
+            if (needRoad)
             {
                 GradCoord r = groundCoord(sC.zw);
                 r.p += relief.ground * sC.zw;
@@ -2693,7 +2721,7 @@ static partial class TerrainShaders
                     }
                     #endif
                     #ifdef RELIEF_PASS
-                    { discard; return; }   // not marched: the resolve reads nothing here
+                    discard;   // not marched: the resolve reads nothing here
                     #endif
                     // The ground side (resolveGroundSide): beside an object the relief fades out to the band's unmarched ground.
                     relief.ground *= groundSideKeep;
@@ -2878,13 +2906,15 @@ static partial class TerrainShaders
                         groundBandNormals(shadingNormal, rockBaseN, rockGroundSmooth, rockGroundBlendN, rockIndirectShare,
                             groundFilletTurn(rockBaseN, rockGroundSmooth, toSun, haveSun) * rockBandRise, n, atmoIndirectNormal);
                         atmoFilletShare = rockIndirectShare;
+                        atmoBandFace = rockBaseN;
+                        atmoBandGround = rockGroundSmooth;
                     }
                     #endif
                 }
                 else albedo = vec4(uHasMaps ? colour.rgb / 1.2 : heightTint(vWorld.y), 0.2);
             }
             #ifdef RELIEF_PASS
-            { discard; return; }   // the layers are not shaded here: nothing marched
+            discard;   // the layers are not shaded here: nothing marched
             #endif
             if (nearWeight < 1.0)
             {
@@ -3541,6 +3571,14 @@ static partial class TerrainShaders
             vec4 h = base + uResolveInverse[2] * depth;
             return h.xyz / h.w;
         }
+        // Two stored depth values match the same prepass surface within 2 ULPs: the hardware rasteriser's depth and the fragment's gl_FragCoord.z
+        // can differ by 1 ULP without writing gl_FragDepth (keeping Early-Z / Apple Silicon HSR enabled in the prepass). Under reversed float depth,
+        // 2 ULPs is 2.4e-7 * z (~2.4 mm at 1 km).
+        bool resolveDepthMatches(float d, float g)
+        {
+            uint bd = floatBitsToUint(d), bg = floatBitsToUint(g);
+            return (bd > bg ? bd - bg : bg - bd) <= 2u;
+        }
         // The point the prepass drew at a pixel, less the eye; depth 0 when a patch is not what the pixel shows now.
         vec3 resolvePointAt(ivec2 q, vec4 base, out vec3 shift, out float depth)
         {
@@ -3550,13 +3588,13 @@ static partial class TerrainShaders
             float g = texelFetch(uResolveG, q, 0).r;
             if (g == 0.0) return vec3(0.0);
             float d = texelFetch(uResolveDepth, q, 0).r;
-            if (d != g) return vec3(0.0);
+            if (!resolveDepthMatches(d, g)) return vec3(0.0);
             depth = d;
             #else
             vec4 g = texelFetch(uResolveG, q, 0);
             if (g.w == 0.0) return vec3(0.0);
             float d = texelFetch(uResolveDepth, q, 0).r;
-            if (d != g.w) return vec3(0.0);
+            if (!resolveDepthMatches(d, g.w)) return vec3(0.0);
             shift = g.xyz; depth = d;
             #endif
             return resolveUnprojectAt(base, d);
@@ -3584,14 +3622,14 @@ static partial class TerrainShaders
         ivec2 resolvePixel = ivec2(gl_FragCoord.xy);
             #ifdef RESOLVE_DEPTH_ONLY
             float resolveG0 = texelFetch(uResolveG, resolvePixel, 0).r;
-            if (resolveG0 == 0.0) { discard; return; }   // no patch drew here
+            if (resolveG0 == 0.0) discard;   // no patch drew here
             float resolveDepth = texelFetch(uResolveDepth, resolvePixel, 0).r;
-            if (resolveDepth != resolveG0) { discard; return; }   // something nearer was drawn over the patch
+            if (!resolveDepthMatches(resolveDepth, resolveG0)) discard;   // something nearer was drawn over the patch
             #else
             vec4 resolveG0 = texelFetch(uResolveG, resolvePixel, 0);
-            if (resolveG0.w == 0.0) { discard; return; }   // no patch drew here
+            if (resolveG0.w == 0.0) discard;   // no patch drew here
             float resolveDepth = texelFetch(uResolveDepth, resolvePixel, 0).r;
-            if (resolveDepth != resolveG0.w) { discard; return; }   // something nearer was drawn over the patch
+            if (!resolveDepthMatches(resolveDepth, resolveG0.w)) discard;   // something nearer was drawn over the patch
             #endif
             resolveSize = textureSize(uResolveDepth, 0);
             vec2 resolveInvSize2 = 2.0 / vec2(resolveSize);
@@ -3693,7 +3731,7 @@ static partial class TerrainShaders
     /// The relief pass's test in the resolve's prelude: a pixel beyond the march's reach is discarded before its steps to the neighbours are read,
     /// by the condition both marches take (the cache's and the layers'), so the pass writes the same pixels (docs/render-terrain.md "Relief pass").
     /// </summary>
-    const string ReliefReachTest = "if (!(uParallax > 0.0 && length(vWorld - uEye) < uParallaxEnd)) { discard; return; }   // not marched: nothing written";
+    const string ReliefReachTest = "if (!(uParallax > 0.0 && length(vWorld - uEye) < uParallaxEnd)) discard;   // not marched: nothing written";
 
     /// <summary>
     /// <see cref="Fragment"/> with its point rebuilt per pixel (<see cref="ResolveFragmentNative(bool, bool?, int?, bool, ResolvePart, bool, bool)"/>).
@@ -3732,11 +3770,13 @@ static partial class TerrainShaders
     /// <summary>
     /// The split's test in the resolve's prelude (<see cref="ResolvePart"/>): the far side leaves a pixel out exactly where the march's own test
     /// (<c>uParallax > 0.0 &amp;&amp; distance &lt; uParallaxEnd</c>) holds; the near side keeps a unit more, so the two programs' rounding leaves
-    /// no pixel to neither. The near side is drawn last: where both shade a pixel, the full program's colour stays.
+    /// no pixel to neither. The near side is drawn last: where both shade a pixel, the full program's colour stays. Uses plain <c>discard;</c>
+    /// rather than <c>{ discard; return; }</c>, because an early return after demote here triggers <c>VK_ERROR_DEVICE_LOST</c> on NVIDIA Vulkan
+    /// drivers (#4114).
     /// </summary>
     static string ResolvePartTest(bool far) =>
         $"bool resolveNear = uParallax > 0.0 && length(vWorld - uEye) < uParallaxEnd + {(far ? "0.0" : "1.0")};\n"
-        + $"            if ({(far ? "resolveNear" : "!resolveNear")}) {{ discard; return; }}";
+        + $"            if ({(far ? "resolveNear" : "!resolveNear")}) discard;";
 
     /// <summary>
     /// <paramref name="f"/> with its point, normal and steps rebuilt from the prepass and the scene's depth instead of the rasteriser's.
@@ -3751,7 +3791,10 @@ static partial class TerrainShaders
         f = ResolvePatch(f, "texWorld = uHeightNormals ? vNormal : vWorld;", ResolvePrelude);
         f = ResolvePatch(f, "texDx = dFdxCoarse(texWorld);", "texDx = resolveWorldDx + resolveShiftDx;");
         f = ResolvePatch(f, "texDy = dFdyCoarse(texWorld);", "texDy = resolveWorldDy + resolveShiftDy;");
-        f = ResolvePatch(f, "cross(dFdx(world), dFdy(world))", "cross(resolveWorldDx, resolveWorldDy)");
+        // Both places that take the shadow plane: kenshiLight's (msPlane) and kenshiShadowMeitou's fallback.
+        f = ResolvePatchAll(f, "cross(dFdx(world), dFdy(world))", "cross(resolveWorldDx, resolveWorldDy)");
+        f = ResolvePatch(f, "max(length(dFdx(vWorld.xz)), length(dFdy(vWorld.xz)))",
+            "max(length(resolveWorldDx.xz), length(resolveWorldDy.xz))");
         f = ResolvePatch(f, "vec2 w = fwidth(vWorld.xz);", "vec2 w = abs(resolveWorldDx.xz) + abs(resolveWorldDy.xz);");
         return f;
     }
@@ -3796,6 +3839,20 @@ static partial class TerrainShaders
         }
 
         return text.Remove(at, from.Length).Insert(at, to);
+    }
+
+    /// <summary>
+    /// <paramref name="text"/> with every <paramref name="from"/> replaced by <paramref name="to"/>; throws when it is not there.
+    /// </summary>
+    static string ResolvePatchAll(string text, string from, string to)
+    {
+        if (!text.Contains(from, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"TerrainShaders.ResolveFragmentNative: '{from}' not found in the terrain fragment shader; update the patch.");
+        }
+
+        return text.Replace(from, to, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -3943,7 +4000,7 @@ static partial class TerrainShaders
             return text.Remove(at, from.Length).Insert(at, to);
         }
         string f = Marched(Fragment, false);
-        f = f.Insert(f.IndexOf('\n') + 1, "#define MATERIAL_BAKE\n");
+        f = f.Insert(f.IndexOf('\n') + 1, "#define MATERIAL_BAKE\n#define FINE_NO_RADIAL\n");
         f = Patch(f, "nearWeight *= 1.0 - smoothstep(uFarStart, uFarEnd, distance);", "nearWeight = 1.0;");
         f = Patch(f, "in vec3 vWorld;", "vec3 vWorld;");
         f = Patch(f, "in vec3 vNormal;", "vec3 vNormal;");

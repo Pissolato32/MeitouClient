@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Meitou.Data.Gameplay.Bodies;
 using Meitou.Data.Ui;
 using Meitou.Game.Building;
 using Meitou.Game.Host;
@@ -173,12 +174,17 @@ internal sealed class InspectorDock
     /// The character the bars show (<see cref="ShowSubject"/>): its id, whether its selected-only figures (<see cref="CharacterSnapshot.Hud"/>)
     /// are there yet, and the world, as a load can give the same id again.
     /// </summary>
-    KitMotion.ShownSubject<(CharacterId Lead, bool Hud, long World)> _shownLead;
+    KitMotion.ShownSubject<(CharacterId Lead, bool Hud, bool Current, long World)> _shownLead;
 
     /// <summary>
     /// The building the bars show (<see cref="ShowSubject"/>): its instance and the world.
     /// </summary>
     KitMotion.ShownSubject<(string Instance, long World)> _shownBuilding;
+
+    /// <summary>
+    /// The skill the drawer's skill cell shows (null: none in use), so its bar takes a newly shown skill's progress at once.
+    /// </summary>
+    KitMotion.ShownSubject<StatsEnumerated?> _shownSkill;
 
     /// <summary>
     /// Stable retained-slice ID for the left inspector dock.
@@ -288,7 +294,8 @@ internal sealed class InspectorDock
 
     /// <summary>
     /// Notes the dock's subject this frame, the building, else the lead character; true when it is newly shown, so its bars start at its own
-    /// figures (<see cref="KitMotion.SnapBars"/>). Called before the cached replay, so a replayed frame still counts as showing it.
+    /// figures (<see cref="KitMotion.SnapBars"/>). A replica shows a newly picked character's panels as they last came, so its figures count as newly
+    /// shown again when the server's come (#4227). Called before the cached replay, so a replayed frame still counts as showing it.
     /// </summary>
     bool ShowSubject(PlayerInterface player, BuildingSelection.SelectedBuilding? building, CharacterSnapshot? lead)
     {
@@ -300,7 +307,7 @@ internal sealed class InspectorDock
         }
 
         _shownBuilding.Hide();
-        return _shownLead.Show((lead!.Id, lead.Hud is not null, world));
+        return _shownLead.Show((lead!.Id, lead.Hud is not null, player.Session.PanelsAreCurrent(lead.Id), world));
     }
 
     /// <summary>
@@ -359,7 +366,7 @@ internal sealed class InspectorDock
             canvas.Input.RegisterHitArea(badgeR);
             canvas.Plate(badgeR, radius: 5f, dropShadow: true);
             canvas.KeyValueRow(new UiRect(badgeR.X + 12f * s, badgeR.Y, badgeR.Width - 24f * s, badgeR.Height),
-                statusLine.Label, statusLine.Value, canvas.Tokens.BadBright, 12f, BadgeTooltip(player, lead, statusLine));
+                statusLine.Label, statusLine.Value, canvas.Tokens.BadBright, 12f, BadgeTooltip(player, lead, statusLine), statusLine.StrikeValue);
             if (!badgeBelow) topCursorY = badgeR.Y;
         }
 
@@ -423,19 +430,19 @@ internal sealed class InspectorDock
         float colW = (innerW - colGap) * 0.5f;
         float cellH = 22f * s;
         DrawXpCell(canvas, KitMotion.Id(0x110u, 0), new UiRect(r.X + padX, y, colW, cellH),
-            Loc.Tr("Athletics XP"), $"{(int)(ext.AthleticsXp * 100)}%", ext.AthleticsXp, s, ExtTip(0));
+            Loc.TrIn("inspector", "Athletics XP"), $"{(int)(ext.AthleticsXp * 100)}%", ext.AthleticsXp, s, ExtTip(0));
         DrawXpCell(canvas, KitMotion.Id(0x110u, 1), new UiRect(r.X + padX + colW + colGap, y, colW, cellH),
             Loc.Tr("Strength XP"), $"{(int)(ext.StrengthXp * 100)}%", ext.StrengthXp, s, ExtTip(1));
         y += cellH + 5f * s;
 
         DrawXpCell(canvas, KitMotion.Id(0x110u, 2), new UiRect(r.X + padX, y, colW, cellH),
-            Loc.Tr("Toughness XP"), $"{(int)MathF.Round(ext.ToughnessXp)}x", Math.Clamp(ext.ToughnessXp / 4f, 0f, 1f), s, ExtTip(2));
+            Loc.TrIn("inspector", "Toughness XP"), $"{(int)MathF.Round(ext.ToughnessXp)}x", Math.Clamp(ext.ToughnessXp / 4f, 0f, 1f), s, ExtTip(2));
         DrawSkillXpCell(canvas, player, lead, new UiRect(r.X + padX + colW + colGap, y, colW, cellH), s);
         y += cellH + 7f * s;
 
         // 3-column vitals strip
-        float runDisplay = ConvertSpeed(ShownSpeed(lead, ext), player.SpeedUnit);
-        string unitLbl = player.SpeedUnit == SpeedUnit.Kmh ? "km/h" : "mph";
+        float runDisplay = SpeedUnits.Of(ShownSpeed(lead, ext), player.SpeedUnit);
+        string unitLbl = SpeedUnits.Label(player.SpeedUnit);
         canvas.Rule(r.X + padX, y, innerW, soft: true);
         y += 5f * s;
         float vColW = (innerW - 20f * s) / 3f;
@@ -449,11 +456,13 @@ internal sealed class InspectorDock
 
     /// <summary>
     /// Draws the current skill's cell: its level, the bar filled by the trained level's progress (as the stat rows' hairlines) and the left column's
-    /// Skill line tooltip.
+    /// Skill line tooltip. A character that stops at a waypoint uses no skill for a moment, which empties the cell; running on, the bar shows the
+    /// progress it had at once instead of filling up from nothing.
     /// </summary>
-    static void DrawSkillXpCell(KitCanvas canvas, PlayerInterface player, CharacterSnapshot lead, UiRect r, float s)
+    void DrawSkillXpCell(KitCanvas canvas, PlayerInterface player, CharacterSnapshot lead, UiRect r, float s)
     {
         ulong id = KitMotion.Id(0x110u, 3);
+        using var snap = canvas.Motion.SnapBars(_shownSkill.Show(lead.Hud?.Skill?.Stat));
         if (lead.Hud?.Skill is not { } skill)
         {
             DrawXpCell(canvas, id, r, Loc.Tr("Combat XP"), "-", 0f, s);
@@ -464,19 +473,24 @@ internal sealed class InspectorDock
         float progress = MeitouStatsWindow.ReadStat(lead, skill.Stat).XpFrac;
 
         // The Faithful line's value is the sim's level rounded as the original does; this cell sits above the trained level's progress bar
-        // and the tooltip's Total (truncated), so a stat's level shows truncated as the stat rows do (23.6 reads 23, not 24).
-        float level = skill.Terms is { } terms ? terms.Total : skill.Value;
-        string value = ((int)level).ToString(CultureInfo.InvariantCulture);
-        DrawXpCell(canvas, id, r, HudPanels.WithoutColon(line.Label), value, progress, s, FormatTooltip(line.Tooltip, line.TooltipRows));
+        // and the tooltip's Total (truncated), so a stat's level shows truncated as the stat rows do (23.6 reads 23, not 24). Swimming's value is
+        // a speed, which the left column shows: here its trained level. The accuracy error is in degrees, not a level.
+        float level = skill.Terms?.Total ?? skill.Swim?.Skill ?? skill.Value;
+        // Sneaking's value is changed by armour, injuries and load: the line's text carries the change ("2 (-1)"), or the number beside the trained
+        // level's bar would read as that level.
+        string value = skill.Accuracy is not null || skill.Base is not null ? line.Value : ((int)level).ToString(CultureInfo.InvariantCulture);
+        DrawXpCell(canvas, id, r, HudPanels.WithoutColon(line.Label), value, progress, s, FormatTooltip(line.Tooltip, line.TooltipRows),
+            ResolveLineColour(line.ValueColour, canvas.Tokens));
     }
 
     /// <summary>
     /// Draws a single XP rate cell with slim 5px Kenshi progress bar.
     /// </summary>
-    static void DrawXpCell(KitCanvas canvas, ulong id, UiRect r, string label, string value, float frac, float s, string? tooltip = null)
+    static void DrawXpCell(KitCanvas canvas, ulong id, UiRect r, string label, string value, float frac, float s, string? tooltip = null,
+        Vector4? valueColour = null)
     {
         var topR = new UiRect(r.X, r.Y, r.Width, 14f * s);
-        canvas.KeyValueRow(topR, label, value, fontSize: 12f, tooltip: tooltip);
+        canvas.KeyValueRow(topR, label, value, valueColour, fontSize: 12f, tooltip: tooltip);
         var barR = new UiRect(r.X, r.Y + 15f * s, r.Width, 5f * s);
         canvas.ProgressBar(id, barR, frac);
     }
@@ -546,7 +560,7 @@ internal sealed class InspectorDock
         y += (compactState ? 4f : 6f) * s;
 
         var stats = lead.Hud?.Stats;
-        bool hasAnyDelta = HasAnyStatDelta(lead, stats, effectiveStats);
+        float deltaLane = StatDeltaLane(canvas, lead, stats, effectiveStats);
 
         float btnH = 22f * s;
         float btnTopMargin = 5f * s;
@@ -578,7 +592,7 @@ internal sealed class InspectorDock
             var (valueStr, delta, xpFrac) = StatRow(lead, st, effectiveStats);
             string? deltaStr = FormatDelta(delta);
             canvas.TwoLaneStatRow(new UiRect(x, rowY, w, rowDrawH), HudPanels.WithoutColon(Loc.Tr(st.Label)), valueStr,
-                deltaStr, delta > 0, hasAnyDelta, xpFrac, FormatTooltip(null, st.Tip), statHairlines, colourValue: effectiveStats);
+                deltaStr, delta > 0, deltaLane, xpFrac, FormatTooltip(null, st.Tip), statHairlines, colourValue: effectiveStats);
             rowY += rowStep;
         }
 
@@ -597,17 +611,16 @@ internal sealed class InspectorDock
     }
 
     /// <summary>
-    /// Whether any stat row in <paramref name="stats"/> carries a non-zero modifier delta, so all rows align to a shared delta lane.
+    /// The change lane all the rows of <paramref name="stats"/> align to: the widest change's (<see cref="KitCanvas.DeltaLane"/>), 0 while none has
+    /// one.
     /// </summary>
-    static bool HasAnyStatDelta(CharacterSnapshot lead, IReadOnlyList<HudStatLine>? stats, bool effectiveStats)
+    static float StatDeltaLane(KitCanvas canvas, CharacterSnapshot lead, IReadOnlyList<HudStatLine>? stats, bool effectiveStats)
     {
-        if (stats is null) return false;
-        for (int i = 0; i < stats.Count; i++)
-        {
-            if (StatRow(lead, stats[i], effectiveStats).Delta != 0) return true;
-        }
+        float lane = 0f;
+        for (int i = 0; i < (stats?.Count ?? 0); i++)
+            lane = MathF.Max(lane, canvas.DeltaLane(FormatDelta(StatRow(lead, stats![i], effectiveStats).Delta), canvas.Scale));
 
-        return false;
+        return lane;
     }
 
     /// <summary>
@@ -660,12 +673,12 @@ internal sealed class InspectorDock
         var (clicked, hovered, pressed, drawR, textCol) = canvas.ForgedButtonFrame(
             KitMotion.Id(0x130u), btnR, selected: player.InfoExpanded, tooltip: Loc.Tr("Toggle Stats & Vitals drawer"));
 
-        float spd = lead.Hud?.Extended is { } ext ? ConvertSpeed(ShownSpeed(lead, ext), player.SpeedUnit) : 0f;
+        float spd = lead.Hud?.Extended is { } ext ? SpeedUnits.Of(ShownSpeed(lead, ext), player.SpeedUnit) : 0f;
         int roundedSpd = (int)MathF.Round(spd);
         var speedKey = (roundedSpd, player.SpeedUnit);
         if (_speedCache.Text is null || _speedCache.Key != speedKey)
         {
-            string unit = player.SpeedUnit == SpeedUnit.Kmh ? "km/h" : "mph";
+            string unit = SpeedUnits.Label(player.SpeedUnit);
             _speedCache = (speedKey, string.Format(CultureInfo.InvariantCulture, "{0} {1}", roundedSpd, unit));
         }
         string speedText = _speedCache.Text;
@@ -913,11 +926,6 @@ internal sealed class InspectorDock
         float walkSpeed = CharacterAssembly.WalkSpeed(lead.DrawnLook()?.Race);
         return MathF.Min(ext.RunSpeed, SpeedMode.Cap(lead.RunSpeed, walkSpeed));
     }
-
-    /// <summary>
-    /// Converts simulation run speed to player-chosen units (<c>mph</c> or <c>km/h</c>).
-    /// </summary>
-    static float ConvertSpeed(float raw, SpeedUnit unit) => raw * (unit == SpeedUnit.Kmh ? 0.36f : 0.22369362f);
 
     /// <summary>
     /// Formats a plain tooltip or structured key-value tooltip rows into a newline/tab string for <see cref="TooltipRuntime"/>.

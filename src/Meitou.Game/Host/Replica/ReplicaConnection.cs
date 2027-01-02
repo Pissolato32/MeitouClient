@@ -193,6 +193,7 @@ public sealed class ReplicaConnection : IDisposable
         _link.ChatChannelNoticeReceived += _channelNotices.Enqueue;
         _link.VoiceReceived += packet => Volatile.Read(ref _onVoice)?.Invoke(packet);
         _link.WarningReceived += _warnings.Enqueue;
+        _link.TicketReceived += _tickets.Enqueue;
         Remote = remote;
         _thread = new Thread(Receive) { IsBackground = true, Name = "Meitou.Replica", Priority = ThreadPriority.AboveNormal };
         _thread.Start();
@@ -219,6 +220,16 @@ public sealed class ReplicaConnection : IDisposable
     public string? Motd => _link.Motd;
 
     /// <summary>
+    /// The server's optional Discord invite link (<c>--discord-url</c>); null when unset.
+    /// </summary>
+    public string? DiscordUrl => _link.DiscordUrl;
+
+    /// <summary>
+    /// The server's optional Ko-fi link (<c>--kofi-url</c>); null when unset.
+    /// </summary>
+    public string? KofiUrl => _link.KofiUrl;
+
+    /// <summary>
     /// The server's join rules when it sent any (<c>multiplayer/rules.txt</c>); null otherwise.
     /// </summary>
     public ServerRulesPayload? ServerRules => _link.ServerRules;
@@ -242,9 +253,14 @@ public sealed class ReplicaConnection : IDisposable
     /// <summary>
     /// Why the link ended, as the log and the title say it (meaningful once <see cref="Ended"/>).
     /// </summary>
-    public string EndReason => State == LinkState.Rejected
-        ? $"the server refused: {RejectReason}"
-        : $"the connection closed: {Link.CloseReason}{(Link.LastFailure is { } failure ? "; " + failure : "")}";
+    public string EndReason => State switch
+    {
+        LinkState.Rejected when RejectReason == HubProtocol.NameTakenRefusal => Loc.Tr("That player name is taken. Choose a different name."),
+        LinkState.Rejected when RejectReason == HubProtocol.NameUnavailableRefusal =>
+            Loc.Tr("The server could not reserve your player name. Try again later."),
+        LinkState.Rejected => $"the server refused: {RejectReason}",
+        _ => $"the connection closed: {Link.CloseReason}{(Link.LastFailure is { } failure ? "; " + failure : "")}",
+    };
 
     /// <summary>
     /// The server's mod manifest (<c>ModParityManifest.Encode</c>'s bytes) when it refused the hello for this client's mods; null otherwise.
@@ -635,6 +651,16 @@ public sealed class ReplicaConnection : IDisposable
     public bool SendAdminLogout() => _link.SendAdminLogout();
 
     /// <summary>
+    /// Server-confirmed display of this admin's chat name.
+    /// </summary>
+    public bool BlueAdminName => _link.BlueAdminName;
+
+    /// <summary>
+    /// Change how other players see this admin's name on future lines.
+    /// </summary>
+    public bool ToggleAdminColour() => _link.ToggleAdminColour();
+
+    /// <summary>
     /// An admin login or logout was answered (receive thread).
     /// </summary>
     void OnAdminAnswered(AdminAnswer answer) => LastAdminAnswer = new(answer, Interlocked.Increment(ref _adminAnswers));
@@ -714,6 +740,26 @@ public sealed class ReplicaConnection : IDisposable
     /// Takes the oldest queued custom chat channel notice (game's thread); false when there is none.
     /// </summary>
     public bool TryTakeChannelNotice(out ChatChannelNotice? notice) => _channelNotices.TryDequeue(out notice);
+
+    #endregion
+
+    #region Tickets
+
+    /// <summary>
+    /// Private inbox changes from the receive thread.
+    /// </summary>
+    readonly System.Collections.Concurrent.ConcurrentQueue<TicketPage> _tickets = new();
+
+    /// <summary>
+    /// Takes the next change on the game thread.
+    /// </summary>
+    internal bool TryTakeTicket(out TicketPage? page) => _tickets.TryDequeue(out page);
+
+    /// <summary>
+    /// Sends one operation to the dedicated server.
+    /// </summary>
+    internal bool SendTicket(TicketAction action, int id, string text = "", string context = "") =>
+        _link.SendTicket(action, id, text, context);
 
     #endregion
 

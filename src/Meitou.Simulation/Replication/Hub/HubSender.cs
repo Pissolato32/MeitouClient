@@ -25,7 +25,7 @@ sealed class HubSender(HubStats stats, FanOut fanOut, ThreadScheduler threads, H
     long? _previousTick;
 
     /// <summary>
-    /// Tick-based limit on new captures, independent of the wall-clock send deadline.
+    /// Adaptive limit on new captures, independent of the wall-clock send deadline.
     /// </summary>
     readonly SendCadence _cadence = new();
 
@@ -84,12 +84,22 @@ sealed class HubSender(HubStats stats, FanOut fanOut, ThreadScheduler threads, H
     /// <summary>
     /// Scratch list of active clients reused on the tick thread during <see cref="Publish"/> so frames without a send allocate nothing.
     /// </summary>
-    readonly List<HubClient> _active = [];
+    List<HubClient> _active = [];
 
     /// <summary>
-    /// Scratch list of clients waiting for a resend reused on the tick thread during <see cref="Resend"/>.
+    /// Targets of the one job in flight. Only <see cref="Collect"/> returns this list to the tick thread once the job completes.
     /// </summary>
-    readonly List<HubClient> _waiting = [];
+    List<HubClient> _targets = [];
+
+    /// <summary>
+    /// Active seat ids on the tick thread. Membership must stay constant time as the number of seats grows.
+    /// </summary>
+    readonly HashSet<int> _wantedSeats = [];
+
+    /// <summary>
+    /// Reports dedicated loop work before the frame limiter, in seconds.
+    /// </summary>
+    internal void ObserveLoopWork(double seconds) => _cadence.ObserveLoopWork(seconds);
 
     /// <summary>
     /// The epoch of the last send (0 before the first).
@@ -115,25 +125,25 @@ sealed class HubSender(HubStats stats, FanOut fanOut, ThreadScheduler threads, H
     {
         Settle();
         _active.Clear();
-        _waiting.Clear();
         fanOut.Dispose();
     }
 
     /// <summary>
-    /// Takes over the send the last job made (tick thread, once per frame, before anything reads <see cref="Epoch"/> or the last send).
+    /// Takes over the last job's send on the tick thread. A job may finish after the frame starts, so each path starting another job checks
+    /// again before taking its baseline. Returns false while the last job is still running.
     /// </summary>
-    public void Collect()
+    public bool Collect()
     {
-        if (!_running.IsCompleted || Interlocked.Exchange(ref _finished, null) is not { } done) return;
+        if (!_running.IsCompleted) return false;
 
-        if (done.Send is { } send)
-        {
-            _previous?.DetachSources();
-            _previous = send;
-        }
+        _targets.Clear();
+        if (Interlocked.Exchange(ref _finished, null) is not { } done) return true;
+
+        if (done.Send is { } send) _previous = send;
         else (_previousTick, _previousSnapshot) = (done.Tick, done.Snapshot);
 
         if (done.Events is { } events) events.Collector.Reopen(events.From);
+        return true;
     }
 
     /// <summary>
@@ -246,27 +256,24 @@ sealed class HubSender(HubStats stats, FanOut fanOut, ThreadScheduler threads, H
     /// </summary>
     void Resend(List<HubClient> active, bool standing)
     {
-        if (_previous is not { } send || !_running.IsCompleted) return;
+        if (!Collect() || _previous is not { } send) return;
 
-        _waiting.Clear();
         for (int i = 0; i < active.Count; i++)
         {
             var c = active[i];
-            if ((c.NeedsResync || (standing && FanOut.IsBehind(c, send))) && Holds(send, c)) _waiting.Add(c);
+            if ((c.NeedsResync || (standing && FanOut.IsBehind(c, send))) && Holds(send, c)) _targets.Add(c);
         }
 
-        if (_waiting.Count == 0) return;
+        if (_targets.Count == 0) return;
 
-        var batch = _waiting.ToArray();
-        _waiting.Clear();
-        _running = threads.Run(() => FanOutSafely(send, batch, catchUp: true, events: null));
+        _running = threads.Run(() => FanOutSafely(send, _targets, catchUp: true, events: null));
     }
 
     /// <summary>
     /// Whether <paramref name="send"/> carries the overlays of the client's faction and seat (a client seated after the send was encoded is not in it).
     /// </summary>
     static bool Holds(ReplicationSend send, HubClient client) =>
-        client.Seat is { } seat && send.SeatIds.Contains(seat.Id) && send.Factions.Contains(client.FactionIndex);
+        client.Seat is { } seat && send.Holds(seat.Id, client.FactionIndex);
 
     /// <summary>
     /// Takes the capture of the send of <paramref name="tick"/> and starts its encode and fan-out on a worker; none when the last send is still in
@@ -274,22 +281,23 @@ sealed class HubSender(HubStats stats, FanOut fanOut, ThreadScheduler threads, H
     /// </summary>
     void Send(World world, List<HubClient> active, long tick, double now, double interval)
     {
-        if (!_running.IsCompleted)
+        if (!Collect())
         {
             stats.CountSkippedBusy();
             return;
         }
 
-        var targets = active.ToArray();
-        active.Clear();
+        long publishStart = Stopwatch.GetTimestamp();
 
         // Without a send to take deltas against, no client's baseline can be continued.
         if (_previous is null)
-            for (int i = 0; i < targets.Length; i++) targets[i].NeedsResync = true;
+        {
+            foreach (var client in active) client.NeedsResync = true;
+        }
 
         world.EnsurePublished();
         long start = Stopwatch.GetTimestamp();
-        if (Capture(world, targets) is not { } capture) return;
+        if (Capture(world, active) is not { } capture) return;
 
         stats.Capture.Add(HubStats.MsSince(start));
 
@@ -299,18 +307,25 @@ sealed class HubSender(HubStats stats, FanOut fanOut, ThreadScheduler threads, H
         (WorldEventCollector, long)? sealedEvents = collector is null ? null : (collector, collector.SealedFrom);
         var before = (_previous, _previousTick, _previousSnapshot);
         (_previousTick, _previousSnapshot, _due) = (tick, world.Snapshot, NextDue(world, now, interval));
-        _running = threads.Run(() => Finish(capture, before, targets, events, sealedEvents));
+
+        // The worker takes the full list and the tick thread continues with the empty one, even if it runs ahead of the send.
+        (_active, _targets) = (_targets, active);
+        _running = threads.Run(() => Finish(capture, before, active, events, sealedEvents));
+        _cadence.ObserveCapture(Stopwatch.GetElapsedTime(publishStart).TotalSeconds);
     }
 
     /// <summary>
     /// The capture of the world's last publish with the parts of the seats in play; null when it failed (logged; the clients get the next send as a
     /// delta against the last good one).
     /// </summary>
-    ReplicationCapture? Capture(World world, HubClient[] active)
+    ReplicationCapture? Capture(World world, List<HubClient> active)
     {
         try
         {
-            return ReplicationCapture.Take(world, active.Select(c => c.Seat!.Id).ToList());
+            _wantedSeats.Clear();
+            foreach (var client in active) _wantedSeats.Add(client.Seat!.Id);
+
+            return ReplicationCapture.Take(world, _wantedSeats);
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
@@ -323,7 +338,7 @@ sealed class HubSender(HubStats stats, FanOut fanOut, ThreadScheduler threads, H
     /// The worker's part of a send: encodes <paramref name="capture"/> against the last send and fans it out, then reports to the tick thread. A
     /// send whose capture the ring overwrote meanwhile, or whose encode failed, is not fanned out and leaves the last send as it was.
     /// </summary>
-    void Finish(ReplicationCapture capture, (ReplicationSend?, long?, WorldSnapshot?) before, HubClient[] active, WorldEventSend? events,
+    void Finish(ReplicationCapture capture, (ReplicationSend?, long?, WorldSnapshot?) before, List<HubClient> active, WorldEventSend? events,
         (WorldEventCollector, long)? sealedEvents)
     {
         var send = EncodeIntact(capture, before.Item1);
@@ -332,6 +347,9 @@ sealed class HubSender(HubStats stats, FanOut fanOut, ThreadScheduler threads, H
 
         stats.CountSend();
         FanOutSafely(send, active, catchUp: false, events);
+
+        // A successful send replaces the previous baseline. Release its source references before the tick thread collects the result.
+        before.Item1?.DetachSources(send);
     }
 
     /// <summary>
@@ -384,7 +402,7 @@ sealed class HubSender(HubStats stats, FanOut fanOut, ThreadScheduler threads, H
     /// <summary>
     /// Runs the fan-out; a failure is logged and every client restarts from keyframes (it may have been half done).
     /// </summary>
-    void FanOutSafely(ReplicationSend send, HubClient[] clients, bool catchUp, WorldEventSend? events)
+    void FanOutSafely(ReplicationSend send, List<HubClient> clients, bool catchUp, WorldEventSend? events)
     {
         try
         {

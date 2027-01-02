@@ -116,11 +116,20 @@ public sealed partial class CombatSystem
         var tech = _techniques[(int)e.Position.X];
         var prev = table.Previous;
         int direction = HitOutcomes.Facing(tech.DirectionOf(blow),
-            HitOutcomes.Behind(table.Previous[a].Position, table.Previous[d].Position, table.Previous[d].Yaw));
+            HitOutcomes.Behind(prev[a].Position, prev[d].Position, table.Next[d].Yaw));
 
-        // The defender was in the attack zone when the blow arrived (Strike); its own block or dodge decides the outcome.
+        // The defender was in the attack zone when the blow arrived (Strike); its active block/dodge decides the outcome, or its held plain block
+        // (+0x150, never cleared on stumble or post-block pause; FUN_140665fa0 / FUN_1406082f0 / FUN_1405b4bb0).
         CombatTechnique? reaction = dSlot.ReactTech >= 0 && !dSlot.Down && now >= dSlot.StunUntil ? _techniques[dSlot.ReactTech] : null;
-        float progress = reaction is not null ? Math.Clamp((now - dSlot.ReactStart) / (float)dSlot.ReactTicks, 0, 1) : 0;
+        float progress = reaction is not null ? Math.Clamp((now - dSlot.ReactStart) / dSlot.ReactLength, 0, 1) : 0;
+        if (reaction is null && !dSlot.Down && dSlot.HeldBlockTech >= 0 && dc.Fighter.CanBlock && !CharacterFacts.GettingUp(dc, now))
+        {
+            reaction = _techniques[dSlot.HeldBlockTech];
+            progress = dSlot.HeldBlockEnded
+                ? 1.01f
+                : Math.Clamp((now - dSlot.HeldBlockStart) / MathF.Max(1, dSlot.HeldBlockLength), 0, 1);
+        }
+
         var outcome = HitOutcomes.Decide(reaction, progress, direction);
 
         // A hit's packet, which a code mod's filter may change, or cancel the hit, which makes it a miss (CombatHitFilters).
@@ -131,7 +140,7 @@ public sealed partial class CombatSystem
         else if (aSlot.AttackSeq == seq) Pause(world, ref aSlot, outcome, now);
 
         // Any blow at a character ends its attack slot at the attacker, whatever the outcome (FUN_14060a2f0).
-        _attackSlots.Release(table.IdOf(a), TimedSlots(world, a), table.IdOf(d));
+        _attackSlots.Release(table.IdOf(a), TimedSlots(world, a), table.IdOf(d), by: a);
 
         // A blow that lands or is blocked takes the defender off the attacker's list of fighters it lets close in (attackImpactCheck →
         // CombatClass::removeAttackerH on the attacker's own list, docs/game/combat.md "Attack slots and circling"): a defender fighting the attacker
@@ -200,7 +209,7 @@ public sealed partial class CombatSystem
     /// Whether a block was a weapon's parry (<see cref="IsParry"/>) and not a dodge technique counted as a block.
     /// </summary>
     bool Parried(CharacterCold ac, CharacterCold dc, CombatTechnique tech, int blow, int d) =>
-        !_techniques[_write[d].ReactTech].IsDodge && IsParry(ac, dc, tech, blow);
+        (_write[d].ReactTech < 0 || !_techniques[_write[d].ReactTech].IsDodge) && IsParry(ac, dc, tech, blow);
 
     /// <summary>
     /// A blocked blow (<c>FUN_1404394f0</c> / <c>FUN_140665540</c>, <b>Verified</b>): the parry and block counts and XP, the block's sound and sparks
@@ -219,12 +228,13 @@ public sealed partial class CombatSystem
         GainCombatXp(world, a, d, ac, dc, XpEvent.GlancingHit, XpEvent.Defended, xpScale: xpScale);
 
         // A dodge technique that counts as a block (the base game's "Dodge back" rows are flagged both) is silent: it looks like a dodge, and
-        // the block impact sounds like a hit.
+        // the block impact sounds like a hit. A held plain block (ReactTech < 0) is never a dodge.
+        bool isDodge = dSlot.ReactTech >= 0 && _techniques[dSlot.ReactTech].IsDodge;
         bool parry = IsParry(ac, dc, tech, blow);
-        if (!_techniques[dSlot.ReactTech].IsDodge) Sound(world, SoundKind.Blocked, d, a, prev[d].Position, unarmed: !parry, robot: false);
+        if (!isDodge) Sound(world, SoundKind.Blocked, d, a, prev[d].Position, unarmed: !parry, robot: false);
 
         // A parry throws sparks at the parrying weapon (FUN_1404394f0, IsParry); a fist blow of a plain hand-to-hand impact does not.
-        if (!_techniques[dSlot.ReactTech].IsDodge && parry) world.BlockSparks?.Enqueue(Id(world, d));
+        if (!isDodge && parry) world.BlockSparks?.Enqueue(Id(world, d));
 
         Punch(world, a, ac, dc, tech, blow, 5, xpScale);
         Record(now, a, d, blow, BlowOutcome.Blocked, -1, default, false, false);
@@ -244,7 +254,11 @@ public sealed partial class CombatSystem
         var fighter = ac.Fighter!;
         var target = dc.Fighter!;
         float toughness = dc.Stats!.ScaledToughness;
-        var ctx = MakeContext(world, d, dc);
+        var sparring = world.Players.Sparring;
+        var ring = sparring.RingFor(d);
+        var ctx = MakeContext(world, d, dc) with { PullBlow = sparring.Opponent(a) == d, Arena = ring?.Opponent(a) == d };
+        if (!ctx.Arena && ring != null) ring.Interrupted = true;
+
         var events = _hitEvents;   // Apply is serial, so one list serves every hit
         events.Clear();
         var cover = new CoverRoll(world.Seed, Rng.Key(table.IdOf(d)), a, seq, blow);
@@ -254,7 +268,7 @@ public sealed partial class CombatSystem
         bool wasAlive = observe && !medical.Dead, wasIncapacitated = observe && medical.Incapacitated;
         bool intended = observe && d == aSlot.TargetSlot && prev[d].Generation == aSlot.TargetGeneration;
         Bodies.HealthObservers.Before(world, d);
-        var (part, damage, absorbed, struck) = ac.IsPlayer && world.Players.OfCharacter(ac) is { OnePunch: true }
+        var (part, damage, absorbed, struck) = !ctx.PullBlow && ac.IsPlayer && world.Players.OfCharacter(ac) is { OnePunch: true }
             ? HitResolver.LandLethal(medical, ctx, DebugCheats.OnePunchDamage, tech.LowStrike, direction == 6, events)
             : HitResolver.LandDetailed(medical, ctx, packet, world.ArmourFilters.Pieces(world, CombatHitSource.Melee, table.IdOf(d), target), cover,
                 toughness, tech.LowStrike, direction == 6, _combat, events);
@@ -268,13 +282,23 @@ public sealed partial class CombatSystem
         dSlot.HitHeavy = false;
 
         // From behind (docs/animation.md "Hit reactions"): the attacker is more than 90 degrees off the defender's heading (yaw 0 along +Z,
-        // towards +X).
+        // towards +X), using Next[d].Yaw to match ApplyBlow's direction check after a synchronous block turn.
         var toAttacker = new Vector2(prev[a].Position.X - prev[d].Position.X, prev[a].Position.Z - prev[d].Position.Z);
-        dSlot.HitBehind = toAttacker.X * StrictMathF.Sin(prev[d].Yaw) + toAttacker.Y * StrictMathF.Cos(prev[d].Yaw) < 0;
-        float xpScale = world.Players.Sparring.XpFactor(world, a, d);
+        float defenderYaw = table.Next[d].Yaw;
+        dSlot.HitBehind = toAttacker.X * StrictMathF.Sin(defenderYaw) + toAttacker.Y * StrictMathF.Cos(defenderYaw) < 0;
+
+        if (ctx.Arena)
+        {
+            ring!.Hit(d, damage);
+            Sound(world, SoundKind.Hit, d, a, prev[d].Position, heavy: false, unarmed: fighter.Unarmed, robot: ac.Race!.IsRobot);
+            return;
+        }
+
+        float xpScale = sparring.XpFactor(world, a, d);
         var (knockout, death) = HitEvents(world, d, dc, medical, dc.Race!, part, events, table.IdOf(a), xpScale);
         if (ShackledKnockOut(world, a, seq, blow, d, dc, medical, ctx)) knockout = true;
 
+        bool outsideGettingUp = dSlot.TargetSlot < 0 && !dc.InCombat && CharacterFacts.GettingUp(dc, now);
         BlowReaction(world, ref dSlot, d, dc, medical, damage, toughness, now, table.IdOf(a), seq, blow);
         GainCombatXp(world, a, d, ac, dc, XpEvent.HitDealt, XpEvent.HitTaken, packet.Cut + packet.Blunt + packet.Pierce + packet.Stun, xpScale);
 
@@ -293,11 +317,16 @@ public sealed partial class CombatSystem
         bool newlyDown = (!wasIncapacitated && medical.Incapacitated) || (wasAlive && death);
         world.Players.BossClaims.RecordHit(world, ac.Faction, table.IdOf(d), dealt, newlyDown);
         if (newlyDown && ac.IsPlayer && dc.IsPlayer) world.Players.Wars.RecordCasualty(world, ac.Faction, dc.Faction);
+
+        // FUN_140439836 -> FUN_14099a0c7: a hit on a character getting up outside a fight runs the 10% knock-down roll after BlowConsequences so
+        // alarms, speech interrupts, and casualty checks see the pre-knock-down state.
+        if (outsideGettingUp && !medical.Incapacitated)
+            UnderAttackGettingUp(world, d, dc, ((ulong)(uint)a << 32) ^ ((ulong)(uint)seq << 4) ^ (ulong)(uint)blow);
         Record(now, a, d, blow, BlowOutcome.Hit, part, damage, knockout, death);
         if (observe && part >= 0)
         {
             world.ObserveCombatHit(new CombatHit(world.Tick, CombatHitSource.Melee, table.IdOf(a), table.IdOf(d), seq, blow, part,
-                damage, absorbed, prev[d].Position, new(-toAttacker.X, 0, -toAttacker.Y), prev[d].Yaw,
+                damage, absorbed, prev[d].Position, new(-toAttacker.X, 0, -toAttacker.Y), defenderYaw,
                 direction, tech.LowStrike, intended, wasAlive, wasIncapacitated));
         }
 
@@ -400,6 +429,7 @@ public sealed partial class CombatSystem
             dSlot.CancelTick = now;
             dSlot.NextBlow = 0;
             dSlot.ReactTech = -1;
+            dSlot.ClearHeldBlock();
             return;
         }
 
@@ -458,7 +488,8 @@ public sealed partial class CombatSystem
         if (medical.Incapacitated) dc.DefeatedBy = table.IdOf(a);
 
         // A unique killed: dead in the registry, with the player flag when the killer is the player's (the body pass would mark it dead without).
-        if (death && world.Uniques.RecordOf(world.Characters.IdOf(d)) is { } unique) world.Uniques.Died(unique, ac.IsPlayer, dc.Faction);
+        if (death && world.Uniques.RecordOf(world.Characters.IdOf(d)) is { } unique)
+            world.Uniques.Died(unique, ac.IsPlayer, dc.Faction, ac.Faction);
     }
 
     /// <summary>
@@ -475,7 +506,8 @@ public sealed partial class CombatSystem
         if (!table.TryResolveNext(dc.DefeatedBy, out int a) || a == d || table.Cold(a) is not { } ac) return;
 
         deeds.Died(world, a, d);
-        if (ac.IsPlayer && world.Uniques.RecordOf(death.Victim) is { } unique) world.Uniques.Died(unique, true, dc.Faction);
+        if (ac.IsPlayer && world.Uniques.RecordOf(death.Victim) is { } unique)
+            world.Uniques.Died(unique, true, dc.Faction, ac.Faction);
     }
 
     /// <summary>
@@ -507,7 +539,7 @@ public sealed partial class CombatSystem
     void Punch(World world, int a, CharacterCold ac, CharacterCold dc, CombatTechnique tech, int blow, int material, float xpScale = 1)
     {
         var f = ac.Fighter!;
-        if (!f.Unarmed || f.IsAnimal || ac.Race!.IsRobot) return;
+        if (!f.Unarmed || f.IsAnimal || ac.Race!.IsRobot || world.Players.Sparring.RingFor(a) != null) return;
 
         int limb = tech.LimbOf(blow);
         if (limb is < 0 or > 3) return;
@@ -631,17 +663,12 @@ public sealed partial class CombatSystem
         // The debug "No stumbling": a player character keeps its swing, reaction and task, whatever the hit.
         if (dc.IsPlayer && world.Players.OfCharacter(dc) is { NoStumble: true }) return;
 
-        // Outside a fight (docs/game/combat.md "Stagger outside a fight"): one getting up is left alone; any other drops its task, which is planned
-        // again from its start behind the Stumbling order 147, unless it mans a turret (shooting at a live target).
+        // Outside a fight (docs/game/combat.md "Stagger outside a fight"): one getting up is left alone here (its 10% knock-down roll runs after
+        // BlowConsequences in LandBlow); any other drops its task behind Stumbling order 147, including turret gunners (0x14043944e..0x1404394b4).
         bool outsideFight = dSlot.TargetSlot < 0 && !dc.InCombat;
-        if (outsideFight && CharacterFacts.GettingUp(dc, now))
-        {
-            if (!bolt) UnderAttackGettingUp(world, d, dc, counter);
-            return;
-        }
+        if (outsideFight && CharacterFacts.GettingUp(dc, now)) return;
 
-        bool stumbles = outsideFight && dc.Gunning is null;
-        if (stumbles)
+        if (outsideFight && dc.Gunning is null)
         {
             // a put-down is finished by the hit, a lift past its attach keeps the body
             world.SystemOf<Carrying.CarrySystem>()?.Interrupted(world, d);
@@ -651,7 +678,7 @@ public sealed partial class CombatSystem
         HitReaction(world, ref dSlot, d, dc, heavy, now, counter);
 
         // forceOrderInsert pushes 147 to the front and replans, after the clip set the stumble's hold (its task ends with it)
-        if (stumbles) BodyOrders.Stumble(world, d);
+        if (outsideFight) BodyOrders.Stumble(world, d);
     }
 
     /// <summary>
@@ -775,7 +802,7 @@ public sealed partial class CombatSystem
     /// </summary>
     float StrengthFactor(CharacterCold c, Fighter f) => f.Unarmed
         ? 1 - f.EncumbranceFactor
-        : _xp.WeaponWeightStrengthFactor(f.Weapon!.Stats.CombatWeight, c.Stats![StatsEnumerated.Strength],
+        : _xp.WeaponWeightStrengthFactor(f.Weapon!.Stats.CombatWeight, c.Stats![StatsEnumerated.Strength] * c.Stats.Scale,
             c.Medical!.StatMultiplier(StatsEnumerated.Strength));
 
     #endregion

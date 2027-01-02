@@ -164,10 +164,14 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
     /// </summary>
     public ParticleRenderer? Particles { get; set; }
     /// <summary>
-    /// The finished picture target; the context's picture (the backbuffer, or the render-size target while it is stretched) unless the host sets
-    /// another.
+    /// The finished picture target; set in <see cref="Begin"/> to <see cref="TargetOverride"/> when present, else <see cref="MetalContext.Picture"/>.
     /// </summary>
     public GpuTexture? Target { get; set; }
+    /// <summary>
+    /// Optional offscreen target that <see cref="Begin"/> keeps in <see cref="Target"/> instead of <see cref="MetalContext.Picture"/> (used by
+    /// supersampled and tiled screenshots).
+    /// </summary>
+    internal GpuTexture? TargetOverride { get; set; }
     /// <summary>
     /// The scene colour with Metal's own depth and albedo targets.
     /// </summary>
@@ -228,6 +232,10 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
     /// Whether a temporal reconstruction runs.
     /// </summary>
     public bool Temporal => _temporal();
+    /// <summary>
+    /// Warm-up frames needed after a history reset for temporal accumulation to settle before capturing an offscreen screenshot or tile.
+    /// </summary>
+    public int WarmupFrames => Temporal ? Math.Max(32, 2 * Jitter.PhaseCount(Math.Max(_ctx.SceneWidth, 1), Math.Max(_displayWidth, 1))) : 0;
     /// <summary>
     /// Still frames snap adaptation and weather timers.
     /// </summary>
@@ -320,7 +328,7 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
 
         // The full-size particles draw after the GI resolve and were built without the albedo attachment on Metal.
         SceneTargetsForParticles = PassTargets.Of(_sceneColour, _ctx.Depth);
-        Target = _ctx.Picture;
+        Target = TargetOverride ?? _ctx.Picture;
         foreach (var low in _lowTargets) low.Drawn = false;
         _tracedSunRan = false;
         _frame++;
@@ -397,7 +405,7 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
 
         _giResolved = true;
         _giResolve ??= new Gi.MetalGiResolve(_ctx);
-        var view = new Gi.MetalGiResolve.View(_eye, _view, _fov, _aspect, _nearPlane, _farPlane);
+        var view = new Gi.MetalGiResolve.View(_eye, _view, _fov, _aspect, _nearPlane, _farPlane, JitterPixels);
         var cache = Options.GiCaching ? RunGiCache(view) : null;
         _giResolve.Run(_sceneColour, _ctx.Depth, _ctx.Albedo, view, GiResolve, Options.GiRelocating, cache);
     }
@@ -410,7 +418,7 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
         if (Probes is not { } probes || _sceneColour is null) return null;
 
         var cacheView = Gi.MetalGiResolve.CacheView(view, _sceneColour.Desc.Width, _sceneColour.Desc.Height, GiResolve);
-        return probes.Cache?.Run(_ctx.Depth, _ctx.Albedo, cacheView, Options.GiRelocating, Options.GiCloudShadowing);
+        return probes.Cache?.Run(_ctx.Depth, _ctx.Albedo, cacheView, Options.GiRelocating, Options.GiCloudShadowing, TracedSunMap);
     }
 
     #endregion
@@ -421,6 +429,11 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
     /// This frame's sun is traced (set before <see cref="Begin"/>; needs <see cref="GiResolve"/>): the scene targets carry the sun term's target.
     /// </summary>
     public bool TracedSun { get; set; }
+
+    /// <summary>
+    /// This frame's traced sun map lookup once <c>TracedSunVolume</c> has run, else null.
+    /// </summary>
+    public Shadows.ShadowPass.SunMapLookup? TracedSunMap { get; set; }
 
     /// <summary>
     /// <c>--debug-shadows 4</c>: the traced share and the rays' mask drawn over the scene (<see cref="Gi.TracedSunShaders.Debug"/>).
@@ -460,7 +473,7 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
         if (sun.Filtered is null) return;
 
         _giResolve ??= new Gi.MetalGiResolve(_ctx);
-        var view = new Gi.MetalGiResolve.View(_eye, _view, _fov, _aspect, _nearPlane, _farPlane);
+        var view = new Gi.MetalGiResolve.View(_eye, _view, _fov, _aspect, _nearPlane, _farPlane, JitterPixels);
         var cmd = (MetalCommandList)_ctx.BeginNative("traced sun add");
         DrawTracedSun(cmd);
         _tracedSunRan = true;
@@ -490,7 +503,7 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
 
         var resolve = _giResolve ??= new Gi.MetalGiResolve(_ctx);
         var add = _tracedAdd ??= MakeTracedAdd(resolve);
-        var view = new Gi.MetalGiResolve.View(_eye, _view, _fov, _aspect, _nearPlane, _farPlane);
+        var view = new Gi.MetalGiResolve.View(_eye, _view, _fov, _aspect, _nearPlane, _farPlane, JitterPixels);
         resolve.SetView(add.Pass, _ctx.Depth, _ctx.Albedo, view, _sceneColour.Desc.Width, _sceneColour.Desc.Height, 1);
         add.Pass.P.Bind(add.Term, new SampledTexture(resolve.Point, term.View()));
         add.Pass.P.Bind(add.Mask, new SampledTexture(resolve.Point, filtered.View()));
@@ -521,7 +534,7 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
 
         var resolve = _giResolve ??= new Gi.MetalGiResolve(_ctx);
         var a = _gtaoTraced ??= MakeGtaoTraced(resolve);
-        var view = new Gi.MetalGiResolve.View(_eye, _view, _fov, _aspect, _nearPlane, _farPlane);
+        var view = new Gi.MetalGiResolve.View(_eye, _view, _fov, _aspect, _nearPlane, _farPlane, JitterPixels);
         int width = scene.Desc.Width, height = scene.Desc.Height;
         resolve.SetView(a.Pass, _ctx.Depth, _ctx.Albedo, view, width, height, 1);
         a.Pass.P.Bind(a.Ao, new SampledTexture(resolve.Point, ao.View()));
@@ -650,7 +663,7 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
         _giResolve ??= new Gi.MetalGiResolve(_ctx);
         var resolve = _giResolve;
         var a = _lampApply ??= MakeLampApply(resolve);
-        var view = new Gi.MetalGiResolve.View(_eye, _view, _fov, _aspect, _nearPlane, _farPlane);
+        var view = new Gi.MetalGiResolve.View(_eye, _view, _fov, _aspect, _nearPlane, _farPlane, JitterPixels);
         resolve.SetView(a.Pass, _ctx.Depth, _ctx.Albedo, view, width, height, 1);
         var term = TracedSun ? _tracedTerm : null;   // its alpha: the lamps' highlights a fragment took
         foreach (var (slot, texture) in (ReadOnlySpan<(SamplerSlot, GpuTexture)>)[(a.Lost, filtered), (a.Total, total), (a.Total1, total1),
@@ -666,10 +679,13 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
         a.Pass.P.Set(a.LampLinear, apart is not null ? Sky.LightModel.LampResponse : 0f);
         a.Pass.P.ApplyGlobals();
         var target = apart ?? _sceneColour!;
-        var floor = _lampFloor ??= resolve.Program(Rendering.Gi.LampShadowShaders.Floor, "metal lamp shadow floor");
         var cmd = (MetalCommandList)_ctx.BeginNative("lamp shadows apply");
         resolve.Fullscreen(cmd, a.Pass.P, target, LampTakeBack, load: true);
-        resolve.Fullscreen(cmd, floor.P, target, LampFloor, load: true);
+        if (apart is null)
+        {
+            var floor = _lampFloor ??= resolve.Program(Rendering.Gi.LampShadowShaders.Floor, "metal lamp shadow floor");
+            resolve.Fullscreen(cmd, floor.P, target, LampFloor, load: true);
+        }
         _ctx.EndNative(cmd);
     }
 
@@ -689,7 +705,7 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
         var resolve = _giResolve;
         var m = _linearMerge ??= MakeLinearMerge(resolve);
         int width = scene.Desc.Width, height = scene.Desc.Height;
-        var view = new Gi.MetalGiResolve.View(_eye, _view, _fov, _aspect, _nearPlane, _farPlane);
+        var view = new Gi.MetalGiResolve.View(_eye, _view, _fov, _aspect, _nearPlane, _farPlane, JitterPixels);
         resolve.SetView(m.Pass, _ctx.Depth, _ctx.Albedo, view, width, height, 1);
 
         var cmd = (MetalCommandList)_ctx.BeginNative("linear lamps");
@@ -755,7 +771,7 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
         _giResolve ??= new Gi.MetalGiResolve(_ctx);
         _reflections ??= new Gi.MetalReflections(_ctx);
         if (Probes is { } probes) _screenRays ??= new Gi.MetalScreenRays(_ctx, probes);
-        var view = new Gi.MetalGiResolve.View(_eye, _view, _fov, _aspect, _nearPlane, _farPlane);
+        var view = new Gi.MetalGiResolve.View(_eye, _view, _fov, _aspect, _nearPlane, _farPlane, JitterPixels);
         var resolved = GiResolve > 0 && _giResolved ? _giResolve.Results : null;
         var frame = new Gi.MetalReflections.Frame(_sceneColour, _ctx.Depth, _ctx.Albedo, view, ScreenRayView(width, height),
             GiResolve > 0 ? GiResolve : 2, resolved);
@@ -817,7 +833,7 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
         _giResolve ??= new Gi.MetalGiResolve(_ctx);
         var resolve = _giResolve;
         var a = _characterApply ??= MakeCharacterApply(resolve);
-        var view = new Gi.MetalGiResolve.View(_eye, _view, _fov, _aspect, _nearPlane, _farPlane);
+        var view = new Gi.MetalGiResolve.View(_eye, _view, _fov, _aspect, _nearPlane, _farPlane, JitterPixels);
         resolve.SetView(a.Pass, _ctx.Depth, _ctx.Albedo, view, width, height, 1);
         a.Pass.P.Bind(a.Traced, new SampledTexture(resolve.Point, gathered.View()));
         a.Pass.P.Set(a.Strength, PostOptions.CharacterOcclusionStrength);
@@ -845,6 +861,18 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
     }
 
     #endregion
+
+    /// <summary>
+    /// Composites this frame's volumetric clouds in front of distant opaque geometry that reaches into or above the cloud slab.
+    /// </summary>
+    public void RunCloudComposite(Sky.CloudVolume? clouds)
+    {
+        if (clouds is not { } c || c.Image.IsNull || _sceneColour is null || !_haveScene) return;
+
+        var cmd = (MetalCommandList)_ctx.BeginNative("post cloud composite");
+        _composite.RunCloudComposite(cmd, _sceneColour, _ctx.Depth, Inputs, c);
+        _ctx.EndNative(cmd);
+    }
 
     /// <summary>
     /// Darkens the haze where the sun is shadowed along the view (the composite's light shafts).
@@ -895,7 +923,11 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
 
             float noise = Temporal ? _frame % 64 * 5.588238f : 0f;
             var surface = GiResolve > 0 ? _ctx.Albedo : null;
-            return new Post.CompositeGtao.Frame(Options.GtaoSlices, Options.GtaoSteps, Options.GtaoFullSize, noise, surface, ApplyOcclusionKeepingSun);
+            Func<IGpuCommandList, GpuTexture, bool>? keepingSun = _tracedSunRan && Probes is Gi.MetalProbeGi { Sun.Filtered: not null }
+                && _tracedTerm is not null
+                ? ApplyOcclusionKeepingSun
+                : null;
+            return new Post.CompositeGtao.Frame(Options.GtaoSlices, Options.GtaoSteps, Options.GtaoFullSize, noise, surface, keepingSun);
         }
     }
 
@@ -985,6 +1017,11 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
     public void ResetHistory() => _taa.ResetHistory();
 
     /// <summary>
+    /// Pins the adapted exposure on GPU for the next <paramref name="frames"/> frames (<see cref="PostComposite.HoldExposure"/>).
+    /// </summary>
+    public void HoldExposure(int frames) => _composite.HoldExposure(frames);
+
+    /// <summary>
     /// Runs TAA (unless it is off), the depth of field when it is on, then the composite into <see cref="Target"/>.
     /// </summary>
     public void End()
@@ -1008,6 +1045,7 @@ sealed class MetalPostChain : IWorldPostChain, IDisposable
         _composite.Draw(cmd, resolved, _ctx.Depth, target, Options, AutoExposure ?? (0f, 0f), Inputs, temporal: !_noTaa(),
             shade: ShadeExposure);
         _ctx.EndNative(cmd);
+        _ctx.LodBias = 0f;
     }
 
     /// <summary>

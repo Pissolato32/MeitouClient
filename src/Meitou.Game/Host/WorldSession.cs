@@ -115,6 +115,7 @@ public sealed class WorldSession : ClientSession
         next.SquadFormations = World.SquadFormations;
         WorldSwitch.CopyAll(World, next);
         next.GroundItems.Limit = World.GroundItems.Limit;
+        next.GroupTravel = World.GroupTravel;
         next.ActionLog = World.ActionLog;
         next.Economy = World.Economy;
         next.Terrain.Ground = World.Terrain.Ground;   // the host's heightmap, which moves the characters standing on patched ground
@@ -127,14 +128,8 @@ public sealed class WorldSession : ClientSession
             Discard(next);
             throw;
         }
-        var old = World;
-        // The replacement starts at its configured tick length even when the previous world was overloaded.
-        if (Simulation.Slowshift)
-        {
-            Simulation.Slowshift = false;
-            Simulation.MaxTicksPerFrame = SimulationClock.DefaultMaxTicksPerFrame;
-        }
 
+        var old = World;
         World = next;
         _epoch = SessionEpochs.Next();
         old.Terrain.PublishTo(null);
@@ -144,7 +139,7 @@ public sealed class WorldSession : ClientSession
         Camera.Bounds = null;
         // Ticks the old world ran ahead go with it, and so does its loading pause.
         (_aheadTicks, _held, _heldPrevious, _heldCurrent) = (0, false, null, null);
-        (_workloadDt, _workloadWork) = (0, 0);
+        ResetWorkload();
         (Simulation.LoadingHold, _zonesLoading) = (false, false);
         Discard(old);
         // The navmesh door table follows the new world: the old one's locked doors are forgotten, the new one's told.
@@ -360,7 +355,7 @@ public sealed class WorldSession : ClientSession
     bool _autoSlowshift;
 
     /// <summary>
-    /// Whether this session runs <see cref="ServerWorkload"/> slowshift (15 Hz under sustained simulation load) automatically; enabled for local
+    /// Whether this session runs <see cref="ServerWorkload"/> slowshift (15 or 10 Hz under sustained load) automatically; enabled for local
     /// interactive play when <see cref="UserConfig.Downshift"/> is on, off for dedicated servers (which own their own workload controller), benches
     /// and tests. Turning it off while slowshifted restores the normal tick rate immediately.
     /// </summary>
@@ -375,16 +370,7 @@ public sealed class WorldSession : ClientSession
             if (value) return;
 
             SettleAhead();
-            (_workloadDt, _workloadWork) = (0, 0);
-            if (!Simulation.Slowshift) return;
-
-            double tickBefore = Simulation.TickSeconds;
-            Simulation.Slowshift = false;
-            Simulation.MaxTicksPerFrame = SimulationClock.DefaultMaxTicksPerFrame;
-            Simulation.MaxBacklog = 0;
-            World.SetTickSeconds(World.Settings.TickSeconds);
-            World.ReduceBackgroundWork = false;
-            _owedPerFrame *= tickBefore / Simulation.TickSeconds;
+            ResetWorkload();
         }
     }
 
@@ -410,6 +396,24 @@ public sealed class WorldSession : ClientSession
     /// Folds a tick's wall time into <see cref="TickMs"/> (a tenth of the change each tick).
     /// </summary>
     void Measure(double ms) => _tickMs = _tickMs == 0 ? ms : _tickMs + (ms - _tickMs) * 0.1;
+
+    /// <summary>
+    /// Disabling automatic downshift or replacing the world discards pending load and restores the normal step and catch-up limits.
+    /// </summary>
+    void ResetWorkload()
+    {
+        (_workloadDt, _workloadWork) = (0, 0);
+        _workload = null;
+        if (!Simulation.Slowshift) return;
+
+        double tickBefore = Simulation.TickSeconds;
+        Simulation.ClockStep = 1;
+        Simulation.MaxTicksPerFrame = SimulationClock.DefaultMaxTicksPerFrame;
+        Simulation.MaxBacklog = 0;
+        World.SetTickSeconds(World.Settings.TickSeconds);
+        World.ReduceBackgroundWork = false;
+        _owedPerFrame *= tickBefore / Simulation.TickSeconds;
+    }
 
     /// <summary>
     /// Feeds real time to the simulation clock only and runs the ticks it owes; returns how many ran.
@@ -445,7 +449,7 @@ public sealed class WorldSession : ClientSession
         // tick publishes; on a dedicated server (DeferPublish = true) HubSender publishes right before a send captures.
         int publishFrom = DeferPublish ? run : PublishPrevious ? run - 2 : run - 1;
         for (int i = 0; i < run; i++) SimulationTick(publish: i >= publishFrom, views: i == run - 1);
-        if (Simulation.IsPaused) World.ApplyPausedInterfaceCommands();
+        if (Simulation.IsPaused) RunPausedStep();
         ObserveWorkload(realSeconds);
         return n;
     }
@@ -491,8 +495,18 @@ public sealed class WorldSession : ClientSession
         EnsureNotRunning();
         if (!Simulation.IsPaused) return false;
         SettleAhead();
-        World.ApplyPausedInterfaceCommands();
+        RunPausedStep();
         return true;
+    }
+
+    /// <summary>
+    /// The paused interface step. A world with a collector (a server's, or one whose replay is recorded) hands on its sounds, floaters and messages
+    /// at a tick's end, so what was posted while paused is collected here.
+    /// </summary>
+    void RunPausedStep()
+    {
+        World.ApplyPausedInterfaceCommands();
+        World.EventCollector?.Sweep();
     }
 
     /// <summary>

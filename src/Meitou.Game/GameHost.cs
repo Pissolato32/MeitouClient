@@ -40,6 +40,10 @@ sealed partial class GameHost(
     /// </summary>
     internal readonly GameInstall Install = install;
     /// <summary>
+    /// Writes the player's screenshots on a worker; finished when the game ends.
+    /// </summary>
+    internal readonly ScreenshotWriter Screenshots = new(install.Root);
+    /// <summary>
     /// The world's data and level (replaced when the host reads it itself).
     /// </summary>
     internal WorldScene Scene = scene;
@@ -171,6 +175,14 @@ sealed partial class GameHost(
     /// Joining a server from the title, and leaving it, in this process.
     /// </summary>
     internal Multiplayer.ServerSessions Servers = null!;
+    /// <summary>
+    /// Recording, rolling instant-replay buffering, standalone playback, and Photo Mode live rewind.
+    /// </summary>
+    internal Host.Replays.ReplayHost Replays = null!;
+    /// <summary>
+    /// Modal Replays browser dialog opened from the Title and Pause menus.
+    /// </summary>
+    internal Host.Replays.ReplaysDialog ReplaysDialog = null!;
     /// <summary>
     /// The battle scenario (<c>--battle</c>).
     /// </summary>
@@ -379,6 +391,8 @@ sealed partial class GameHost(
         Saves = new(this);
         Modding = new(this);
         Servers = new(this);
+        Replays = new(this);
+        ReplaysDialog = new(this);
         if (!GameOptions.Server) SteamSession.JoinHandler = Servers.JoinFriend;   // a friend's join plays in this game
         Battle = new(this);
         Duel = new(this);
@@ -456,6 +470,10 @@ sealed partial class GameHost(
     /// The action log the session's worlds follow characters with (log_actions.txt; <c>--action-log</c>, F10 "Action log").
     /// </summary>
     internal readonly Host.ActionLogHost ActionLogs = new();
+    /// <summary>
+    /// The dedicated server's anonymous combat data (<c>--combat-data</c>); null without it.
+    /// </summary>
+    internal Host.CombatData? CombatData;
     /// <summary>
     /// The world's population system; null without population.
     /// </summary>
@@ -797,13 +815,17 @@ sealed partial class GameHost(
         }
         finally
         {
+            Screenshots.Finish();
             AgentChannel.Socket?.Dispose();
             Sound.DisposeAudio();
             Discord.Dispose();
             TitleScreen.DisposeTitleScene();
+            ReplaysDialog?.Dispose();
+            Replays?.Dispose();
             Session?.Dispose();   // a replica's says goodbye to its server
             Servers?.AwaitHostedServerAtExit();
             ActionLogs.Dispose();
+            CombatData?.Dispose();
             Nav?.Dispose();
             BootHost?.Dispose();
             RagdollGeometry?.Dispose();
@@ -818,7 +840,8 @@ sealed partial class GameHost(
     {
         if (GameOptions.TitlePreview) return true;
 
-        bool startAsked = start is not null || StartSave is not null || Replica is not null || Sandbox.IsSandbox || Duel.IsDuel || Battle.IsBattle;
+        bool startAsked = start is not null || StartSave is not null || Replica is not null || GameOptions.Replay is not null
+            || Sandbox.IsSandbox || Duel.IsDuel || Battle.IsBattle;
         return interactive && !startAsked && !GameOptions.NoPopulation;
     }
 

@@ -108,6 +108,11 @@ interface IWorldPostChain
     bool TracedSun { get; set; }
 
     /// <summary>
+    /// This frame's traced sun map lookup (<see cref="Shadows.ShadowPass.TracedSunMap"/>) once <c>TracedSunVolume</c> has run, else null.
+    /// </summary>
+    Shadows.ShadowPass.SunMapLookup? TracedSunMap { get; set; }
+
+    /// <summary>
     /// <c>--debug-shadows 4</c>: the traced share and the rays' mask drawn over the scene.
     /// </summary>
     bool TracedDebug { get; set; }
@@ -216,6 +221,12 @@ interface IWorldPostChain
     /// the characters' gathered light are on it; nothing while the lamps were not written apart (<see cref="Sky.LightModel.Apart"/>).
     /// </summary>
     void RunLinearLight();
+
+    /// <summary>
+    /// Composites the volumetric cloud layer in front of opaque geometry that reaches into or above the cloud slab (e.g. the Ashlands space
+    /// elevator), before the light shafts and fog volumes.
+    /// </summary>
+    void RunCloudComposite(CloudVolume? clouds) { }
 
     /// <summary>
     /// Darkens the haze where the sun is shadowed along the view, before the fog volumes.

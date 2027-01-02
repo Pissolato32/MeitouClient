@@ -57,6 +57,16 @@ public readonly struct MedicalContext(GameConstants constants, BodyOptions optio
     public float DamageTaken { get; init; } = 1;
 
     /// <summary>
+    /// Whether this melee blow must stop short of destroying a part or causing death from blood loss.
+    /// </summary>
+    internal bool PullBlow { get; init; }
+
+    /// <summary>
+    /// Score a tournament strike without applying it to the body.
+    /// </summary>
+    internal bool Arena { get; init; }
+
+    /// <summary>
     /// The strength stat, for the blood capacity.
     /// </summary>
     public float Strength { get; init; } = 50;
@@ -67,7 +77,8 @@ public readonly struct MedicalContext(GameConstants constants, BodyOptions optio
     public bool HasStats { get; init; } = true;
 
     /// <summary>
-    /// The owner is exempt from wear and limb loss (the object at character slot <c>+0x248</c>; meaning <b>Unknown</b>).
+    /// The owner's robotic parts get no wear from hits, beside an animal's, which never do (<see cref="MedicalState.HasStatsObject"/>). The game
+    /// sets it for nobody.
     /// </summary>
     public bool ExemptFromWear { get; init; }
 
@@ -136,6 +147,12 @@ public readonly struct MedicalContext(GameConstants constants, BodyOptions optio
     public bool HoldHungerFloor { get; init; }
 
     /// <summary>
+    /// Whether taking off or swapping a prosthetic leg while standing skips the 3 s leg-collapse knock-out timer
+    /// (<see cref="World.ProstheticLegKoFix"/>; docs/optional-fixes.md "Removing a prosthetic leg knocks the character out").
+    /// </summary>
+    public bool NoProstheticLegKo { get; init; }
+
+    /// <summary>
     /// Whether hunger stands still: neither drained nor fed. Set for a character left in a server's world while no player who commands its squad
     /// is there (<see cref="Population.OfflineDepartures.Unattended"/>, <b>engine</b>).
     /// </summary>
@@ -178,6 +195,12 @@ public readonly struct MedicalContext(GameConstants constants, BodyOptions optio
     public float HealMult { get; init; } = 1;
 
     /// <summary>
+    /// Downed or carried player-faction animal (<c>FUN_140652000</c> at <c>0x14065258a..0x1406525ca</c>, <b>Verified</b>): sets both organic and
+    /// robotic heal multipliers to 2.
+    /// </summary>
+    internal bool AnimalDownHeal { get; init; }
+
+    /// <summary>
     /// The repair rate when at a repair object, for wear repair (0 = none).
     /// </summary>
     public float RepairRate { get; init; }
@@ -186,6 +209,11 @@ public readonly struct MedicalContext(GameConstants constants, BodyOptions optio
     /// Multiplies <c>dt</c> for the body-part and blood rates (not hunger or the KO timer): a Meitou knob for tests and tuning; 1 is the original.
     /// </summary>
     public float BodyTimeScale { get; init; } = 1;
+
+    /// <summary>
+    /// Server cap on the knock-out timer in seconds of medical time (<see cref="World.MaxKoSeconds"/>, <c>--max-ko-minutes</c>); 0: uncapped.
+    /// </summary>
+    public float MaxKoSeconds { get; init; }
 
     /// <summary>
     /// The world seed and the character's key (<see cref="Rng.Key"/>), for the rolls of hits, severed limbs and KO timers.

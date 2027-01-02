@@ -34,23 +34,9 @@ sealed class CharacterFeed(GameHost host)
     internal readonly SnapshotIndex PreviousById = new();
 
     /// <summary>
-    /// The current snapshot's characters by id, for the carriers (<see cref="CurrentOf"/>).
-    /// </summary>
-    readonly SnapshotIndex _currentById = new();
-
-    /// <summary>
     /// Indexes the previous snapshot's characters by id (<see cref="PreviousById"/>), once per snapshot.
     /// </summary>
     internal void IndexPrevious() => PreviousById.Index(host.Session.PreviousSnapshot);
-
-    /// <summary>
-    /// The character of <paramref name="id"/> in <paramref name="now"/>, the current snapshot; null when it has none.
-    /// </summary>
-    internal CharacterSnapshot? CurrentOf(WorldSnapshot now, CharacterId id)
-    {
-        _currentById.Index(now);
-        return _currentById.TryGetValue(id, out var found) ? found : null;
-    }
 
     /// <summary>
     /// Drops all per-world snapshot index, floating buoyancy and carrier motion state when a new world replaces the current one.
@@ -58,7 +44,7 @@ sealed class CharacterFeed(GameHost host)
     internal void ResetWorld()
     {
         PreviousById.Clear();
-        _currentById.Clear();
+        host.Session.ClearCharacterIndex();
         Array.Clear(_bobs);
         Motions.Clear();
     }
@@ -87,22 +73,6 @@ sealed class CharacterFeed(GameHost host)
     /// </summary>
     static Vector3 EffectivePosition(CharacterSnapshot c) =>
         c.Carry is null && c.DrawnPose is { } pose ? pose.Position : c.Position;
-
-    /// <summary>
-    /// Position of the nearest bed within 30 units of <paramref name="at"/> (the bed a sleeping character occupies); null when none is nearby.
-    /// </summary>
-    internal static Vector3? BedPositionNear(IReadOnlyList<Simulation.Locks.BedSpot> beds, Vector3 at)
-    {
-        Vector3? best = null;
-        float bestD2 = 30f * 30f;
-        for (int i = 0; i < beds.Count; i++)
-        {
-            float d2 = Vector3.DistanceSquared(beds[i].Position, at);
-            if (d2 < bestD2) (best, bestD2) = (beds[i].Position, d2);
-        }
-
-        return best;
-    }
 
     /// <summary>
     /// Where a character is drawn: between the last two snapshots, by the simulation's alpha (a carried body on its carrier's left shoulder, or at
@@ -247,7 +217,7 @@ sealed class CharacterFeed(GameHost host)
     {
         for (int depth = 0; depth < 8 && !c.CarriedBy.IsNone; depth++)
         {
-            if (CurrentOf(host.Session.CurrentSnapshot, c.CarriedBy) is not { } carrier) break;
+            if (host.Session.CharacterOf(c.CarriedBy) is not { } carrier) break;
 
             c = carrier;
         }
@@ -263,9 +233,7 @@ sealed class CharacterFeed(GameHost host)
     internal Vector3 TrackedPosition(CharacterSnapshot c)
     {
         var tracked = Tracked(c);
-        if (tracked.InBed && BedPositionNear(host.Session.CurrentSnapshot.Beds, tracked.Position) is { } bedPos) return bedPos;
-
-        return DrawnPosition(tracked);
+        return tracked.BedPosition ?? DrawnPosition(tracked);
     }
 
     /// <summary>
@@ -302,7 +270,7 @@ sealed class CharacterFeed(GameHost host)
     /// </summary>
     float CarrierYaw(WorldSnapshot now, CharacterSnapshot body, float fallback, float alpha)
     {
-        if (CurrentOf(now, body.CarriedBy) is not { } carrier) return fallback;
+        if (host.Session.CharacterOf(body.CarriedBy, now) is not { } carrier) return fallback;
 
         return PreviousById.TryGetValue(carrier.Id, out var before)
             ? Interp.LerpAngle(CharacterPoseBlending.DrawnYaw(before), CharacterPoseBlending.DrawnYaw(carrier), alpha)
@@ -493,6 +461,23 @@ sealed class CharacterFeed(GameHost host)
     internal long DrawKey(CharacterId id) => (((long)id.Slot << 32 | (uint)id.Generation) + 1) | (long)host.Saves.WorldEpoch << 56;
 
     /// <summary>
+    /// The sparring banner takes priority over ordinary world hover and the area highlight on both renderers.
+    /// </summary>
+    internal IReadOnlyList<(long Key, Vector4 Colour)> HoverKeys(PlayerInterface player, bool highlighting, bool pointerWorld)
+    {
+        if (player.UiVisible && !player.ModalOpen && player.CarryOffers.HoveredSpar is { } pair)
+            return [(DrawKey(pair.Carrier), new(1f, 0.82f, 0.4f, 1)), (DrawKey(pair.Target), new(0.45f, 0.75f, 1f, 1))];
+
+        if (highlighting)
+        {
+            return [.. player.PointerPanel.HighlightTargets(host.Camera.Target, host.Session.HighlightReach)
+                .Select(t => (DrawKey(t.Id), t.Colour))];
+        }
+
+        return pointerWorld && player.PointerPanel.HoverTarget is { } hover ? [(DrawKey(hover.Id), hover.Colour)] : [];
+    }
+
+    /// <summary>
     /// The draw key a character's portrait is drawn from: its own, or its hatless instance's (Hide hats, portraits only).
     /// </summary>
     internal long PortraitKey(CharacterId id) => HatLooks.PortraitKey(DrawKey(id));
@@ -552,7 +537,7 @@ sealed class CharacterFeed(GameHost host)
     void AddGarru(CharacterDrawList list, WorldSnapshot current)
     {
         var christmas = current.Rules.Christmas;
-        if (christmas.Rider is { } rider && christmas.Has(ChristmasState.Sleigh) && CurrentOf(current, rider) is { } pilot)
+        if (christmas.Rider is { } rider && christmas.Has(ChristmasState.Sleigh) && host.Session.CharacterOf(rider, current) is { } pilot)
             host.Gpu?.Markers?.Christmas?.AddGarru(list, pilot);
         else if (christmas.Parked.HasValue) host.Gpu?.Markers?.Christmas?.AddGarru(list, null);
     }

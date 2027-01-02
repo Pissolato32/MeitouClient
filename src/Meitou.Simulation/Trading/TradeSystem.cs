@@ -367,9 +367,9 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
     /// </summary>
     public Crime.CrimeSystem? Crimes { get; set; }
     /// <summary>
-    /// The prices of this world (made at the first tick, from the world's seed).
+    /// The prices of this world (made at the first tick, from the loaded save's town states and the world's seed).
     /// </summary>
-    public Market Market(World world) => _market ??= new Market(_data, world.Seed);
+    public Market Market(World world) => _market ??= new Market(_data, world.Seed, world.Saved?.TownStates);
 
     /// <summary>
     /// The level editor placed a town: the market made already takes it in.
@@ -802,6 +802,11 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
     const ulong SpreadSalt = 0x5EEDB0C5UL;
 
     /// <summary>
+    /// Storage rules for the serial stock and trade passes. Each pass still resolves the current fixture and its inventory.
+    /// </summary>
+    readonly Construction.StorageRecords _storageRecords = new();
+
+    /// <summary>
     /// The squad templates by id, as homes read them (null: no such template).
     /// </summary>
     readonly Dictionary<string, SquadTemplate?> _homeTemplates = new(StringComparer.Ordinal);
@@ -901,8 +906,15 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
     /// The cats <paramref name="shop"/> of <paramref name="squad"/> has for the trades of <paramref name="purse"/>: with the server's per-player
     /// vendor cats its share (<see cref="Shop.PurseFor"/>), else the squad's <see cref="Squad.Money"/>.
     /// </summary>
-    long ShopMoney(World world, Squad squad, Shop shop, PlayerFaction purse) =>
-        PerPlayerPurse(world, squad) ? shop.PurseFor(purse.Index, squad.Money) : squad.Money;
+    long ShopMoney(World world, Squad squad, Shop shop, PlayerFaction purse)
+    {
+        // The saved purse excludes the tier allowance. Trades can spend either part, including a player's private share.
+        int bonus = squad.TownOwn && !PlayersSquad(world, squad) ? world.Projects.VendorBonus(world, squad.Town) : 0;
+        long balance = squad.Money + bonus;
+        if (PerPlayerPurse(world, squad)) return shop.PurseFor(purse.Index, balance);
+
+        return Math.Max(0, balance);
+    }
 
     /// <summary>
     /// Pays <paramref name="amount"/> cats of a trade of <paramref name="purse"/> into <paramref name="shop"/> of <paramref name="squad"/>
@@ -1118,7 +1130,7 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
 
             if (standingOnly && CharacterFacts.Down(cold)) continue;
 
-            var box = new StockBox(bag, "backpack_content");
+            var box = new StockBox(bag, "backpack_content") { Bag = cold.Inventory.Backpack };
             if (CharacterFacts.Animal(cold)) animals.Add(box);
             else people.Add(box);
         }
@@ -1373,7 +1385,8 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
     StockBox BoxOf(Locks.Fixture box)
     {
         var record = _data.Db.Find(box.RecordId);
-        return new StockBox(box, record is null ? null : Data.Gameplay.Construction.MachineData.From(_data.Db, record));
+
+        return new StockBox(box, record is null ? null : _storageRecords.Data(_data.Db, record));
     }
 
     /// <summary>
@@ -1418,7 +1431,9 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
         if (shop.View.Live && StockHeld(world, shop)) return false;
         if (shop.UsesBags) return RefillSquadBags(world, squad, shop, template);
 
-        var fill = ShopFiller.Roll(shop, template, Market(world), _data, world.VendorTables, world.Seed, (ulong)squad.Id, specials: shop.Fills == 0);
+        float stockMult = PlayersSquad(world, squad) ? 1 : world.VendorStockMult;
+        var fill = ShopFiller.Roll(shop, template, Market(world), _data, world.VendorTables, world.Seed, (ulong)squad.Id, specials: shop.Fills == 0,
+            stockMult);
         ReportFill(world, fill, squad.Id, SquadFill(world, squad, template));
         ItemsGone.NoteCleared(world, shop.Stock);
         var purse = ShopFiller.StockSquad(shop, fill, Market(world));
@@ -1447,7 +1462,8 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
             return true;
         }
 
-        var fill = ShopFiller.Roll(shop, template, Market(world), _data, world.VendorTables, world.Seed, (ulong)squad.Id, specials: shop.Fills == 0);
+        var fill = ShopFiller.Roll(shop, template, Market(world), _data, world.VendorTables, world.Seed, (ulong)squad.Id, specials: shop.Fills == 0,
+            world.VendorStockMult);
         ReportFill(world, fill, squad.Id, SquadFill(world, squad, template));
         ClearBoxes(world, bags);
         if (ShopFiller.StockBoxes(bags, shop, fill, Market(world)) is { } purse) SetPurse(squad, shop, purse);
@@ -1474,6 +1490,7 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
         // (only an open container window in the building still waits, so looted containers are not cleared under an open window).
         if (shop.Fills > 0 && (world.DailyRestock ? ContainerOpenIn(world, squad.HomeBuilding.Key) : squad.HomeInteriorShown)) return false;
 
+        template = world.Projects.Stock(world, squad.Town, template);
         var usable = OpenBoxes(world, boxes, template, shop.Terms.Faction);
         bool clearAll = world.ShopRestockClearFix && shop.Fills > 0;
         if (clearAll) ClearBoxes(world, boxes);
@@ -1484,7 +1501,8 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
             return true;
         }
 
-        var fill = ShopFiller.Roll(shop, template, Market(world), _data, world.VendorTables, world.Seed, (ulong)squad.Id, specials: shop.Fills == 0);
+        var fill = ShopFiller.Roll(shop, template, Market(world), _data, world.VendorTables, world.Seed, (ulong)squad.Id, specials: shop.Fills == 0,
+            world.VendorStockMult);
         ReportFill(world, fill, squad.Id, SquadFill(world, squad, template));
         if (PlaceFill(world, usable, fill, shop.Terms, (ulong)squad.Id, shop.Fills) is { } value)
             SetPurse(squad, shop, ShopFiller.Purse(fill, value));
@@ -1509,9 +1527,9 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
     /// <summary>
     /// Places a building fill as the building filler does (<c>FUN_14095b210</c>, <b>Verified</b>, decompile): the usable containers, and only
     /// those, cleared but their unique items (<c>FUN_14074a5b0</c>); each special item into the first that takes it of a fresh shuffle of them
-    /// (<c>FUN_14096ac50</c>); then the units spread over them by unit value (<see cref="HomeStock.Spread"/>, <see cref="Market.UnitValue"/>). What
-    /// fits nowhere is lost. Returns the placed units' value at full price (the original sums the placed items' stack price, <c>vfunc 0x290</c>), or
-    /// null when the fill made no unit.
+    /// (<c>FUN_14096ac50</c>); then the units spread over them by unit value (<see cref="HomeStock.Spread"/>, <see cref="Market.UnitValue"/>), what a
+    /// stock multiplier added after them (<see cref="ShopFill.Turns"/>). What fits nowhere is lost. Returns the placed units' value at full price
+    /// (the original sums the placed items' stack price, <c>vfunc 0x290</c>), or null when the fill made no unit.
     /// </summary>
     long? PlaceFill(World world, List<StockBox> usable, ShopFill fill, Trader terms, ulong key, int fills)
     {
@@ -1522,8 +1540,17 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
         if (fill.Units.Count == 0) return null;
 
         var market = Market(world);
-        var placed = HomeStock.Spread(usable, fill.Units, market.UnitValue, ref rng);
-        return placed.Sum(i => market.StackPrice(i, false, terms, terms.Faction));
+        long value = 0;
+        bool added = false;
+        foreach (var turn in fill.Turns())
+        {
+            foreach (var item in HomeStock.Spread(usable, turn, market.UnitValue, ref rng, scoring: !added))
+                value += market.StackPrice(item, false, terms, terms.Faction);
+
+            added = true;
+        }
+
+        return value;
     }
 
     /// <summary>
@@ -1619,11 +1646,10 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
     /// <summary>
     /// Despawns and respawns a boss home building's stock containers when its boss respawns: clears every item (including uniques), ends any
     /// running home-refill clock, refills regular stock and special items from its template, and restores any missing town artifacts and specials
-    /// for the building. Skips player-owned, emptied, ruined, shop or occupied buildings.
+    /// for the building. The caller checks for shops and open containers.
     /// </summary>
     internal void ResetBossHome(World world, int site, Meitou.Data.World.TownBuilding home)
     {
-        if (PlayerAt(world, home.Key) || world.Squads.All.Any(s => s.Shop?.Building == home.Key)) return;
         if (world.Fixtures.IsEmptied(home.Key) || world.Fixtures.IsDestroyed(home)) return;
 
         var boxes = StockBoxes(world, home, out bool all);
@@ -1649,14 +1675,15 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
     }
 
     /// <summary>
-    /// Fills a due home again; false while it waits: a player character is in or on the building, a player has one of its containers open, or a
+    /// Fills a due home again; false while it waits: a player has one of its containers open or a
     /// squad trades from its containers. Every stock container is emptied of all but its unique items, whatever a player left there, and the
     /// template's vendor lists are rolled and spread again as a home's first fill is (<see cref="StockHome"/>), without its special items, for the
     /// faction owning the containers and with no squad needed: a home whose residents are dead fills too.
     /// </summary>
     bool RefillHome(World world, Meitou.Data.World.TownBuilding home, int site, List<StockBox> boxes, SquadTemplate template)
     {
-        if (PlayerAt(world, home.Key) || world.Squads.All.Any(s => s.Shop?.Building == home.Key)) return false;
+        if (StockInUse(world, home.Key)) return false;
+        if (world.GuardLabLoot && (world.SystemOf<PopulationSystem>() is not { } pop || !pop.PrepareLabLootRefill(world, site, home))) return false;
 
         ClearBoxes(world, boxes);
         int faction = boxes[0].Fixture!.Owner;
@@ -1666,15 +1693,26 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
 
     /// <summary>
     /// The template a home is filled again from (<see cref="GoodsTemplate"/>, for the faction owning its stock containers
-    /// <paramref name="boxes"/>); null for a building with no stock container, a human faction's, a bought or ruined one, and one with nothing to
-    /// stock.
+    /// <paramref name="boxes"/>, else <see cref="LostShopTemplate"/>); null for a building with no stock container, a human faction's, a bought or
+    /// ruined one, a shop a trader still keeps, and one with nothing to stock.
     /// </summary>
     SquadTemplate? RefillTemplate(World world, int site, Meitou.Data.World.TownBuilding home, List<StockBox> boxes)
     {
         if (boxes.Count == 0 || boxes[0].Fixture is not { } first || PlayersFaction(world, first.Owner)) return null;
         if (world.Fixtures.IsEmptied(home.Key) || world.Fixtures.IsDestroyed(home)) return null;
 
-        return GoodsTemplate(world, site, home, first.Owner);
+        return GoodsTemplate(world, site, home, first.Owner) ?? LostShopTemplate(world, site, home);
+    }
+
+    /// <summary>
+    /// The trader's template of a shop building no squad keeps a shop in any more (its traders are dead or gone, so nothing restocks it); null
+    /// while a squad's shop has its stock there, and for a building that is no shop.
+    /// </summary>
+    SquadTemplate? LostShopTemplate(World world, int site, Meitou.Data.World.TownBuilding home)
+    {
+        if (world.Squads.All.Any(s => s.Shop?.Building == home.Key)) return null;
+
+        return TemplateOf(world.Fixtures.HomeTemplate(_data, site, home)) ?? TemplateOf(world.Fixtures.ResidentsTemplate(home));
     }
 
     /// <summary>
@@ -1690,15 +1728,15 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
     }
 
     /// <summary>
-    /// Whether a player is at <paramref name="building"/>: a player character stands in or on it, or a player's window is open on one of its
-    /// containers. Nothing is put into its containers meanwhile (<see cref="RefillHome"/>, <see cref="UniqueRespawn"/>).
+    /// Server loot respawns can run with players inside. An open container window or a shop using the building's stock prevents a reset.
     /// </summary>
-    internal bool PlayerAt(World world, string building) => _playerBuildings.Contains(building) || ContainerOpenIn(world, building);
+    internal static bool StockInUse(World world, string building) =>
+        ContainerOpenIn(world, building) || world.Squads.All.Any(s => s.Shop?.Building == building);
 
     /// <summary>
     /// Whether a player's window is open on a container of <paramref name="building"/>.
     /// </summary>
-    static bool ContainerOpenIn(World world, string building)
+    internal static bool ContainerOpenIn(World world, string building)
     {
         foreach (var seat in world.Players.Seats)
         {
@@ -2405,12 +2443,13 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
     }
 
     /// <summary>
-    /// Puts as many of the bought units as fit into the worn bag's grid (stacks of it first, then free cells, <see cref="Inventory.AddTo"/>); the
-    /// units placed, the others staying in <paramref name="bought"/>.
+    /// Puts as many of the bought units as fit into the worn bag's grid (stacks of it first, then free cells, <see cref="Inventory.AddTo"/>), none
+    /// when the bag may not keep them (<see cref="InventoryCommands.FitsInBag(ItemInstance, ItemInstance?)"/>); the units placed, the others staying
+    /// in <paramref name="bought"/>.
     /// </summary>
     static int IntoWornBag(Inventory into, ItemInstance bought)
     {
-        if (into.Backpack?.Contents is not { } bag) return 0;
+        if (into.Backpack?.Contents is not { } bag || !InventoryCommands.FitsInBag(bought, into.Backpack)) return 0;
 
         int units = bought.Quantity;
         return bag.AddTo("backpack_content", bought) ? units : units - bought.Quantity;
@@ -2712,6 +2751,7 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
         var table = world.Characters;
         int from = item.StolenFrom;
         CampaignTown? home = null;
+        Squad? ownerSquad = null;
 
         if (item.Mark.KnowsOwner)
         {
@@ -2719,33 +2759,30 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
             if (item.OwnerSquad == table.Cold(seller)!.SquadId) return 1;
 
             from = owner.Faction;
-            home = OwnersHome(world, owner.SquadId);
+            ownerSquad = world.Squads.Find(owner.SquadId);
+            home = ownerSquad is not null ? SquadTown.OwnedHome(world, ownerSquad) : CampaignTown.None;
         }
 
         int shopFaction = shopSquad.Faction;
 
         if (from != shopFaction && from >= 0)
         {
-            if (!Fences(item, shopSquad, terms)
-                || _data.Relations.Record(from).FundamentalType is FundamentalType.Bandit or FundamentalType.Adventurer)
+            if (!Fences(item, shopSquad, terms)) return 1;
+
+            var traderTown = AiSystem.HeldStatusTown(_data, world, trader);
+            if (ownerSquad is not null
+                && Crime.CrimeSystem.IsProtectedTownShop(world, _data.Relations, _data, ownerSquad, traderTown, shopFaction))
+            {
+                return FenceChance(thievery, stolenFromShopFaction: true);
+            }
+
+            if (_data.Relations.Record(from).FundamentalType is FundamentalType.Bandit or FundamentalType.Adventurer)
                 return 1;
-            if (!Allied(shopFaction, from) && home != AiSystem.HeldStatusTown(_data, world, trader))
+            if (!Allied(shopFaction, from) && home != traderTown)
                 return NeverCaught;
         }
 
         return FenceChance(thievery, from == shopFaction, item.OwnerSquad >= 0 && item.OwnerSquad == shopSquad.Id);
-    }
-
-    /// <summary>
-    /// The home town of a robbed character's squad (<c>Ownerships::_homeTown</c>): its town, else what the population knows of a homeless squad's
-    /// (<see cref="PopulationSystem.KeptHomeTown"/>); null for a place that is no trader's town.
-    /// </summary>
-    static CampaignTown? OwnersHome(World world, int squadId)
-    {
-        if (world.Squads.Find(squadId) is not { } squad) return CampaignTown.None;
-        if (squad.Town >= 0) return CampaignTown.OfSite(squad.Town);
-
-        return world.SystemOf<PopulationSystem>() is { } population ? population.KeptHomeTown(squad.Id) : CampaignTown.None;
     }
 
     /// <summary>
@@ -2757,7 +2794,7 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
         var cold = world.Characters.Cold(seller)!;
         float p = FenceOdds(world, cold.Stats?[StatsEnumerated.Thieving] ?? 0, item, seller, trader, shopSquad, terms);
         ulong counter = Crimes?.DrawCounter(world) ?? (ulong)world.Tick;
-        bool caught = p < 1 && Rng.Float(Rng.Hash(world.Seed, Rng.Key(world.Characters.IdOf(seller)), RngPurpose.Trade, counter)) >= p;
+        bool caught = p < 1 && Rng.Float(Rng.Hash(world.RollSeed, Rng.Key(world.Characters.IdOf(seller)), RngPurpose.Trade, counter)) >= p;
 
         // The seller trains thievery whenever the odds are below 0.98 (<c>FUN_140793770</c>): 5 x 2 for a fence that works, 20 x 2 for one that is
         // caught.
@@ -2883,17 +2920,19 @@ public sealed class TradeSystem : ITickSystem, ITradeSource
 
     /// <summary>
     /// Puts the units at the cell they were dropped on (the trade window's <c>placeItemFromMouse</c>): the cell of <paramref name="section"/> in
-    /// <paramref name="root"/> (the backpack's contents for <c>backpack_content</c>) when the footprint is inside the grid, free and the stack within
-    /// the limit; otherwise wherever they fit, as <see cref="Place"/> (or <see cref="PlaceStock"/> when <paramref name="grow"/> is set).
+    /// <paramref name="root"/> (the backpack's contents for <c>backpack_content</c>, when the bag may keep the item,
+    /// <see cref="InventoryCommands.FitsInBag(ItemInstance, ItemInstance?)"/>) when the footprint is inside the grid, free and the stack within the
+    /// limit; otherwise wherever they fit, as <see cref="Place"/> (or <see cref="PlaceStock"/> when <paramref name="grow"/> is set).
     /// <paramref name="mainShut"/>: the main grid takes nothing.
     /// </summary>
     static int PlaceAt(Inventory root, ItemInstance copy, int units, string section, int x, int y, bool mainShut = false, bool grow = false)
     {
         var grid = section == "main" && !mainShut ? root
-            : section == "backpack_content" ? root.Backpack?.Contents
+            : section == "backpack_content" && InventoryCommands.FitsInBag(copy, root.Backpack) ? root.Backpack?.Contents
             : null;
 
-        if (grid is not null && x >= 0 && y >= 0 && x + copy.Width <= grid.Width && y + copy.Height <= grid.Height && units <= grid.LimitOf(copy)
+        if (grid is not null && copy.Width > 0 && copy.Height > 0 && x >= 0 && y >= 0
+            && x <= grid.Width - copy.Width && y <= grid.Height - copy.Height && units <= grid.LimitOf(copy)
             && grid.IsFree(section, x, y, copy.Width, copy.Height))
         {
             copy.Section = section;

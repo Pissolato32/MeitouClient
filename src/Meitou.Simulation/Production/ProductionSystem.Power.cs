@@ -23,7 +23,7 @@ public sealed partial class ProductionSystem
     /// <summary>
     /// The machines of each town's grid this tick, by town (a scratch map).
     /// </summary>
-    readonly Dictionary<int, List<Machine>> _grids = [];
+    readonly Dictionary<int, PowerGrid> _grids = [];
     /// <summary>
     /// Per town, whether its generators give power and its batteries can (the town object's <c>+0x474</c> and <c>+0x480</c> above 0 after
     /// <c>Town::vfunc_87</c>); what <see cref="HasPower(World, Machine, int)"/> reads. Not saved.
@@ -85,16 +85,6 @@ public sealed partial class ProductionSystem
     /// </summary>
     (string Key, Machine Machine)? _levelMachine;
     /// <summary>
-    /// The generation of each town of the level data (negative grid keys) that holds a player machine this tick: what its placed generators give
-    /// (<see cref="NpcGeneration"/>). A scratch map.
-    /// </summary>
-    readonly Dictionary<int, float> _npcSupply = [];
-    /// <summary>
-    /// The pseudo consumers of each grid that holds a player machine this tick: an NPC town's level buildings and layout objects
-    /// (<see cref="NpcDraws"/>), the town-less buildings nearest to it (<see cref="TownlessDraws"/>). A scratch map.
-    /// </summary>
-    readonly Dictionary<int, List<PseudoDraw>> _npcDraws = [];
-    /// <summary>
     /// What each pseudo consumer of the last tick's grids was granted, by its key, with its grid and draw (<see cref="Share"/>). A scratch map.
     /// </summary>
     readonly Dictionary<string, (int Grid, float Demand, float Granted)> _pseudoGrants = new(StringComparer.Ordinal);
@@ -137,7 +127,7 @@ public sealed partial class ProductionSystem
     Action<int>? _powerStateJob;
 
     /// <summary>
-    /// World read by <see cref="JoinGridStateBlock"/> and <see cref="PowerStateBlock"/> during the current <see cref="PowerTick"/>.
+    /// World read by the workers during the current <see cref="PowerTick"/>.
     /// </summary>
     World? _powerStateWorld;
 
@@ -180,17 +170,12 @@ public sealed partial class ProductionSystem
     /// <summary>
     /// <see cref="Rated(World, Machine)"/> with the machine's research upgrade already looked up (<paramref name="upgrade"/>).
     /// </summary>
-    static float Rated(Machine m, BuildingUpgrade upgrade) => m.Data.PowerOutput + upgrade.PowerIncrease;
+    internal static float Rated(Machine m, BuildingUpgrade upgrade) => m.Data.PowerOutput + upgrade.PowerIncrease;
 
     /// <summary>
     /// A battery's capacity now (<c>FUN_140297650</c>, <b>Verified</b>): the construction fraction x (capacity + research increase).
     /// </summary>
-    float Capacity(World world, Machine m) => Capacity(m, UpgradeOf(world, m));
-
-    /// <summary>
-    /// <see cref="Capacity(World, Machine)"/> with the machine's research upgrade already looked up (<paramref name="upgrade"/>).
-    /// </summary>
-    static float Capacity(Machine m, BuildingUpgrade upgrade) => m.Health * (m.Data.PowerCapacity + upgrade.CapacityIncrease);
+    internal static float Capacity(Machine m, BuildingUpgrade upgrade) => m.Health * (m.Data.PowerCapacity + upgrade.CapacityIncrease);
 
     /// <summary>
     /// Whether a generator has fuel: no fuel sections (wind), or something left in one.
@@ -201,11 +186,6 @@ public sealed partial class ProductionSystem
     /// A generator's output now (slot 166, <c>FUN_140297760</c>, <b>Verified</b>): the construction fraction (<see cref="Machine.Health"/>) x (output
     /// + increase) while switched on, 0 out of fuel for a human faction's (an empty tank stops only the player's); wind (<c>FUN_140297810</c>) x
     /// <see cref="Machine.Wind"/>, nothing below 1. A battery gives the same health-scaled figure while it holds charge.
-    /// </summary>
-    static float Output(World world, Machine m, BuildSite? site) => Output(world, m, site, Rated(world, m, site));
-
-    /// <summary>
-    /// <see cref="Output(World, Machine, BuildSite)"/> with the machine's rated output already worked out (<paramref name="rated"/>).
     /// </summary>
     static float Output(World world, Machine m, BuildSite? site, float rated)
     {
@@ -259,7 +239,7 @@ public sealed partial class ProductionSystem
 
         while (_ownedTowns.Count <= faction.Ordinal) _ownedTowns.Add(new OwnedTownViews());
 
-        return _ownedTowns[faction.Ordinal].Of(world, data, owned, _townPower, site => UnframedPower(world, site));
+        return _ownedTowns[faction.Ordinal].Of(world, data, owned, _townPower, this);
     }
 
     /// <summary>
@@ -271,13 +251,13 @@ public sealed partial class ProductionSystem
         var owned = world.Fixtures.OwnedProperties(faction.Index);
         if (owned.Count == 0 || world.SystemOf<PopulationSystem>()?.Data is not { } data) return;
 
-        _ownedTowns[faction.Ordinal].Prepare(world, data, owned, _townPower, site => UnframedPower(world, site));
+        _ownedTowns[faction.Ordinal].Prepare(world, data, owned, _townPower, this);
     }
 
     /// <summary>
     /// The totals of level town <paramref name="site"/> with no frame of its own: its generators' output and its draws' demand.
     /// </summary>
-    TownPower UnframedPower(World world, int site) => new(NpcOutput(world, site), NpcDraws(world, site).Sum(d => d.Demand), 0, 0, 0, 0);
+    internal TownPower UnframedPower(World world, int site) => new(NpcOutput(world, site), NpcDraws(world, site).Sum(d => d.Demand), 0, 0, 0, 0);
 
     /// <summary>
     /// The towns' round-robin cursor of the power frame (the static <c>DAT_14213543c</c>, advanced before each use); not saved.
@@ -308,6 +288,42 @@ public sealed partial class ProductionSystem
     readonly List<PowerEntry> _powerPass = [];
 
     /// <summary>
+    /// Racks and occupied skeleton beds to count after the operators reset each tick.
+    /// </summary>
+    readonly PowerOccupants _powerOccupants = new();
+
+    /// <summary>
+    /// After joining, only weather, shelter, lights, racks and machines outside a town can need a new environment without a layout edit.
+    /// </summary>
+    readonly List<PowerEntry> _variableEnvironment = [];
+
+    /// <summary>
+    /// The environment pass reads the whole list after a rebuild and the smaller variable list otherwise.
+    /// </summary>
+    List<PowerEntry> _environmentPass = [];
+
+    /// <summary>
+    /// Incomplete and town-work batteries that may populate the shared power town cache before the parallel pass.
+    /// </summary>
+    readonly List<BuildSite> _batterySites = [];
+
+    /// <summary>
+    /// Level towns whose output the workers may need, in first encounter order.
+    /// </summary>
+    readonly HashSet<int> _outputTowns = [];
+
+    /// <summary>
+    /// Inputs of the last machine refresh in membership order. A rebuild, including after a thaw, drops all prior samples.
+    /// </summary>
+    PowerSample[] _powerSamples = [];
+
+    /// <summary>
+    /// Inputs for an ordinary machine's health, efficiency, rotation and power flags. Research replaces the whole upgrades table.
+    /// </summary>
+    readonly record struct PowerSample(bool Valid, float Progress, float Target, bool Built, IReadOnlyDictionary<string, BuildingUpgrade>? Upgrades,
+        float Yield, float Power, int Operators, bool Active, bool PowerOn, bool GetsBattery, bool Framed, bool Generating, bool Discharging);
+
+    /// <summary>
     /// The machine order, site resolution, building layout, town centres and rental assignments the current grids reflect.
     /// </summary>
     (long Epoch, long Machines, long Sites, long Layout, int Towns, long Rentals) _gridStamp;
@@ -336,29 +352,27 @@ public sealed partial class ProductionSystem
     readonly record struct GridRow(bool Known, bool Frozen, PowerEntry Entry);
 
     /// <summary>
-    /// The grids with machines this tick in ascending key (<see cref="ShareTowns"/>). A scratch list.
+    /// The grids with machines in ascending key until the next membership change (<see cref="IndexGrids"/>).
     /// </summary>
     readonly List<int> _framedTowns = [];
     /// <summary>
-    /// The towns whose totals or supply <see cref="ShareTowns"/> drops this tick. A scratch list.
+    /// Grids whose batteries integrate every tick even when no new frame ran.
+    /// </summary>
+    readonly List<PowerGrid> _batteryGrids = [];
+
+    /// <summary>
+    /// The towns whose totals or supply <see cref="IndexGrids"/> drops this tick. A scratch list.
     /// </summary>
     readonly List<int> _goneTowns = [];
     /// <summary>
-    /// The consumers of the frame <see cref="Share"/> runs. A scratch list.
+    /// The disjoint grids due this tick, in cursor order.
     /// </summary>
-    readonly List<Machine> _shareConsumers = [];
+    readonly List<PowerGrid> _dueGrids = [];
+
     /// <summary>
-    /// The merged consumer order of <see cref="ConsumerOrder"/>. A scratch list.
+    /// Cached worker action for independent grid frames.
     /// </summary>
-    readonly List<IPowerDraw> _shareOrder = [];
-    /// <summary>
-    /// Sorted copy of the NPC draws for <see cref="ConsumerOrder"/>. A scratch list.
-    /// </summary>
-    readonly List<PseudoDraw> _npcSort = [];
-    /// <summary>
-    /// Reused list of the picked town's NPC draws in <see cref="NpcGeneration"/>.
-    /// </summary>
-    readonly List<PseudoDraw> _npcDrawScratch = [];
+    Action<int>? _shareGridJob;
 
     /// <summary>
     /// The town whose power frame a site's machine joins (<c>FUN_140296940</c> and <c>FUN_1409f9180</c>, <b>Observed</b>): the town of its building
@@ -431,14 +445,9 @@ public sealed partial class ProductionSystem
     public int GridOf(World world, BuildSite site) => PowerTown(world, site);
 
     /// <summary>
-    /// Shared empty pseudo-draw list to avoid allocating empty arrays on player-only grids.
-    /// </summary>
-    static readonly List<PseudoDraw> EmptyDraws = [];
-
-    /// <summary>
     /// The power step: every machine's indoor, active, wind and rain state, each town's grid sharing its power (<see cref="ShareTowns"/>), the
-    /// generators' fuel burnt, then each machine's health, research multiplier and efficiency. A server works the machines' states and grids out
-    /// anew once in <see cref="ServerMachineTicks"/> ticks; the grids share their power and burn their fuel on every one.
+    /// generators' fuel burnt, then each machine's health, research multiplier and efficiency. Servers check machine states every
+    /// <see cref="ServerMachineTicks"/> ticks. Town frames rotate, while batteries and generators integrate each tick.
     /// </summary>
     void PowerTick(World world, float dt)
     {
@@ -459,7 +468,8 @@ public sealed partial class ProductionSystem
         int layout = TownLayout(world);
         if (layout != _townLayout) _powerTowns.Clear();   // every entry is stale now, and the removed sites' are gone with them
         _townLayout = layout;
-        JoinGrids(world);
+        bool rebuilt = JoinGrids(world);
+        _environmentPass = rebuilt ? _powerPass : _variableEnvironment;
         JoinGridStatePass(world);
     }
 
@@ -468,17 +478,15 @@ public sealed partial class ProductionSystem
     /// </summary>
     void CountOccupants(World world)
     {
-        foreach (var m in world.Machines.Occupied)
+        foreach (var (m, rack) in _powerOccupants.Active(world))
         {
             if (world.Offline.FrozenSite(world, m.Site, RegisteredSite(world, m))) continue;
 
-            if (m.Data.Function == TownBuildings.SkeletonBedFunction)
+            if (rack is null)
             {
                 CountOperators(m, Users(world, m));   // the set Workers counts (FUN_1403075b0)
                 continue;
             }
-
-            if (world.Fixtures.Find(m.Place) is not { Rack: true } rack) continue;
 
             // TortureBuilding (FUN_14029af90) stores its busy flag in the "has operators" byte (+0x3a9) while its occupant is in users, so
             // ProductionBuilding::getOutputBasedRotationSpeedMult turns ROTATION_OUTPUT parts (peeler blades) only while stripping or stretching.
@@ -496,20 +504,13 @@ public sealed partial class ProductionSystem
         bool hooks = world.ItemUseObservers.Active;
         if (hooks || _powerPass.Count < PowerStateBlockSize * 2)
         {
-            for (int i = 0; i < _powerPass.Count; i++) PowerState(world, _powerPass[i], recheckSite: hooks);
+            for (int i = 0; i < _powerPass.Count; i++) PowerState(world, i, recheckSite: hooks);
             return;
         }
 
-        // Pre-populate _powerTowns serially for the rare incomplete/town-work battery so parallel PowerState only reads dictionaries.
-        for (int i = 0; i < _powerPass.Count; i++)
-        {
-            var e = _powerPass[i];
-            if (e.Machine.Data.IsBattery && e.Site is not null && (!e.Site.Complete || IsTownWork(e.Machine.Site)))
-                PowerTown(world, e.Site);
-
-            // Its town's output too: the workers would wait for one another at the gate of NpcOutputNow.
-            if (e.PowerMode != 0 && TownSiteOf(e.Machine) is { } index) _ = NpcOutputNow(world, index);
-        }
+        // Populate shared caches in serial before parallel workers read them.
+        foreach (var site in _batterySites) PowerTown(world, site);
+        foreach (int index in _outputTowns) _ = NpcOutputNow(world, index);
 
         _powerStateWorld = world;
         try
@@ -530,7 +531,7 @@ public sealed partial class ProductionSystem
     {
         var world = _powerStateWorld!;
         int end = Math.Min((job + 1) * PowerStateBlockSize, _powerPass.Count);
-        for (int i = job * PowerStateBlockSize; i < end; i++) PowerState(world, _powerPass[i], recheckSite: false);
+        for (int i = job * PowerStateBlockSize; i < end; i++) PowerState(world, i, recheckSite: false);
     }
 
     /// <summary>
@@ -538,19 +539,22 @@ public sealed partial class ProductionSystem
     /// freezes or thaws a site, and the item use observers <c>BurnFuel</c> calls may not change world state) with their site and power town, joins
     /// each grid in machine order. The state pass still runs on each grid update, even when membership is unchanged.
     /// </summary>
-    void JoinGrids(World world)
+    bool JoinGrids(World world)
     {
         var stamp = (world.Epoch, world.Machines.Revision, SiteStamp(world), world.Buildings.LayoutRevision, _townLayout,
             world.Players.InnRentals.TenantRevision);
         var frozen = world.Offline.FrozenOwners;
-        if (_gridStamp == stamp && _frozenOwners.SetEquals(frozen) && PendingSitesUnchanged(world, _unresolved)) return;
+        if (_gridStamp == stamp && _frozenOwners.SetEquals(frozen) && PendingSitesUnchanged(world, _unresolved)) return false;
 
         _gridStamp = stamp;
         _frozenOwners.Clear();
         _frozenOwners.UnionWith(frozen);
         _unresolved.Clear();
         _powerPass.Clear();
-        foreach (var list in _grids.Values) list.Clear();
+        _variableEnvironment.Clear();
+        _batterySites.Clear();
+        _outputTowns.Clear();
+        foreach (var grid in _grids.Values) grid.Clear();
 
         var machines = world.Machines.All;
         bool found = FindGridRows(world, machines.Count);
@@ -561,7 +565,7 @@ public sealed partial class ProductionSystem
                 if (row.Frozen) continue;
 
                 if (row.Entry.PowerMode == 0) GridAt(row.Entry.Town).Add(row.Entry.Machine);
-                _powerPass.Add(row.Entry);
+                IndexPowerEntry(row.Entry);
                 continue;
             }
 
@@ -572,8 +576,30 @@ public sealed partial class ProductionSystem
 
             int town = PowerTownOf(world, m, site);
             byte powerMode = RegisterInGrid(m, site, town);
-            _powerPass.Add(new PowerEntry(m, site, town, powerMode));
+            IndexPowerEntry(new PowerEntry(m, site, town, powerMode));
         }
+
+        IndexGrids();
+        if (_powerSamples.Length < _powerPass.Count) _powerSamples = new PowerSample[_powerPass.Capacity];
+        else Array.Clear(_powerSamples);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Builds the smaller input lists at membership changes. Outside can change without moving interior furniture to another parent.
+    /// Cage machines include racks whose active flag is set again by CountOccupants after this pass.
+    /// </summary>
+    void IndexPowerEntry(PowerEntry entry)
+    {
+        _powerPass.Add(entry);
+        var m = entry.Machine;
+        var data = m.Data;
+        if (data.IsWind || UsesCover(data) || data.InteriorFurniture || data.Function == TownBuildings.CageFunction || entry.PowerMode == 2)
+            _variableEnvironment.Add(entry);
+
+        if (data.IsBattery && entry.Site is { } site && (!site.Complete || IsTownWork(m.Site))) _batterySites.Add(site);
+        if (entry.PowerMode != 0 && IsTownWork(m.Site) && TownSiteOf(m) is { } index) _outputTowns.Add(index);
     }
 
     /// <summary>
@@ -639,9 +665,9 @@ public sealed partial class ProductionSystem
     /// <summary>
     /// The machines on the grid of <paramref name="town"/>, made when it has none.
     /// </summary>
-    List<Machine> GridAt(int town)
+    PowerGrid GridAt(int town)
     {
-        if (!_grids.TryGetValue(town, out var grid)) _grids[town] = grid = [];
+        if (!_grids.TryGetValue(town, out var grid)) _grids[town] = grid = new PowerGrid(town);
 
         return grid;
     }
@@ -668,20 +694,20 @@ public sealed partial class ProductionSystem
     }
 
     /// <summary>
-    /// Runs <see cref="JoinGridState"/> for every machine in <see cref="_powerPass"/>, in parallel blocks when large.
+    /// Runs <see cref="JoinGridState"/> for every machine in <see cref="_environmentPass"/>, in parallel blocks when large.
     /// </summary>
     void JoinGridStatePass(World world)
     {
-        if (_powerPass.Count < PowerStateBlockSize * 2 || world.Settings.Threads <= 1)
+        if (_environmentPass.Count < PowerStateBlockSize * 2 || world.Settings.Threads <= 1)
         {
-            for (int i = 0; i < _powerPass.Count; i++) JoinGridState(world, _powerPass[i]);
+            for (int i = 0; i < _environmentPass.Count; i++) JoinGridState(world, _environmentPass[i]);
             return;
         }
 
         _powerStateWorld = world;
         try
         {
-            world.ParallelFor((_powerPass.Count + PowerStateBlockSize - 1) / PowerStateBlockSize, parallelFrom: 2,
+            world.ParallelFor((_environmentPass.Count + PowerStateBlockSize - 1) / PowerStateBlockSize, parallelFrom: 2,
                 _joinGridJob ??= JoinGridStateBlock);
         }
         finally
@@ -691,13 +717,13 @@ public sealed partial class ProductionSystem
     }
 
     /// <summary>
-    /// Runs <see cref="JoinGridState"/> for one disjoint block of <see cref="_powerPass"/>.
+    /// Runs <see cref="JoinGridState"/> for one disjoint block of <see cref="_environmentPass"/>.
     /// </summary>
     void JoinGridStateBlock(int job)
     {
         var world = _powerStateWorld!;
-        int end = Math.Min((job + 1) * PowerStateBlockSize, _powerPass.Count);
-        for (int i = job * PowerStateBlockSize; i < end; i++) JoinGridState(world, _powerPass[i]);
+        int end = Math.Min((job + 1) * PowerStateBlockSize, _environmentPass.Count);
+        for (int i = job * PowerStateBlockSize; i < end; i++) JoinGridState(world, _environmentPass[i]);
     }
 
     /// <summary>
@@ -731,7 +757,9 @@ public sealed partial class ProductionSystem
         var resolved = entry.Site;
 
         // Slot 59 (isIndoors): interior furniture standing in a building; slot 164: a light building outdoors works only while it is not daytime.
+        bool closedIn = m.Indoors;
         SetCover(world, m, resolved);
+        if (m.Indoors != closedIn && m.Data.Farm is { } farm) m.CropMatch = CropMatch(m, farm, resolved);   // a cave dug or filled in by a mod
         m.Active = !m.Data.IsLight || m.Indoors || !world.Daytime;
         if (m.Data.IsWind) (m.Wind, m.WindRated) = (WindShare(world, m, resolved), Rated(world, m, resolved));
         if (m.Data.Function == MachineData.RainCollectorFunction)
@@ -746,16 +774,48 @@ public sealed partial class ProductionSystem
     }
 
     /// <summary>
+    /// Checks mutable inputs at the existing refresh cadence. A town-work machine can draw from a level town without a grid,
+    /// generators read fuel and wind, and batteries report live flows. These take the full path.
+    /// </summary>
+    bool StateUnchanged(World world, PowerEntry entry, int index, bool townWork)
+    {
+        var m = entry.Machine;
+        if (m.Data.IsGenerator || m.Data.IsBattery || m.Data.IsWind) return false;
+
+        var site = entry.Site;
+        var upgrades = world.Players.Of(site?.Owner ?? -1)?.Research.Upgrades;
+        if (townWork && (m.Data.PowerOutput != 0 || upgrades is not null))
+        {
+            _powerSamples[index] = default;
+            return false;
+        }
+
+        bool framed = _townSupply.TryGetValue(entry.Town, out var supply);
+        var now = new PowerSample(true, site?.Progress ?? 0, site?.Target ?? 0, site is { Complete: true }, upgrades,
+            m.Yield, m.Power, m.Operators, m.Active, m.PowerOn, m.GetsBattery, framed, supply.Generators,
+            supply.Batteries && _batteryMode.GetValueOrDefault(entry.Town));
+        ref var last = ref _powerSamples[index];
+        if (last == now) return true;
+
+        last = now;
+        return false;
+    }
+
+    /// <summary>
     /// The last pass of <see cref="PowerTick"/> for one machine of <see cref="_powerPass"/>: its health, research multiplier, panel figures,
     /// efficiency, power and rotation, and a battery's grid flows. Its site and research upgrade are looked up once for its own reads (nothing here
     /// changes either); the power town is the first pass's while the site resolves to the same one.
     /// </summary>
-    void PowerState(World world, PowerEntry entry, bool recheckSite = true)
+    void PowerState(World world, int index, bool recheckSite)
     {
+        var entry = _powerPass[index];
         var m = entry.Machine;
+        bool townWork = IsTownWork(m.Site);
+        if (recheckSite) _powerSamples[index] = default;
+        else if (StateUnchanged(world, entry, index, townWork)) return;
+
         var site = recheckSite ? Site(world, m) : entry.Site;
         bool built = site is { Complete: true };
-        bool townWork = IsTownWork(m.Site);
         int powerTown = !recheckSite || ReferenceEquals(site, entry.Site) ? entry.Town : PowerTownOf(world, m, site);
         var upgrade = UpgradeOf(world, m, site);
         float rated = Rated(m, upgrade);
@@ -783,6 +843,19 @@ public sealed partial class ProductionSystem
     }
 
     /// <summary>
+    /// Works out again, after commands applied between ticks (a paused game), what the original's panels read live and each tick keeps here: a
+    /// furnace's metal (<see cref="KeepMetal"/>) and a generator's or battery's power figures (<see cref="PanelPower(World, Machine)"/>).
+    /// </summary>
+    internal void RefreshPanels(World world)
+    {
+        foreach (var m in world.Machines.All)
+        {
+            if (m.Data.IsFurnace && m.Storage is { } grid) KeepMetal(world, m, grid);
+            else if (m.Data.IsGenerator || m.Data.IsBattery) PanelPower(world, m);
+        }
+    }
+
+    /// <summary>
     /// What a generator's or battery's panel reads live, finished or not and on a frame or not (<c>UseableStuff::getGUIPower</c>
     /// <c>FUN_140307bf0</c>): the rated output, a generator's output now and a battery's capacity now.
     /// </summary>
@@ -805,7 +878,7 @@ public sealed partial class ProductionSystem
     }
 
     /// <summary>
-    /// The generation of the town whose frame runs now (<paramref name="picked"/>) when it is a town of the level data, which a
+    /// The generation of the town whose frame runs now (<paramref name="grid"/>) when it is a town of the level data, which a
     /// player machine resolved to (<see cref="PowerTown"/>, a negative key) or a battery bank of its buildings' layouts joins
     /// (<see cref="TownBatteryGrid"/>) (<b>Verified</b>, <c>FUN_1402973f0</c> registers a building with its power town whatever its owner, a layout
     /// object with its house's, so an NPC town's frame has the output of the generators placed in it and in its houses). NPC generators ignore
@@ -813,22 +886,23 @@ public sealed partial class ProductionSystem
     /// town's own machine-class buildings are consumers of the same frame (<see cref="NpcDraws"/>); with no running generator the player's machine
     /// gets 0. A player town's frame gets the town-less buildings nearest to it.
     /// </summary>
-    void NpcGeneration(World world, int picked)
+    void NpcGeneration(World world, PowerGrid grid)
     {
-        _npcSupply.Clear();
-        _npcDraws.Clear();
-        if (picked > 0)
+        float previous = grid.Generation;
+        var draws = new PseudoDrawWriter(grid.Draws);
+        if (grid.Town > 0)
         {
-            _npcDrawScratch.Clear();
-            AddTownlessDraws(world, picked, _npcDrawScratch);
-            if (_npcDrawScratch.Count > 0) _npcDraws[picked] = _npcDrawScratch;
-            return;
+            grid.Generation = 0;
+            AddTownlessDraws(world, grid.Town, ref draws);
+        }
+        else
+        {
+            int index = -grid.Town - 1;
+            grid.Generation = NpcOutput(world, index);
+            FillNpcDraws(world, index, ref draws);
         }
 
-        _npcSupply[picked] = NpcOutput(world, -picked - 1);
-        _npcDrawScratch.Clear();
-        FillNpcDraws(world, -picked - 1, _npcDrawScratch);
-        _npcDraws[picked] = _npcDrawScratch;
+        if (draws.Finish() || grid.Generation != previous) grid.Grants.Invalidate();
     }
 
     /// <summary>
@@ -852,7 +926,7 @@ public sealed partial class ProductionSystem
     /// Appends the draws of the town-less level buildings whose nearest town is grid <paramref name="grid"/> (<see cref="TownlessGrid"/>) to
     /// <paramref name="draws"/>.
     /// </summary>
-    void AddTownlessDraws(World world, int grid, List<PseudoDraw> draws)
+    void AddTownlessDraws(World world, int grid, ref PseudoDrawWriter draws)
     {
         if (!TownlessByGrid(world).TryGetValue(grid, out var near)) return;
 
@@ -861,7 +935,7 @@ public sealed partial class ProductionSystem
             if (b.Destroyed) continue;
 
             if (Draw(world, b.RecordId, b.Position) is { } draw)
-                draws.Add(new PseudoDraw(b.Key, draw, TownlessGetsBattery(world, b)));
+                draws.Add(b.Key, draw, TownlessGetsBattery(world, b));
         }
     }
 
@@ -902,15 +976,16 @@ public sealed partial class ProductionSystem
     /// </summary>
     List<PseudoDraw> NpcDraws(World world, int index)
     {
-        var draws = new List<PseudoDraw>();
-        FillNpcDraws(world, index, draws);
-        return draws;
+        var list = new List<PseudoDraw>();
+        var draws = new PseudoDrawWriter(list);
+        FillNpcDraws(world, index, ref draws);
+        return list;
     }
 
     /// <summary>
     /// Appends the draws of level-data town <paramref name="index"/> to <paramref name="draws"/>.
     /// </summary>
-    void FillNpcDraws(World world, int index, List<PseudoDraw> draws)
+    void FillNpcDraws(World world, int index, ref PseudoDrawWriter draws)
     {
         if (SiteAt(world, index) is not { } site) return;
 
@@ -920,17 +995,17 @@ public sealed partial class ProductionSystem
             if (b.Destroyed) continue;
 
             if (own && Draw(world, b.BuildingId, b.Position) is { } draw)
-                draws.Add(new PseudoDraw(b.Key, draw, LevelGetsBattery(world, site, b)));
+                draws.Add(b.Key, draw, LevelGetsBattery(world, site, b));
             if (pieces.Length == 0 || world.Fixtures.IsDestroyed(b)) continue;   // a ruin holds no layout objects (FUN_140557280)
 
             foreach (var item in pieces)
             {
                 if (Draw(world, item.RecordId, item.Outdoors ? item.Position : null) is { } drawn)
-                    draws.Add(new PseudoDraw(item.Id, drawn, PieceGetsBattery(world, item)));
+                    draws.Add(item.Id, drawn, PieceGetsBattery(world, b, item));
             }
         }
 
-        AddTownlessDraws(world, -(index + 1), draws);
+        AddTownlessDraws(world, -(index + 1), ref draws);
     }
 
     /// <summary>
@@ -960,16 +1035,17 @@ public sealed partial class ProductionSystem
     /// A layout object's <c>gets battery</c>, as <see cref="LevelGetsBattery"/> reads it: its own entry's in the save
     /// (<see cref="Saving.SavedPieces"/>), else the constructor's (an interior made again from its layout has no state).
     /// </summary>
-    static bool PieceGetsBattery(World world, TownLayoutBuilding piece) =>
-        SavedPieceState(world, piece) is not { } saved || saved.Bools.GetValueOrDefault("gets battery");
+    static bool PieceGetsBattery(World world, TownBuilding house, TownLayoutBuilding piece) =>
+        SavedPieceState(world, house, piece) is not { } saved || saved.Bools.GetValueOrDefault("gets battery");
 
     /// <summary>
     /// The saved GAMESTATE_BUILDING of a layout object whose zone loads it (<see cref="Saving.SavedPiece.Fresh"/>); null for none, and for the
     /// objects of a house a town override furnished anew (<see cref="Locks.FixtureRegistry.IsRebuilt"/>: the save's are the old ones').
     /// </summary>
-    static Meitou.Data.Fcs.FcsRecord? SavedPieceState(World world, TownLayoutBuilding piece)
+    static Meitou.Data.Fcs.FcsRecord? SavedPieceState(World world, TownBuilding house, TownLayoutBuilding piece)
     {
-        if (world.Fixtures.IsRebuilt(piece.House)) return null;
+        // The layout belongs to this house. Reading piece.House would slice a fresh key from its id for every consumer.
+        if (world.Fixtures.IsRebuilt(house.Key)) return null;
 
         return world.Fixtures.SavedPieces?.Of(piece) is { Fresh: false, State: { } state } ? state : null;
     }
@@ -1134,7 +1210,7 @@ public sealed partial class ProductionSystem
     /// </summary>
     void LevelGenerator(World world, Machine m, TownSite town, TownBuilding b, TownLayoutBuilding? piece)
     {
-        (m.PowerOn, m.Health) = piece is null ? NpcGeneratorState(world, town, b) : PieceGeneratorState(world, piece);
+        (m.PowerOn, m.Health) = piece is null ? NpcGeneratorState(world, town, b) : PieceGeneratorState(world, b, piece);
         if (m.Data.IsWind)
         {
             m.WindSpeed = WindSpeedAt(world, m.Position) ?? 0;
@@ -1283,7 +1359,7 @@ public sealed partial class ProductionSystem
         foreach (var piece in pieces)
         {
             var data = Data(piece.RecordId)!;
-            total += Generated(data, PieceGeneratorHealth(world, piece), data.IsWind ? PieceWind(world, piece) : 0);
+            total += Generated(data, PieceGeneratorHealth(world, b, piece), data.IsWind ? PieceWind(world, piece) : 0);
         }
 
         return total;
@@ -1322,13 +1398,13 @@ public sealed partial class ProductionSystem
     /// (<see cref="SavedPieceState"/>; an entry is only in a zone file that loads, so the guard holds); with no entry (a fresh zone, or an interior
     /// made again from its layout) complete and switched on (<c>FUN_140562340</c>).
     /// </summary>
-    float PieceGeneratorHealth(World world, TownLayoutBuilding piece) => Switched(PieceGeneratorState(world, piece));
+    float PieceGeneratorHealth(World world, TownBuilding house, TownLayoutBuilding piece) => Switched(PieceGeneratorState(world, house, piece));
 
     /// <summary>
     /// A layout generator's switch and construction fraction, as <see cref="PieceGeneratorHealth"/> reads them.
     /// </summary>
-    (bool On, float Fraction) PieceGeneratorState(World world, TownLayoutBuilding piece) =>
-        SavedPieceState(world, piece) is { } saved ? SwitchedState(piece.RecordId, saved, null) : (true, 1);
+    (bool On, float Fraction) PieceGeneratorState(World world, TownBuilding house, TownLayoutBuilding piece) =>
+        SavedPieceState(world, house, piece) is { } saved ? SwitchedState(piece.RecordId, saved, null) : (true, 1);
 
     /// <summary>
     /// A switch and construction fraction as one fraction: 0 when switched off.
@@ -1422,38 +1498,108 @@ public sealed partial class ProductionSystem
     /// </summary>
     void ShareTowns(World world, float dt)
     {
-        var towns = FramedTowns();
         _pseudoGrants.Clear();
         _pseudoByDemand.Clear();
+        _dueGrids.Clear();
+
+        int work = 0;
+        for (int frames = (_framedTowns.Count + PowerRoundTicks - 1) / PowerRoundTicks; frames > 0; frames--)
+        {
+            _powerCursor++;
+            if (_powerCursor >= _framedTowns.Count) _powerCursor = 0;
+
+            var grid = _grids[_framedTowns[_powerCursor]];
+            NpcGeneration(world, grid);
+            grid.BatteryMode = _batteryMode.GetValueOrDefault(grid.Town);
+            _dueGrids.Add(grid);
+            work += grid.Machines.Count + grid.Draws.Count;
+        }
+
+        ShareGrids(world, work);
+        foreach (var grid in _dueGrids)
+        {
+            _townSupply[grid.Town] = grid.Supply;
+            _batteryMode[grid.Town] = grid.BatteryMode;
+            _townPower[grid.Town] = grid.Power;
+            RecordPseudoGrants(grid.Town, grid.Draws);
+        }
+
+        foreach (var grid in _batteryGrids) ChargeBatteries(world, grid, dt);
+    }
+
+    /// <summary>
+    /// Each machine belongs to one grid. A site lookup can populate shared caches if the grid is stale or a rock is still resolving.
+    /// Keep such passes serial, along with batches too small to pay for waking the workers.
+    /// </summary>
+    void ShareGrids(World world, int work)
+    {
+        if (world.Settings.Threads <= 1 || _dueGrids.Count < 2 || work < PowerStateBlockSize * 2 || !GridSitesReady(world))
+        {
+            foreach (var grid in _dueGrids) Share(world, grid);
+            return;
+        }
+
+        _powerStateWorld = world;
+        try
+        {
+            world.ParallelFor(_dueGrids.Count, _shareGridJob ??= ShareGrid);
+        }
+        finally
+        {
+            _powerStateWorld = null;
+        }
+    }
+
+    /// <summary>
+    /// Whether every machine that will read its site already has it cached. A pending rock elsewhere need not block these towns.
+    /// </summary>
+    bool GridSitesReady(World world)
+    {
+        if (_gridStamp.Sites == SiteStamp(world) && _unresolved.Count == 0) return true;
+
+        foreach (var grid in _dueGrids)
+        {
+            foreach (var machine in grid.Machines)
+                if (CurrentSite(world, machine) is null) return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Shares power among the machines and level draws of a single town.
+    /// </summary>
+    void ShareGrid(int job) => Share(_powerStateWorld!, _dueGrids[job]);
+
+    /// <summary>
+    /// The ascending cursor order and the list of towns that have lost their frame can change only when grid membership changes.
+    /// </summary>
+    void IndexGrids()
+    {
+        _framedTowns.Clear();
+        foreach (var (town, grid) in _grids)
+            if (grid.Machines.Count > 0) _framedTowns.Add(town);
+
+        _framedTowns.Sort();
+        _batteryGrids.Clear();
+        foreach (int town in _framedTowns)
+        {
+            var grid = _grids[town];
+            if (grid.Batteries.Count > 0)
+            {
+                _batteryGrids.Add(grid);
+                continue;
+            }
+
+            // Losing the last battery clears its totals before the next power frame is due.
+            if (_townPower.TryGetValue(town, out var power)) _townPower[town] = power with { Charge = 0, Capacity = 0 };
+        }
+
+        DropUnframed(_grids);
         DropUnframed(_townPower);
 
         // A town whose frame has gone reads its generators again (TownHasPower), not the supply of its last frame.
         DropUnframed(_townSupply);
-
-        for (int frames = (towns.Count + PowerRoundTicks - 1) / PowerRoundTicks; frames > 0; frames--)
-        {
-            _powerCursor++;
-            if (_powerCursor >= towns.Count) _powerCursor = 0;
-            int picked = towns[_powerCursor];
-            NpcGeneration(world, picked);
-            foreach (var m in _grids[picked]) m.Power = 1;
-            Share(world, picked, _grids[picked]);
-        }
-
-        foreach (var town in towns) ChargeBatteries(world, town, _grids[town], dt);
-    }
-
-    /// <summary>
-    /// The grids that hold a machine this tick, in ascending key (<see cref="_framedTowns"/>).
-    /// </summary>
-    List<int> FramedTowns()
-    {
-        _framedTowns.Clear();
-        foreach (var (town, grid) in _grids)
-            if (grid.Count > 0) _framedTowns.Add(town);
-
-        _framedTowns.Sort();
-        return _framedTowns;
     }
 
     /// <summary>
@@ -1472,19 +1618,14 @@ public sealed partial class ProductionSystem
     /// The store of each battery moves by flow / rate x dt seconds, between 0 and the capacity (<c>FarmBuilding::vfunc_27</c> on batteries); the
     /// town's charge totals follow.
     /// </summary>
-    void ChargeBatteries(World world, int town, List<Machine> grid, float dt)
+    void ChargeBatteries(World world, PowerGrid grid, float dt)
     {
-        float charge = 0, capacity = 0;
-        foreach (var b in grid)
-        {
-            if (!b.Data.IsBattery) continue;
-            float rate = Rated(world, b);
-            b.Store = Capacity(world, b);
-            if (rate > 0) b.Charge = Math.Clamp(b.Charge + b.Granted / rate * dt, 0, b.Store);
-            (charge, capacity) = (charge + b.Charge, capacity + b.Store);
-        }
+        var bank = grid.Bank;
+        bank.Update(world, this, grid.Batteries, dt);
 
-        if (_townPower.TryGetValue(town, out var power)) _townPower[town] = power with { Charge = charge, Capacity = capacity };
+        // A newly published frame starts with zero totals even when every battery kept its charge.
+        if (_townPower.TryGetValue(grid.Town, out var power))
+            _townPower[grid.Town] = power with { Charge = bank.Charge, Capacity = bank.Capacity };
     }
 
     /// <summary>
@@ -1633,71 +1774,109 @@ public sealed partial class ProductionSystem
     /// power share the batteries' output. With nothing left over the batteries drain by what was drawn; with a surplus they charge from it (each at
     /// most its rate) and the grid leaves battery mode.
     /// </summary>
-    void Share(World world, int town, List<Machine> grid)
+    void Share(World world, PowerGrid grid)
     {
-        bool mode = _batteryMode.GetValueOrDefault(town);
-        float supply = 0, batteries = 0, demandTotal = 0;
-        int batteryCount = 0;
-        var consumers = _shareConsumers;
-        consumers.Clear();
-        foreach (var m in grid)
-        {
-            m.Granted = 0;
-            if (m.Data.IsGenerator) supply += m.Demand = Output(world, m, Site(world, m));
-            else if (m.Data.IsBattery)
-            {
-                batteryCount++;
-                m.Demand = m.PowerOn && m.Charge > 0 ? m.Health * Rated(world, m) : 0;
-                batteries += m.Demand;
-            }
-            else
-            {
-                // A farm wants its whole draw whoever works it and whether or not it is switched on (FarmBuilding slot 163, FUN_1400df330:
-                // |power output + increase|).
-                m.Demand = m.Data.Farm is not null || m.PowerOn ? Wanted(world, m) : 0;
-                demandTotal += m.Demand;
-                consumers.Add(m);
-            }
-        }
+        var (generated, batteries, demand) = MeasureGrid(world, grid);
+        if (!grid.Grants.Changed) return;
 
-        supply += _npcSupply.GetValueOrDefault(town);
-        float generated = supply;
-        _townSupply[town] = (generated > 0, batteries > 0);
-        var npc = _npcDraws.GetValueOrDefault(town) ?? EmptyDraws;
-        var order = ConsumerOrder(consumers, npc);
+        grid.Supply = (generated > 0, batteries > 0);
+
+        float supply = generated;
+        var order = ConsumerOrder(grid);
         int @short = ShareOut(order, ref supply);
-        for (int i = 0; i < npc.Count; i++) demandTotal += npc[i].Demand;
+        foreach (var draw in grid.Draws) demand += draw.Demand;
 
         float batteryLeft = batteries;
-        if (mode && @short > 0) TopUpFromBatteries(order, ref batteryLeft, @short);
-        RecordPseudoGrants(town, npc);
+        if (grid.BatteryMode && @short > 0) TopUpFromBatteries(order, ref batteryLeft, @short);
 
         float charged = 0, drained = 0;
-        if (supply <= 0)
+        grid.BatteryMode = supply <= 0;
+        if (grid.BatteryMode)
         {
-            float used = drained = batteries - batteryLeft;
-            foreach (var b in grid)
-                if (b.Data.IsBattery) b.Granted = used > 0 && batteries > 0 ? -used * b.Demand / batteries : 0;
-            _batteryMode[town] = true;
+            drained = batteries - batteryLeft;
+            foreach (var b in grid.Batteries) b.Granted = drained > 0 && batteries > 0 ? -drained * b.Demand / batteries : 0;
         }
-        else
+        else charged = ChargeFromSurplus(world, grid.Batteries, supply);
+
+        grid.Power = new(generated, demand, charged, drained, 0, 0);
+        SetGridLoads(grid);
+    }
+
+    /// <summary>
+    /// Reads the machines in registry order so each floating-point sum follows the same order on every worker.
+    /// </summary>
+    (float Generated, float Batteries, float Demand) MeasureGrid(World world, PowerGrid grid)
+    {
+        float supply = 0, batteries = 0, demandTotal = 0;
+        grid.Grants.Begin(grid.Machines.Capacity, grid.BatteryMode);
+        for (int i = 0; i < grid.Machines.Count; i++)
         {
-            _batteryMode[town] = false;
-            charged = ChargeFromSurplus(world, grid, supply, batteries: batteryCount);
+            var m = grid.Machines[i];
+            var input = FrameInput(world, m);
+            grid.Grants.Read(i, m, input);
+
+            if (m.Data.IsGenerator) supply += input.Demand;
+            else if (m.Data.IsBattery) batteries += input.Demand;
+            else demandTotal += input.Demand;
         }
 
-        foreach (var m in grid)
+        return (supply + grid.Generation, batteries, demandTotal);
+    }
+
+    /// <summary>
+    /// Samples only the quantities used for distribution. A battery changing charge between zero and capacity keeps its rates.
+    /// </summary>
+    GridGrants.Input FrameInput(World world, Machine m)
+    {
+        if (m.Data.IsGenerator)
         {
-            if (m.Data.IsConsumer) m.Power = Satisfaction(world, m);
-            else if (m.Data.IsGenerator)
+            var site = Site(world, m);
+            float rated = Rated(world, m, site);
+            return new(Output(world, m, site, rated), rated, 0, false);
+        }
+
+        if (m.Data.IsBattery)
+        {
+            var upgrade = UpgradeOf(world, m);
+            float rated = Rated(m, upgrade);
+            float discharge = m.PowerOn && m.Charge > 0 ? m.Health * rated : 0;
+            return new(discharge, ChargingRate(m, upgrade), 0, false);
+        }
+
+        // A machine switched off leaves the town's consumers (slot 99, FUN_1402973f0), a farm too, though its own demand (slot 163,
+        // FUN_1400df330) does not ask the switch.
+        float wanted = Wanted(world, m);
+        return new(m.PowerOn ? wanted : 0, 0, wanted, m.GetsBattery);
+    }
+
+    /// <summary>
+    /// The maximum grant a battery can take from this frame's surplus.
+    /// </summary>
+    static float ChargingRate(Machine b, BuildingUpgrade upgrade) =>
+        b.PowerOn && b.Charge < Capacity(b, upgrade) ? MathF.Abs(Rated(b, upgrade)) : 0;
+
+    /// <summary>
+    /// Applies this town's grants and final load before the tick thread burns fuel.
+    /// </summary>
+    static void SetGridLoads(PowerGrid grid)
+    {
+        float generated = grid.Power.Generated;
+        float load = grid.Power.Charging + grid.Power.Demand;
+        for (int i = 0; i < grid.Machines.Count; i++)
+        {
+            var m = grid.Machines[i];
+            var input = grid.Grants.At(i);
+            m.Power = m.Data.IsConsumer ? Satisfaction(m, input.Wanted) : 1;
+            if (m.Data.IsGenerator)
             {
                 // The load (GeneratorBuilding::vfunc_167): output / rated x (charging + consumer demand) / all generators' output, at most 1.
-                float rated = Rated(world, m);
-                m.Usage = generated > 0 && rated > 0 ? MathF.Min(1, m.Demand / rated * (charged + demandTotal) / generated) : 0;
+                m.Granted = 0;
+                float rated = input.Rate;
+                m.Usage = generated > 0 && rated > 0 ? MathF.Min(1, m.Demand / rated * load / generated) : 0;
             }
-        }
 
-        _townPower[town] = new(generated, demandTotal, charged, drained, 0, 0);
+            grid.Grants.Remember(i, m);
+        }
     }
 
     /// <summary>
@@ -1732,20 +1911,22 @@ public sealed partial class ProductionSystem
     /// <c>FUN_1402973f0</c>, <b>Verified</b>) zeroes its grant and takes it off its town's frame but leaves its draw, so a switched-off machine gets
     /// 0 and an unattended one (a Well II) stops producing (#962).
     /// </summary>
-    float Satisfaction(World world, Machine m)
-    {
-        float wanted = m.Demand > 0 ? m.Demand : Wanted(world, m);
-        return wanted > 0 ? m.Granted / wanted : 1;
-    }
+    static float Satisfaction(Machine m, float wanted) => wanted > 0 ? m.Granted / wanted : 1;
 
     /// <summary>
     /// The frame's consumers in the order the original sorts them (<c>FUN_140927350</c>): ascending demand, a pseudo consumer before a machine of
     /// equal demand, machines of equal demand by site.
     /// </summary>
-    List<IPowerDraw> ConsumerOrder(List<Machine> consumers, List<PseudoDraw> npc)
+    static List<IPowerDraw> ConsumerOrder(PowerGrid grid)
     {
+        var npc = grid.Draws;
+        var consumers = grid.Consumers;
+        consumers.Clear();
+        foreach (var m in grid.Machines)
+            if (!m.Data.IsGenerator && !m.Data.IsBattery) consumers.Add(m);
+
         consumers.Sort(static (a, b) => a.Demand != b.Demand ? a.Demand.CompareTo(b.Demand) : string.CompareOrdinal(a.Site, b.Site));
-        var order = _shareOrder;
+        var order = grid.Order;
         order.Clear();
         if (npc.Count == 0)
         {
@@ -1753,7 +1934,7 @@ public sealed partial class ProductionSystem
             return order;
         }
 
-        var draws = _npcSort;
+        var draws = grid.SortedDraws;
         draws.Clear();
         draws.AddRange(npc);
         draws.Sort(static (a, b) => a.Demand.CompareTo(b.Demand));
@@ -1820,20 +2001,17 @@ public sealed partial class ProductionSystem
     /// below its capacity (the engine's reading of its switch byte and of a rate that is 0 when full, <b>Observed</b>) takes min(surplus left /
     /// batteries still to come, its rate); the count falls by one for every battery, chargeable or not. Returns the total charged.
     /// </summary>
-    float ChargeFromSurplus(World world, List<Machine> grid, float surplus, int batteries)
+    float ChargeFromSurplus(World world, List<Machine> banks, float surplus)
     {
+        int batteries = banks.Count;
         float charged = 0;
-        foreach (var b in grid)
+        foreach (var b in banks)
         {
-            if (!b.Data.IsBattery) continue;
-            b.Granted = 0;
-            if (b.PowerOn && b.Charge < Capacity(world, b))
-            {
-                float give = MathF.Min(surplus / Math.Max(1, batteries), MathF.Abs(Rated(world, b)));
-                surplus -= give;
-                charged += give;
-                b.Granted = give;
-            }
+            float rate = ChargingRate(b, UpgradeOf(world, b));
+            float give = MathF.Min(surplus / batteries, rate);
+            surplus -= give;
+            charged += give;
+            b.Granted = give;
 
             batteries--;
         }

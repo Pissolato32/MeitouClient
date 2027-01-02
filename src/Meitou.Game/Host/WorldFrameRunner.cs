@@ -114,6 +114,7 @@ sealed class WorldFrameRunner(GameHost host)
         SyncAutoSlowshift();
         FeedFrameClocks();
         UpdateFrameEffects(aspect);
+        Scenarios.GraphicsStudio.UpdateFrame(host);
         host.FactionDyePreview.SyncFrame();
         host.CustomStartPreview.SyncFrame();
     }
@@ -132,13 +133,15 @@ sealed class WorldFrameRunner(GameHost host)
     }
 
     /// <summary>
-    /// The stage and the portraits finished as the world is (a change of the options redraws the portraits).
+    /// The stage and the portraits finished as the world is (a change of the options redraws the portraits). Shared by Vulkan and Metal.
     /// </summary>
-    void SyncPreviewLook()
+    internal void SyncPreviewLook()
     {
         if (host.Gpu.Characters is not { } previews) return;
 
         previews.Look = PreviewLook.Of(host.WorldOptions.Post);
+        if (host.Player is null) return;
+
         previews.SquadPortraitDistanceScale = host.Player.NativeMeitouHud
             && string.Equals(host.Player.HudComposer?.Config?.HudSquadPortraitEdge, "overflow", StringComparison.OrdinalIgnoreCase)
             ? 1.28f : 1f;
@@ -249,6 +252,7 @@ sealed class WorldFrameRunner(GameHost host)
     {
         StepSessionRequests(frameDt);
         host.Transitions.StepSceneLoad();   // a server joined or left in this process swaps its session under a scene load
+        host.Replays.StepFrame();
 
         host.AnimSeconds += frameDt;
         host.AnimClock = true;
@@ -267,8 +271,8 @@ sealed class WorldFrameRunner(GameHost host)
         host.News.Pump();
         host.FeedbackCapture.HandleFeedback();   // a replica sends feedback too, the server's save with it
 
-        // Saves, loads and new games are the host's: a replica has no world of its own to save or swap; its main menu leaves the server.
-        if (host.Replica is null)
+        // Saves, loads and new games are the host's: a replica or replay has no world of its own to save or swap; its main menu leaves it.
+        if (host.Session.HasWorld && host.Replica is null)
         {
             host.Saves.HandleSaves(frameDt);   // a quicksave or quickload asked for by a key, the autosave: between ticks, none in flight
             host.NewGame.HandleNewGame();

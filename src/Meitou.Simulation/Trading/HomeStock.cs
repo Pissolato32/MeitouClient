@@ -28,6 +28,11 @@ sealed record StockBox(Inventory Grid, Fixture? Fixture, MachineData? Data, stri
     }
 
     /// <summary>
+    /// The worn backpack whose contents <see cref="Grid"/> is, for a member's bag (<c>backpack_content</c>); null for any other box.
+    /// </summary>
+    public ItemInstance? Bag { get; init; }
+
+    /// <summary>
     /// Its lock's level; 0 without a lock.
     /// </summary>
     public int LockLevel => Fixture?.Lock?.Level ?? 0;
@@ -59,14 +64,15 @@ sealed record StockBox(Inventory Grid, Fixture? Fixture, MachineData? Data, stri
     }
 
     /// <summary>
-    /// Puts the item in when the container's section takes it (a WEAPON-limited one only weapons, a limited one only its list;
-    /// <see cref="MachineData.TakesByHand"/>; a worn backpack refuses a bag holding items, <see cref="InventoryCommands.FitsInBag"/>) and it fits; a
-    /// stack that fits in part leaves the rest in the item.
+    /// Puts the item in when the container's section takes it (a WEAPON- or ARMOUR-limited one only that type, a listed one only its
+    /// list; <see cref="MachineData.TakesByHand"/>; a worn backpack refuses a bag holding items and what a mod keeps out of it,
+    /// <see cref="InventoryCommands.FitsInBag(ItemInstance, ItemInstance?)"/>) and it fits; a stack that fits in part leaves the rest in the item.
     /// </summary>
     public bool Take(ItemInstance item)
     {
         if (Data?.TakesByHand(item.Record, item.Type) == false) return false;
-        if (Section == "backpack_content" && !InventoryCommands.FitsInBag(item)) return false;
+        if (Fixture is { } fixture && !InventoryCommands.KeptIn(fixture.RecordId, item)) return false;
+        if (Section == "backpack_content" && !InventoryCommands.FitsInBag(item, Bag)) return false;
 
         return Grid.AddTo(Section, item);
     }
@@ -124,12 +130,14 @@ static class HomeStock
     /// Puts the fill's <paramref name="items"/>, each stack as the draw made it, into <paramref name="boxes"/> dearest first by unit value (a sort
     /// over reversed bounds, <c>FUN_140969ff0</c>; ties by record id here, the original's by the items' addresses): the first half of the items
     /// (trunc(count x 0.5), at least the first) each into the best-scoring container that takes it, the rest each into the first that takes it of a
-    /// fresh shuffle. What no container takes is lost. Returns what was placed, each with the quantity that went in.
+    /// fresh shuffle. Without <paramref name="scoring"/> all go in the second way: the first takes no container half full, so what a stock multiplier
+    /// adds to a filled shop would be lost. What no container takes is lost. Returns what was placed, each with the quantity that went in.
     /// </summary>
-    public static List<ItemInstance> Spread(List<StockBox> boxes, IEnumerable<ItemInstance> items, Func<ItemInstance, int> value, ref RandomStream rng)
+    public static List<ItemInstance> Spread(List<StockBox> boxes, IEnumerable<ItemInstance> items, Func<ItemInstance, int> value, ref RandomStream rng,
+        bool scoring = true)
     {
         var ordered = items.OrderByDescending(value).ThenBy(i => i.Record, StringComparer.Ordinal).ToList();
-        int scored = Math.Max((int)(ordered.Count * Half), 1);
+        int scored = scoring ? Math.Max((int)(ordered.Count * Half), 1) : 0;
         var open = new List<StockBox>(boxes);
         var placed = new List<ItemInstance>();
 

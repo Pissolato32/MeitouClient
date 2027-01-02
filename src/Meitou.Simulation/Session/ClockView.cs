@@ -1,6 +1,27 @@
 namespace Meitou.Simulation.Session;
 
 /// <summary>
+/// What runs a server's clock instead of the speed its players ask for (<see cref="ClockMode.Hold"/>).
+/// </summary>
+public enum ClockHold : byte
+{
+    /// <summary>
+    /// Nothing: the players' votes or an admin's forced speed, and any speed of one's own game.
+    /// </summary>
+    None,
+
+    /// <summary>
+    /// The server's operator set the speed, over every vote.
+    /// </summary>
+    Operator,
+
+    /// <summary>
+    /// The server's load keeps the clock under the speed asked for.
+    /// </summary>
+    Load,
+}
+
+/// <summary>
 /// What the host's clocks say besides the game hours the world counts itself (<see cref="World.ClockMode"/>): the speed, the pause, the loading hold,
 /// the speed buttons and the day's shape. An input of the world like <see cref="World.GameHours"/>: not hashed, not saved. The host sets it before
 /// each tick (<see cref="Of"/>) and keeps the same object while nothing in it moves.
@@ -31,6 +52,11 @@ public sealed record ClockMode
     /// The game is held while the zones round the camera load (<see cref="SimulationClock.LoadingHold"/>).
     /// </summary>
     public bool LoadingHold { get; init; }
+
+    /// <summary>
+    /// What runs the clock instead of the votes (<see cref="SimulationClock.Hold"/>).
+    /// </summary>
+    public ClockHold Hold { get; init; }
 
     /// <summary>
     /// The speed buttons' speeds (<see cref="SimulationClock.Speeds"/>).
@@ -80,6 +106,7 @@ public sealed record ClockMode
             LastSpeed = simulation.LastNonZeroSpeed,
             RequestedPause = simulation.RequestedPause,
             LoadingHold = simulation.LoadingHold,
+            Hold = simulation.Hold,
             Speeds = [.. simulation.Speeds],
             Sunrise = clock.Sunrise,
             Sunset = clock.Sunset,
@@ -92,7 +119,7 @@ public sealed record ClockMode
     /// </summary>
     static bool Matches(ClockMode mode, SimulationClock simulation, GameClock clock) =>
         mode.Speed == simulation.Speed && mode.LastSpeed == simulation.LastNonZeroSpeed && mode.RequestedPause == simulation.RequestedPause
-        && mode.LoadingHold == simulation.LoadingHold && mode.Speeds.SequenceEqual(simulation.Speeds)
+        && mode.LoadingHold == simulation.LoadingHold && mode.Hold == simulation.Hold && mode.Speeds.SequenceEqual(simulation.Speeds)
         && mode.Sunrise == clock.Sunrise && mode.Sunset == clock.Sunset && mode.DaysPerYear == clock.DaysPerYear;
 }
 
@@ -125,7 +152,9 @@ public sealed record ClockView
 
     /// <summary>
     /// What each present seat of a shared game asks of the clock (<see cref="Player.PlayerSeat.TimeRequest"/>), in seat order: what the speed buttons
-    /// count and the pause banner names (docs/replication.md "Replica session"). Empty in a game of one's own; the same list while unchanged.
+    /// count and the pause banner names (docs/replication.md "Replica session"). On a server that hides who votes
+    /// (<see cref="Player.PlayerRoster.ClockVotersHidden"/>) a vote does not say whose it is (<see cref="ClockVote.HiddenSeat"/>);
+    /// <see cref="Player.SeatView.ClockVotes"/> has those the viewer is told. Empty in a game of one's own; the same list while unchanged.
     /// </summary>
     public IReadOnlyList<ClockVote> Votes { get; init; } = [];
 
@@ -185,11 +214,16 @@ public sealed record ClockView
 /// <summary>
 /// A seat's ask of the clock as a snapshot shows it (<see cref="ClockView.Votes"/>).
 /// </summary>
-/// <param name="Seat">The seat's number (<see cref="Player.PlayerSeat.Id"/>).</param>
+/// <param name="Seat">The seat's number (<see cref="Player.PlayerSeat.Id"/>); <see cref="HiddenSeat"/> when the server hides whose vote it is.</param>
 /// <param name="Paused">It holds the pause.</param>
 /// <param name="Speed">The speed it asks for, kept while it holds the pause.</param>
 public readonly record struct ClockVote(int Seat, bool Paused, double Speed)
 {
+    /// <summary>
+    /// The <see cref="Seat"/> of a vote whose voter the server hides.
+    /// </summary>
+    public const int HiddenSeat = -1;
+
     /// <summary>
     /// The name its player joined with (<see cref="Player.PlayerSeat.PlayerName"/>; null: none).
     /// </summary>
@@ -204,4 +238,10 @@ public readonly record struct ClockVote(int Seat, bool Paused, double Speed)
     /// How the seat is named to players (<see cref="Player.PlayerSeat.NameOf"/>).
     /// </summary>
     public string Name => Player.PlayerSeat.NameOf(PlayerName, Seat);
+
+    /// <summary>
+    /// The vote as every player is told it on a server that hides who votes: without its voter, unless it is an admin's word on the clock (a
+    /// forced speed or a pause), which names the admin.
+    /// </summary>
+    internal ClockVote ShownToAll => Forced || Paused ? this : new(HiddenSeat, Paused, Speed);
 }

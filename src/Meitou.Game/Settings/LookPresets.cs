@@ -60,7 +60,7 @@ sealed class LookPresets(SettingsMenu menu)
     /// <summary>
     /// The look choice's hint.
     /// </summary>
-    internal const string LookHint = "The game as it ships, or Meitou; either with a look preset.";
+    internal const string LookHint = "Switch between vanilla Kenshi visuals and Meitou's look, with optional look presets.";
 
     /// <summary>
     /// The Faithful / Meitou switches whose reading stays put when set (Indirect light without ray queries); the all switch ignores them.
@@ -361,7 +361,7 @@ sealed class LookPresets(SettingsMenu menu)
         if (WorldFrame.ChoiceSliders.Contains(label)) return "Choice";
 
         bool S(string prefix) => label.StartsWith(prefix, StringComparison.Ordinal);
-        if (S("Ambient") || S("Night ambient") || S("Light shafts") || S("Planetshine")
+        if (label == WorldFrame.SunStrengthSlider || S("Ambient") || S("Night ambient") || S("Light shafts") || S("Planetshine")
             || label == WorldFrame.GiBounceIntensitySlider || label == WorldFrame.GiBounceSaturationSlider)
             return "Light";
 
@@ -369,7 +369,8 @@ sealed class LookPresets(SettingsMenu menu)
             || label == WorldFrame.SunSizeSlider || WorldFrame.HighCloudSliders.Contains(label))
             return "Sky";
 
-        if (S("Tone map") || S("Hybrid") || S("Grading") || S("Night grading") || S("Adaptive exposure") || S("Bloom") || S("Depth of field") || S("Vignette")
+        if (label == WorldFrame.ExposureSlider || S("Tone map") || S("Hybrid") || S("Custom curve") || S("Grading") || S("Night grading")
+            || S("Adaptive exposure") || S("Bloom") || S("Depth of field") || S("Vignette")
             || S("Film grain") || S("Letterbox")) return "Colour";
 
         if (label.Contains("clarity", StringComparison.Ordinal) || label.Contains("see-through", StringComparison.Ordinal)
@@ -392,10 +393,17 @@ sealed class LookPresets(SettingsMenu menu)
     }
 
     /// <summary>
-    /// Whether a switch or slider is part of the look (presets set it); a quality tier's setting on a look tab is not (light shafts quality, the
-    /// indirect light: the tier sets it under the Meitou look, Faithful turns it off).
+    /// Whether a switch or slider is part of the look (presets set it): one with a look role, or one no tier sets that the look holds
+    /// (<see cref="QualityTiers.HeldByLook"/>).
     /// </summary>
-    internal static bool IsLook(string label, bool toggle) => SettingsMenu.GraphicsSection(label, toggle) != "Hidden"
+    internal static bool IsLook(string label, bool toggle) =>
+        HasLookRole(label, toggle) || QualityTiers.HeldByLook.Contains(toggle ? SettingsMenu.SwitchKey(label) : label);
+
+    /// <summary>
+    /// Whether a switch or slider has one of the <see cref="LookRoles"/>; a quality tier's setting on a look tab does not count (light shafts
+    /// quality, the indirect light: the tier sets it under the Meitou look, Faithful turns it off).
+    /// </summary>
+    static bool HasLookRole(string label, bool toggle) => SettingsMenu.GraphicsSection(label, toggle) != "Hidden"
         && LookRoles.Contains(Role(label, toggle))
         && (toggle ? !QualityTiers.PresetToggles.Any(p => p.Label == label) : !QualityTiers.PresetSliders.Any(p => p.Label == label));
 
@@ -443,7 +451,7 @@ sealed class LookPresets(SettingsMenu menu)
         "Far impostors" or "Foliage levels" or "Character levels" or "Weather particles" or "Shadows"
             or "People in closed buildings" => "Faster with Meitou",
         _ when label == WorldFrame.ParticleSliders[0] || label == WorldFrame.ParticleSliders[1] => "Low impact",
-        _ when IsLook(label, false) || IsLook(label, true) => "No impact",
+        _ when HasLookRole(label, false) || HasLookRole(label, true) => "No impact",
         _ => null,
     };
 
@@ -457,11 +465,11 @@ sealed class LookPresets(SettingsMenu menu)
     static readonly string[] ChoiceOrder = [WorldFrame.GiChoice, WorldFrame.OcclusionChoice, WorldFrame.SunShadowsChoice];
 
     /// <summary>
-    /// The look switches (Meitou features with a look key) with their keys and Meitou defaults.
+    /// The look switches (the Meitou features and the plain on / off parts of one, such as the hair highlights) with their keys and Meitou defaults.
     /// </summary>
     IEnumerable<(string Key, Toggle Toggle, bool Default)> LookToggles() =>
         menu.Values.Toggles.Select((t, i) => (SettingsMenu.SwitchKey(t.Label), t, menu.ToggleDefaults[i]))
-            .Where(x => x.t.Remaster && IsLook(x.t.Label, true));
+            .Where(x => IsLook(x.t.Label, true));
 
     /// <summary>
     /// The look sliders (outside Display and Advanced) with their keys and Meitou defaults.
@@ -614,8 +622,7 @@ sealed class LookPresets(SettingsMenu menu)
 
         foreach (var (key, toggle, meitou) in LookToggles())
         {
-            bool on = LookOn(look, key, meitou) && !CutAtLow(toggle.Label);
-            if (toggle.Get() != on) toggle.Set(on);
+            SetLookSwitch(toggle, LookOn(look, key, meitou) && !CutAtLow(toggle.Label));
         }
 
         foreach (var (key, slider, meitou) in LookSliders())
@@ -624,6 +631,18 @@ sealed class LookPresets(SettingsMenu menu)
         }
         if (look.Faithful) SetFaithfulChoices(look);
         if (!ReferenceEquals(look, FaithfulOwn)) menu.LookMods.Apply(look.Mods);
+    }
+
+    /// <summary>
+    /// Turns a look switch on or off, if it is not so already, as its row does: the tier's distances measured from its side go with it
+    /// (<see cref="QualityTiers.KeepTier"/>), but while the look's side changes, which sets them itself (<see cref="SwitchLook"/>).
+    /// </summary>
+    void SetLookSwitch(Toggle toggle, bool on)
+    {
+        if (toggle.Get() == on) return;
+
+        if (menu.Tiers.TierOverride is null) menu.Tiers.KeepTier(toggle.Label, () => toggle.Set(on));
+        else toggle.Set(on);
     }
 
     /// <summary>
@@ -651,8 +670,7 @@ sealed class LookPresets(SettingsMenu menu)
         {
             if (k == key)
             {
-                bool on = BaseToggle(k, meitou) && !CutAtLow(toggle.Label);
-                if (toggle.Get() != on) toggle.Set(on);
+                SetLookSwitch(toggle, BaseToggle(k, meitou) && !CutAtLow(toggle.Label));
             }
         }
 

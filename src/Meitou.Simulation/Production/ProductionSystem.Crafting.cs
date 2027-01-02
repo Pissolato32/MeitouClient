@@ -91,22 +91,24 @@ public sealed partial class ProductionSystem
     /// <summary>
     /// The recipe of a bench option on the machine.
     /// </summary>
-    CraftRecipe RecipeOf(Machine m, CraftOption option) => m.Data.Craft!.Recipe(_db, _constants, option, m.Data.Inputs);
+    CraftRecipe RecipeOf(Machine m, CraftOption option) => m.Data.Craft!.Recipe(_db, _constants, option, m.Data.CraftConsumes);
 
     /// <summary>
-    /// The research of the human faction that owns the machine's building, the first's for a machine of none: what its crafts are unlocked by.
+    /// The research of the human faction that owns the machine's building, the first's for a machine of none.
     /// </summary>
     ResearchState BenchOwnerResearch(World world, Machine m) => world.Players.ResearchOf(Site(world, m)?.Owner ?? -1);
 
     /// <summary>
     /// Queues a craft (its count, up to <see cref="MaxCraftQueue"/>) when the bench offers it and the player can craft it, and binds the sections to
-    /// the first job.
+    /// the first job. The research of the faction that orders it counts, which its ITEMS list is made by (<see cref="CraftsView(World, PlayerFaction)"/>),
+    /// so an ally's bench makes what is listed there (#4163); its owner's counts too.
     /// </summary>
     void QueueCraft(World world, QueueCraft order)
     {
         if (world.Machines.Find(order.Site) is not { Craft: { } state, Data.Craft: { } bench } m) return;
-        var research = BenchOwnerResearch(world, m);
-        if (bench.Options.FirstOrDefault(o => o.Key == order.Option) is not { } option || !CanCraft(research, bench, option)) return;
+        if (bench.Options.FirstOrDefault(o => o.Key == order.Option) is not { } option) return;
+        if (!(world.Players.SeatOf(order) is { } seat && CanCraft(seat.Faction.Research, bench, option))
+            && !CanCraft(BenchOwnerResearch(world, m), bench, option)) return;
 
         int add = order.RowsToAdd(state.Queue.Count);
         if (add <= 0) return;
@@ -136,11 +138,11 @@ public sealed partial class ProductionSystem
     /// </summary>
     void AdjustBill(World world, AdjustCraftBill order)
     {
-        if (order.Delta is not (-1 or 1) || world.Machines.Find(order.Site)?.Craft is not { } state
+        if (!order.HasValidDelta || world.Machines.Find(order.Site)?.Craft is not { } state
             || state.Queue.Find(job => job.Bill?.Id == order.BillId)?.Bill is not { } bill) return;
 
         var settings = bill.Settings;
-        int quantity = (int)Math.Clamp((long)(settings.StockTarget ?? settings.Remaining) + order.Delta, 0, int.MaxValue);
+        int quantity = AdjustCraftBill.AdjustQuantity(settings.StockTarget ?? settings.Remaining, order.Delta);
         settings = settings.StockTarget.HasValue ? settings with { StockTarget = quantity } : settings with { Remaining = quantity };
         EditBill(world, new(order.Site, order.BillId, settings) { Tick = order.Tick });
     }
@@ -171,23 +173,56 @@ public sealed partial class ProductionSystem
         {
             var craft = machine.Craft!;
             craft.BillStock = stock.Totals;
+            craft.GradedBillStock = stock.GradedTotals;
 
             var before = craft.NextCraft;
             bool latchChanged = false;
             foreach (var job in craft.Queue)
             {
-                if (job.Bill is not { } bill) continue;
-
-                var updated = bill.WithStock(craft.BillStock.GetValueOrDefault(job.Option.Item));
-                if (updated == bill) continue;
-
-                job.Bill = updated;
-                latchChanged = true;
+                if (job.UpdateStock(stock)) latchChanged = true;
             }
 
+            if (!latchChanged) continue;
+
             if (craft.NextCraft is { } next && next != before) Bind(world, machine, craft, next);
-            if (latchChanged) world.Machines.Touch();
+            world.Machines.Touch();
         }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="cold"/> keeps <paramref name="item"/>, which a stock bill of its <paramref name="bench"/> makes, because no storage
+    /// in the <paramref name="reach"/> of its job there takes it (<see cref="TakeToPack"/> put it in the bag for good).
+    /// </summary>
+    internal bool KeepsMade(World world, CharacterCold cold, Machine bench, ItemInstance item, Player.HaulReach? reach) =>
+        bench.Craft is { } craft && StocksItem(craft, item.Record) && Site(world, bench.Site) is { } site
+            && StorageFor(world, site, item, cold, reach: reach) is null;
+
+    /// <summary>
+    /// Whether <paramref name="m"/> works with <paramref name="record"/> now: an input of it, at a crafting bench of the craft it is on.
+    /// </summary>
+    internal static bool UsesUp(Machine m, string record)
+    {
+        if (m.Craft is { NextCraft: null }) return false;
+
+        foreach (var input in m.Inputs)
+        {
+            if (input.Takes(record)) return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether a bill of <paramref name="craft"/> keeps a stock of <paramref name="record"/>.
+    /// </summary>
+    static bool StocksItem(CraftState craft, string record)
+    {
+        foreach (var job in craft.Queue)
+        {
+            if (job.Option.Item == record && job.Bill?.Settings.StockTarget is not null) return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -439,7 +474,7 @@ public sealed partial class ProductionSystem
         if (job.Critical == 2)
         {
             float chance = CraftBench.CriticalChance(Math.Max(0, skill), m.Data.Stat, job.Option.Level);
-            float roll = Rng.Float(Rng.Hash(world.Seed, Rng.StableHash(m.Site), RngPurpose.Craft, (ulong)(uint)state.Rolls++));
+            float roll = Rng.Float(Rng.Hash(world.RollSeed, Rng.StableHash(m.Site), RngPurpose.Craft, (ulong)(uint)state.Rolls++));
             job.Critical = (byte)(roll < chance ? 1 : 0);
         }
 
@@ -552,8 +587,7 @@ public sealed partial class ProductionSystem
         ItemCreatedObservers.Report(world, ItemCreatedKind.Crafted, made, m.Smith);
         made.Section = "out";
 
-        bool Fits(ItemInstance item) => item.Record == made.Record && item.Quality == made.Quality
-            && item.MaterialId == made.MaterialId && item.Quantity < item.StackLimit;
+        bool Fits(ItemInstance item) => Inventory.SameStack(item, made) && item.Quality == made.Quality && item.Quantity < item.StackLimit;
 
         if (state.Done.Find(Fits) is { } stack) stack.Quantity++;
         else state.Done.Add(made);
@@ -568,10 +602,7 @@ public sealed partial class ProductionSystem
     {
         foreach (var machine in world.Machines.CraftStations)
         {
-            foreach (var job in machine.Craft!.Queue)
-            {
-                if (job.Option.Item == item && job.Bill?.Settings.StockTarget is not null) return true;
-            }
+            if (StocksItem(machine.Craft!, item)) return true;
         }
 
         return false;
@@ -646,13 +677,13 @@ public sealed partial class ProductionSystem
     public IReadOnlyList<CraftStationView> CraftStationsView(World world) => CraftStationsView(world, world.Players.Factions[0]);
 
     /// <summary>
-    /// <see cref="CraftStationsView(World)"/> for <paramref name="faction"/>: its own stations and its allies'.
+    /// <see cref="CraftStationsView(World)"/> for <paramref name="faction"/>: the stations it may order crafts at (<see cref="MayCraftAt(World, PlayerFaction, string)"/>).
     /// </summary>
     public IReadOnlyList<CraftStationView> CraftStationsView(World world, PlayerFaction faction) => CraftStations.Of(world, faction);
 
     /// <summary>
     /// The site of a crafting machine's station while it stands: null for a machine whose site is gone and for a town building's that is destroyed.
-    /// Which faction lists it (the site's owner's, its allies', every one for a site marked for public use, <see cref="BuildSite.PublicUse"/>) is
+    /// Which faction lists it (<see cref="MayCraftAt(World, PlayerFaction, int, Data.Gameplay.AccessTier, int)"/>) is
     /// <see cref="CraftStationViews"/>'s to say.
     /// </summary>
     BuildSite? StandingStation(World world, Machine m)
@@ -704,6 +735,24 @@ public sealed partial class ProductionSystem
     /// whose machines the faction's windows list.
     /// </summary>
     internal bool IsFriendlyOwner(World world, PlayerFaction faction, int owner) => PlayerOrAlly(world, faction, owner);
+
+    /// <summary>
+    /// Whether <paramref name="faction"/> may order crafts at a bench of faction <paramref name="owner"/> whose use is open to
+    /// <paramref name="tier"/> and that is leased to faction <paramref name="tenant"/> (-1: to none): where it may use the site
+    /// (<see cref="PlayerRoster.MayUseSite(int, int, Data.Gameplay.AccessTier, int)"/>), and an NPC ally's, which has no access to set. The one
+    /// test for the stations its Craft tab lists and the orders a server takes; never ask the owner or the access alone for either.
+    /// </summary>
+    internal bool MayCraftAt(World world, PlayerFaction faction, int owner, Data.Gameplay.AccessTier tier, int tenant) =>
+        world.Players.MayUseSite(faction.Index, owner, tier, tenant)
+            || tenant < 0 && !world.Players.IsPlayed(owner) && IsFriendlyOwner(world, faction, owner);
+
+    /// <summary>
+    /// <see cref="MayCraftAt(World, PlayerFaction, int, Data.Gameplay.AccessTier, int)"/> for the bench of site <paramref name="site"/>, a town
+    /// building's included; false for none.
+    /// </summary>
+    internal bool MayCraftAt(World world, PlayerFaction faction, string site) =>
+        Site(world, site) is { } found
+            && MayCraftAt(world, faction, found.Owner, found.UseAccess, world.Players.InnRentals.TenantOfSite(found.Id));
 
     /// <summary>
     /// Every option of a crafting machine's bench with its recipe, whether it can be queued now and whether the ITEMS list shows it
@@ -814,12 +863,16 @@ public sealed partial class ProductionSystem
     }
 
     /// <summary>
-    /// A queued craft read from a save (dropped when the bench no longer offers it).
+    /// A queued craft read from a save (dropped when the bench no longer offers it). <paramref name="extra"/> is the save's
+    /// <c>currentExtraData</c>: it picks a weapon's model; for any other craft it names the item's material, or nothing in a save Meitou wrote,
+    /// and picks nothing.
     /// </summary>
-    internal void RestoreCraft(Machine m, string item, string? model, float progress, byte critical, CraftBill? bill = null)
+    internal void RestoreCraft(Machine m, string item, string? extra, float progress, byte critical, CraftBill? bill = null)
     {
-        string key = model is null ? item : item + "|" + model;
-        if (m.Craft is not { } state || m.Data.Craft?.Options.FirstOrDefault(o => o.Key == key) is not { } option) return;
+        bool Queued(CraftOption o) => o.Item == item && (o.Kind != CraftKind.Weapon || o.Model == extra);
+
+        if (m.Craft is not { } state || m.Data.Craft?.Options.FirstOrDefault(Queued) is not { } option) return;
+
         bool firstActive = state.NextCraft is null;
         var restored = new CraftJob(RecipeOf(m, option))
         {
@@ -844,10 +897,11 @@ public sealed partial class ProductionSystem
 
     /// <summary>
     /// The finished item <paramref name="take"/> names (at most its count, 0: all) taken from a bench's output into a character's inventory, its bag
-    /// first with <paramref name="bagFirst"/> (what does not fit stays, <see cref="PostNoRoom"/> when nothing fits). The units taken get
+    /// first with <paramref name="bagFirst"/>, or on its back when it is a weapon too wide for the grids (<see cref="PutOnBack"/>; what does not fit
+    /// stays, <see cref="PostNoRoom"/> when nothing fits). The units taken get
     /// <paramref name="mark"/> when it is a theft (<see cref="CaughtTaking"/>).
     /// </summary>
-    static void TakeCrafted(World world, CraftState state, CharacterCold cold, TakeFromMachine take, StolenMark mark, bool bagFirst)
+    void TakeCrafted(World world, CraftState state, CharacterCold cold, TakeFromMachine take, StolenMark mark, bool bagFirst)
     {
         var root = cold.Inventory!;
         bool mainShut = InventoryCommands.MainClosed(cold);
@@ -862,6 +916,7 @@ public sealed partial class ProductionSystem
             var unit = item.WithQuantity(take.Count);
             unit.Mark = taken;
             int placed = Placed(root, unit, bagFirst, mainShut);
+            if (placed == 0 && PutOnBack(cold, root, unit)) placed = 1;
             item.Quantity -= placed;
             if (placed == 0) PostNoRoom(world, cold, item);
             world.Machines.Touch();
@@ -872,6 +927,7 @@ public sealed partial class ProductionSystem
         state.Done.RemoveAt(index);
         item.Mark = taken;
         int moved = Placed(root, item, bagFirst, mainShut);
+        if (moved == 0 && PutOnBack(cold, root, item)) moved = units;
         if (moved == 0) PostNoRoom(world, cold, item);
         if (moved < units && item.Quantity > 0)
         {

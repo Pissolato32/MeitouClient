@@ -122,6 +122,23 @@ sealed class SquadPanel(PlayerInterface player)
     }
 
     /// <summary>
+    /// The players of <paramref name="factionIndex"/> that <see cref="WorldSnapshot.Players"/> does not list: bound to it in the save, but not online
+    /// since the server loaded the world, so they have no seat yet.
+    /// </summary>
+    internal static int UnseatedMembersOf(WorldSnapshot snapshot, int factionIndex)
+    {
+        int seated = snapshot.Players.Count(seat => seat.Seat > 0 && seat.Faction == factionIndex);
+        return Math.Max(0, HumanMembersOf(snapshot, factionIndex) - seated);
+    }
+
+    /// <summary>
+    /// Every player of <paramref name="factionIndex"/>: the seated ones, away or not and the host's included, and those without a seat yet
+    /// (<see cref="UnseatedMembersOf"/>).
+    /// </summary>
+    internal static int PlayersOf(WorldSnapshot snapshot, int factionIndex) =>
+        snapshot.Players.Count(seat => seat.Faction == factionIndex) + UnseatedMembersOf(snapshot, factionIndex);
+
+    /// <summary>
     /// The most squads a player faction may create in <paramref name="snapshot"/>.
     /// </summary>
     internal int MaxSquadsCap(WorldSnapshot snapshot)
@@ -136,7 +153,7 @@ sealed class SquadPanel(PlayerInterface player)
 
     /// <summary>
     /// The most members one player squad may hold, as the squads screens show it
-    /// (<see cref="SquadManagement.SquadSizeCap(ServerScaling?, PlayerMode, int)"/>): on a Co-op server
+    /// (<see cref="SquadManagement.SquadSizeCap(ServerScaling?, PlayerMode, int)"/>): on a server in Clans or Co-op mode
     /// <see cref="ServerScaling.CoopMaxSquadSize"/>, else the world's <c>max squad size</c>.
     /// </summary>
     internal int SquadSizeCap(WorldSnapshot snapshot)
@@ -635,7 +652,7 @@ sealed class SquadPanel(PlayerInterface player)
         if (shared)
         {
             question += "\n\n" + Loc.Tr("The character leaves for good with everything it carries and becomes an NPC. To take your characters "
-                + "out of this faction, use Leave faction on the Clan tab instead.");
+                + "out of this faction, use Leave faction on the Members tab instead.");
         }
 
         player.Confirm("Dismiss character", question,

@@ -1,4 +1,3 @@
-using Meitou.Data.Textures;
 using Meitou.Game.Rendering.Gpu;
 using Meitou.Game.Rendering.Gpu.Core;
 using InternalFormat = Meitou.Game.Rendering.Gpu.InternalFormat;
@@ -19,9 +18,7 @@ public static unsafe class FramebufferCapture
     public static void SavePng(GpuContext ctx, GpuTexture target, string path, int w, int h, bool topDown = false)
     {
         var picture = ReadPicture(ctx, target, w, h, topDown);
-        var dir = Path.GetDirectoryName(Path.GetFullPath(path));
-        if (dir is not null) Directory.CreateDirectory(dir);
-        PngWriter.Write(path, w, h, picture);
+        Host.GameScreenshots.WritePng(path, w, h, picture);
     }
 
     /// <summary>
@@ -84,7 +81,7 @@ public static unsafe class FramebufferCapture
     /// <summary>
     /// Converts half-float RGBA channels (HDR backbuffer values in gamma 2.2 space) to clamped 8-bit UNORM. NaN and negative values clamp to 0.
     /// </summary>
-    static byte[] ConvertHalfRgba(ReadOnlySpan<Half> src)
+    internal static byte[] ConvertHalfRgba(ReadOnlySpan<Half> src)
     {
         var dst = new byte[src.Length];
         for (int i = 0; i < src.Length; i++)

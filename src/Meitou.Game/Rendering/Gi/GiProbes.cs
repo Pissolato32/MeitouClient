@@ -443,11 +443,9 @@ internal sealed unsafe class GiProbes : IDisposable
         ]);
         _invalidatePipeline = _ctx.Pipelines.Get(new ComputePipelineDesc(_invalidateProgram, "gi probe invalidate"));
         Variant(Rays, false, false);
-        int rows = Grids * Columns * Layers;
-        _irradiance = ctx.CreateTexture(new TextureDesc(InternalFormat.Rgba16F, Columns * (IrradianceTexels + 2), rows * (IrradianceTexels + 2),
-            Use: TextureUse.Storage | TextureUse.Sampled | TextureUse.TransferDst | TextureUse.TransferSrc, Name: "gi probe irradiance"));
-        _distance = ctx.CreateTexture(new TextureDesc(InternalFormat.Rg16F, Columns * (DistanceTexels + 2), rows * (DistanceTexels + 2),
-            Use: TextureUse.Storage | TextureUse.Sampled | TextureUse.TransferDst, Name: "gi probe distance"));
+
+        _irradiance = CreateAtlas(InternalFormat.Rgba16F, IrradianceTexels, "gi probe irradiance", TextureUse.TransferSrc);
+        _distance = CreateAtlas(InternalFormat.Rg16F, DistanceTexels, "gi probe distance");
 
         // One per frame slot: the CPU writes the base heights of the frame being recorded while the one before may still read its own.
         _bases = new GpuTexture[_ctx.Device.Frames.Count];
@@ -458,20 +456,42 @@ internal sealed unsafe class GiProbes : IDisposable
         }
 
         _rays = DeviceBuffer.Create(_ctx, (ulong)GridProbes * MaxRays * 16, BufferUse.Storage, "gi probe rays");
-        _state = DeviceBuffer.Create(_ctx, (ulong)GridProbes * 16, BufferUse.Storage | BufferUse.TransferDst, "gi probe state");
+        _state = CreateClearedProbeBuffer("gi probe state");
+
         _lists = new BufferAllocation[_ctx.Device.Frames.Count];
         const BufferUsageFlags listUse = BufferUsageFlags.StorageBufferBit;
         for (int i = 0; i < _lists.Length; i++)
             _lists[i] = _ctx.Device.Allocator.CreateBuffer((ulong)GridProbes * 4, listUse, MemoryKind.Upload, "gi probe list");
+    }
 
-        // Every probe starts invalid (alpha 0: no surface reads it, no bounce sees it) and unplaced (state w 0: its first blend starts over).
-        var cmd = ctx.Device.BeginImmediate();
-        ctx.Device.Vk.CmdFillBuffer(cmd, ctx.Device.BufferAt(_state.Handle.Index), 0, _state.Size, 0);
+    /// <summary>
+    /// Clears a new atlas before the first trace. Zero irradiance alpha keeps surfaces and bounces from reading an unplaced probe.
+    /// </summary>
+    GpuTexture CreateAtlas(InternalFormat format, int texels, string name, TextureUse extra = default)
+    {
+        int side = texels + 2;
+        int rows = Grids * Columns * Layers;
+        var use = TextureUse.Storage | TextureUse.Sampled | TextureUse.TransferDst | extra;
+
+        // Keep the transition to GENERAL and the clear on the same list. An immediate clear would run before the frame submits the transition.
+        var cmd = _ctx.Frame.PreFrame;
+        var atlas = cmd.CreateTexture(new TextureDesc(format, Columns * side, rows * side, Use: use, Name: name));
         var clear = new ClearColorValue(0f, 0f, 0f, 0f);
         var range = new ImageSubresourceRange(ImageAspectFlags.ColorBit, 0, 1, 0, 1);
-        ctx.Device.Vk.CmdClearColorImage(cmd, ctx.Device.NativeImage(_irradiance), ImageLayout.General, &clear, 1, &range);
-        ctx.Device.Vk.CmdClearColorImage(cmd, ctx.Device.NativeImage(_distance), ImageLayout.General, &clear, 1, &range);
-        ctx.Device.EndImmediate(cmd);
+        _ctx.Device.Vk.CmdClearColorImage(cmd.Handle, _ctx.Device.NativeImage(atlas), ImageLayout.General, &clear, 1, &range);
+
+        return atlas;
+    }
+
+    /// <summary>
+    /// One zeroed vec4 per probe. State starts unplaced (w = 0 resets the first blend) and relocation starts at the grid position.
+    /// </summary>
+    DeviceBuffer CreateClearedProbeBuffer(string name)
+    {
+        var buffer = DeviceBuffer.Create(_ctx, (ulong)GridProbes * 16, BufferUse.Storage | BufferUse.TransferDst, name);
+        _ctx.Frame.PreFrame.FillBuffer(buffer.Handle, 0, buffer.Size, 0);
+
+        return buffer;
     }
 
     #endregion
@@ -490,11 +510,19 @@ internal sealed unsafe class GiProbes : IDisposable
         if (hide) _fogCache.Update(fog!, eye, scrolled, _grid, _baseHeights, c => (Grid[c].Spacing, Grid[c].SpacingY));
         else _fogCache.Invalidate();
 
+        int hiddenPeriod = hide && !LightingFast ? HiddenPeriod : 0;
+        int farPeriod = LightingFast ? 1 : FarPeriod;
         var list = new Span<uint>((void*)_lists![_slot].Mapped, GridProbes);
         Span<float> offsets = [_grid[1].X, _grid[1].Y, _grid[3].X, _grid[3].Y, _room[1].X, _room[1].Y];
-        Listed = GiFogHide.List(list, phases, phase, (uint)(Updates / phases), hide ? HiddenPeriod : 0, FarPeriod, _fogCache.HiddenLayers,
+        Listed = GiFogHide.List(list, phases, phase, (uint)(Updates / phases), hiddenPeriod, farPeriod, _fogCache.HiddenLayers,
             _roomPlaced ? offsets : offsets[..(Cascades * 2)]);
     }
+
+    /// <summary>
+    /// Logical specialization key for <see cref="Variant"/> trace shaders so executable metrics and diffs keep relocation and cloud variants apart.
+    /// </summary>
+    internal static string ProbeTraceSpecialization(bool relocate, bool clouds) =>
+        $"relocate={(relocate ? 1 : 0)},clouds={(clouds ? 1 : 0)}";
 
     /// <summary>
     /// The trace and blend for <paramref name="rays"/> rays a probe (the workgroup size), from the relocated places (<paramref name="relocate"/>)
@@ -515,7 +543,8 @@ internal sealed unsafe class GiProbes : IDisposable
             (13, DescriptorType.StorageBuffer), (14, DescriptorType.StorageBuffer), (18, DescriptorType.CombinedImageSampler),
             .. clouds ? new (uint, DescriptorType)[] { (15, DescriptorType.CombinedImageSampler), (16, DescriptorType.CombinedImageSampler) } : [],
         ];
-        var trace = _ctx.Shaders.Compute(GiShaders.ProbeTrace(rays, relocate, clouds), "gi probe trace " + rays, set0, GpuSetLayout.Bindless);
+        var trace = _ctx.Shaders.Compute(GiShaders.ProbeTrace(rays, relocate, clouds), "gi probe trace " + rays, set0, 0u,
+            ProbeTraceSpecialization(relocate, clouds), GpuSetLayout.Bindless);
         var blend = _ctx.Shaders.Compute(GiShaders.ProbeBlend(rays), "gi probe blend " + rays,
         [
             (0, DescriptorType.StorageBuffer), (1, DescriptorType.StorageBuffer), (2, DescriptorType.UniformBuffer),
@@ -527,29 +556,78 @@ internal sealed unsafe class GiProbes : IDisposable
     }
 
     /// <summary>
-    /// Tracks sudden sun/hour jumps and fast time acceleration from <paramref name="sunLight"/> and <paramref name="lightDir"/>, returning the
-    /// per-frame hysteresis to use (normal <paramref name="baseHysteresis"/> when still or at 1x speed, lower during jumps/fast-forward) and setting
-    /// <paramref name="fast"/> when caches should trace every frame.
+    /// Tracks sudden sun/sky/lamp jumps and fast time acceleration across frames for <see cref="GiProbes"/> and <c>MetalProbeGi</c>: adapts probe
+    /// per-update hysteresis, wakes sleeping/far probes during fast transitions, and signals when the radiance cache should drop stale history.
     /// </summary>
-    internal static float AdaptiveHysteresis(float baseHysteresis, int phases, Vector3 sunLight, Vector3 lightDir, ref Vector3 lastSun,
-        ref Vector3 lastDir, ref int fastFrames, out bool fast)
+    internal struct LightingTracker
     {
-        bool had = lastDir.LengthSquared() > 0.5f;
-        float sunScale = MathF.Max(MathF.Max(sunLight.Length(), lastSun.Length()), 0.1f);
-        float sunStep = had ? Vector3.Distance(sunLight, lastSun) / sunScale : 0f;
-        float dirStep = had ? 1f - MathF.Max(Vector3.Dot(lightDir, lastDir), 0f) : 0f;
-        (lastSun, lastDir) = (sunLight, lightDir);
+        /// <summary>
+        /// Last frame's sun light, light direction and environment ambient factor.
+        /// </summary>
+        Vector3 _lastSun, _lastDir;
 
-        if (sunStep > 0.05f || dirStep > 0.002f) fastFrames = Math.Max(fastFrames, phases * 3);
-        if (fastFrames > 0)
+        /// <summary>
+        /// See <see cref="_lastSun"/>.
+        /// </summary>
+        float _lastEnv;
+
+        /// <summary>
+        /// Remaining fast-converge frames after a jump, and remaining frames of the initial fresh probe round.
+        /// </summary>
+        int _fastFrames, _probeResetFrames;
+
+        /// <summary>
+        /// Advances tracking for this frame's <paramref name="sunLight"/>, <paramref name="lightDir"/> (w = ambient environment factor) and optional
+        /// <paramref name="lampsChanged"/> signal, returning the per-update probe hysteresis and setting <paramref name="fast"/> (probes wake at full
+        /// cadence and radiance cache traces every frame) and <paramref name="resetCache"/> (radiance cache drops stale cells on the jump frame and
+        /// again once a full probe round completes).
+        /// </summary>
+        public float Step(float baseHysteresis, int phases, Vector3 sunLight, Vector4 lightDir, out bool fast, out bool resetCache,
+            bool lampsChanged = false)
         {
-            fastFrames--;
-            fast = true;
-            return MathF.Min(baseHysteresis, 0.55f);
-        }
+            var dir = new Vector3(lightDir.X, lightDir.Y, lightDir.Z);
+            float env = lightDir.W;
+            bool had = _lastDir.LengthSquared() > 0.5f;
+            float sunScale = MathF.Max(MathF.Max(sunLight.Length(), _lastSun.Length()), 0.02f);
+            float sunStep = had ? Vector3.Distance(sunLight, _lastSun) / sunScale : 0f;
+            float dirStep = had ? 1f - MathF.Max(Vector3.Dot(dir, _lastDir), 0f) : 0f;
+            float envScale = MathF.Max(MathF.Max(env, _lastEnv), 0.05f);
+            float envStep = had ? MathF.Abs(env - _lastEnv) / envScale : 0f;
+            (_lastSun, _lastDir, _lastEnv) = (sunLight, dir, env);
 
-        fast = sunStep > 0.003f || dirStep > 0.00004f;
-        return fast ? MathF.Min(baseHysteresis, 0.88f) : baseHysteresis;
+            bool jump = sunStep > 0.05f || dirStep > 0.002f || envStep > 0.05f || lampsChanged;
+            int totalFast = Math.Max(phases * 4, GiCache.Ring + phases);
+            if (jump)
+            {
+                _fastFrames = Math.Max(_fastFrames, totalFast);
+                _probeResetFrames = phases;
+            }
+
+            resetCache = jump;
+            if (_probeResetFrames > 0)
+            {
+                _probeResetFrames--;
+                // Clear the cache again as the fresh probe round finishes so cells traced while other probe phases still held old light drop stale
+                // bounce before settling.
+                if (_probeResetFrames == 0) resetCache = true;
+                _fastFrames = Math.Max(_fastFrames - 1, 0);
+                fast = true;
+                return 0f;
+            }
+
+            if (_fastFrames > 0)
+            {
+                int rounds = Math.Max(1, (totalFast - phases - _fastFrames) / phases + 1);
+                _fastFrames--;
+                fast = true;
+                // Exact running average across the rounds following a fresh probe round (1/2, 2/3, 3/4, ...), retaining zero pre-jump irradiance.
+                return MathF.Min(UpdateHysteresis(baseHysteresis, phases), (float)rounds / (rounds + 1));
+            }
+
+            fast = sunStep > 0.003f || dirStep > 0.00004f || envStep > 0.003f;
+            float perFrame = fast ? MathF.Min(baseHysteresis, 0.88f) : baseHysteresis;
+            return UpdateHysteresis(perFrame, phases);
+        }
     }
 
     /// <summary>
@@ -566,19 +644,19 @@ internal sealed unsafe class GiProbes : IDisposable
     }
 
     /// <summary>
-    /// Last frame's sun light and direction, and remaining fast-converge frames after a sudden hour jump or time acceleration.
+    /// Tracks sun/sky jumps and fast time acceleration for probe hysteresis and radiance-cache resets.
     /// </summary>
-    Vector3 _lastSunLight, _lastLightDir;
-
-    /// <summary>
-    /// See <see cref="_lastSunLight"/>.
-    /// </summary>
-    int _fastFrames;
+    LightingTracker _lighting;
 
     /// <summary>
     /// Whether the sun or sky lighting is changing rapidly (hour jump or time acceleration), so probes and <see cref="GiCache"/> converge cleanly.
     /// </summary>
     internal bool LightingFast { get; private set; }
+
+    /// <summary>
+    /// Whether <see cref="GiCache"/> should reset cached cell light this frame (on a lighting jump and once the fresh probe round finishes).
+    /// </summary>
+    internal bool ResetCache { get; private set; }
 
     /// <summary>
     /// The probe passes' uniform block, as the shaders' <c>Params</c> lays it out.
@@ -638,14 +716,20 @@ internal sealed unsafe class GiProbes : IDisposable
 
         var variant = Variant(Rays, Relocate, CloudShadows);
         int phases = Phases is 1 or 2 or 4 or 8 ? Phases : 4, phase = (int)(Updates % phases);
+        var g = _ctx.Globals;
+        var sunLight = Read<Vector3>(g, "uAtmoSunLight");
+        var lightDir = Read<Vector4>(g, "uAtmoLight");
+        float updateHysteresis = _lighting.Step(Hysteresis, phases, sunLight, lightDir, out bool fast, out bool resetCache,
+            lamps?.LightingChanged ?? false);
+        (LightingFast, ResetCache) = (fast, resetCache);
+
         bool moved = PlaceGrids(eye, heights, interiorFocus);
         BuildList(phases, phase, fog, eye, moved);
         int listed = Listed;
         var bases = _bases![_slot];
         _ctx.Uploads.Write(bases, 0, 0, new PixelRect(0, 0, Columns, Columns * Grids), MemoryMarshal.AsBytes(_baseHeights.AsSpan()));
 
-        var g = _ctx.Globals;
-        var block = WriteConstants(scene, g, phases, phase, lamps, out var ground);
+        var block = WriteConstants(scene, g, phases, phase, sunLight, lightDir, updateHysteresis, lamps, out var ground);
 
         var cmd = BeginProbePasses();
         var trace = GiDiagnostics.Begin(_ctx, cmd);
@@ -779,17 +863,13 @@ internal sealed unsafe class GiProbes : IDisposable
     /// This update's constants (grids, rotation, the sky's light and maps, the lamps' grid, the clouds) in the frame's constant ring, kept for
     /// <see cref="HitInputs"/>; <paramref name="ground"/> is the weather's ground map (null when there is none).
     /// </summary>
-    Transient WriteConstants(GiScene scene, FrameGlobals g, int phases, int phase, WorldLamps? lamps, out SampledTexture ground)
+    Transient WriteConstants(GiScene scene, FrameGlobals g, int phases, int phase, Vector3 sunLight, Vector4 lightDir, float updateHysteresis,
+        WorldLamps? lamps, out SampledTexture ground)
     {
-        var sunLight = Read<Vector3>(g, "uAtmoSunLight");
-        var lightDir = Read<Vector4>(g, "uAtmoLight");
-        float perFrame = AdaptiveHysteresis(Hysteresis, phases, sunLight, new Vector3(lightDir.X, lightDir.Y, lightDir.Z),
-            ref _lastSunLight, ref _lastLightDir, ref _fastFrames, out bool fast);
-        LightingFast = fast;
         var constants = new Constants
         {
             // The hysteresis per update, so that a probe settles in as many frames whatever the phases.
-            Params = new Vector4(1, phase, phases, UpdateHysteresis(perFrame, phases)),
+            Params = new Vector4(1, phase, phases, updateHysteresis),
             Grid0 = _grid[0],
             Grid1 = _grid[1],
             Grid2 = _grid[2],
@@ -802,9 +882,9 @@ internal sealed unsafe class GiProbes : IDisposable
             LightDir = lightDir,
             Maps = Read<Vector4>(g, "uAtmoMaps"),
             SkyShape = Read<Vector4>(g, "uAtmoAmbientShape"),
-            RayLength = new Vector4(Grid[0].RayLength, Grid[1].RayLength, SleepPeriod, HiddenPeriod),
+            RayLength = new Vector4(Grid[0].RayLength, Grid[1].RayLength, LightingFast ? 0 : SleepPeriod, LightingFast ? 0 : HiddenPeriod),
             LightGrid = lamps?.Grid ?? default,
-            Extra = new Vector4(0, FarPeriod > 1 ? FarPeriod : 1, BounceSaturation, LightPower),
+            Extra = new Vector4(0, LightingFast ? 1 : (FarPeriod > 1 ? FarPeriod : 1), BounceSaturation, LightPower),
             Cloud = Read<Vector4>(g, "uAtmoCloud"),
             CloudWind = Read<Vector4>(g, "uAtmoCloudWind"),
             Sun = Read<Vector4>(g, "uAtmoSun"),
@@ -992,10 +1072,8 @@ internal sealed unsafe class GiProbes : IDisposable
     {
         if (_offsets is not null) return;
 
-        _offsets = DeviceBuffer.Create(_ctx, (ulong)GridProbes * 16, BufferUse.Storage | BufferUse.TransferDst, "gi probe offsets");
-        var cmd = _ctx.Device.BeginImmediate();
-        _ctx.Device.Vk.CmdFillBuffer(cmd, _ctx.Device.BufferAt(_offsets.Handle.Index), 0, _offsets.Size, 0);
-        _ctx.Device.EndImmediate(cmd);
+        _offsets = CreateClearedProbeBuffer("gi probe offsets");
+
         _publishProgram = _ctx.Shaders.Compute(GiShaders.ProbeOffsetPublish, "gi probe offset publish",
         [
             (0, DescriptorType.StorageBuffer), (1, DescriptorType.UniformBuffer), (2, DescriptorType.StorageImage), (3, DescriptorType.StorageBuffer),

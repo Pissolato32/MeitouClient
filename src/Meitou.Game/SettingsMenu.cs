@@ -62,7 +62,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     internal const int ModsPageIndex = 8;
 
     /// <summary>
-    /// Dedicated destination for the main menu's Extras button.
+    /// The Extras page: seasonal decorations and optional character effects.
     /// </summary>
     internal const int ExtrasPageIndex = 9;
     /// <summary>
@@ -245,7 +245,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         get;
         set
         {
-            _highlightAlt = null;
+            _loneModifier = null;
             _replacingBinding = null;
             field = value;
         }
@@ -257,9 +257,10 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     Binding? _replacingBinding;
 
     /// <summary>
-    /// An Alt press while rebinding Highlight. Releasing it alone restores the original binding, another key makes a chord.
+    /// A press of a modifier the action being rebound takes on its own (<see cref="LoneModifierAction"/>). Releasing it alone binds it, another key
+    /// makes a chord.
     /// </summary>
-    Key? _highlightAlt;
+    Key? _loneModifier;
     /// <summary>
     /// The open drop-down; null when none.
     /// </summary>
@@ -448,16 +449,6 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     /// </summary>
     internal string PageName => Page == GraphicsPageIndex ? "graphics:" + GraphicsPages[GraphicsPage].ToLowerInvariant()
         : Page == ControlsPageIndex ? (KeybindOverview.Open ? "controls:overview" : "controls:bindings") : Pages[Page].ToLowerInvariant();
-
-    /// <summary>
-    /// Open Extras directly and keep the normal Options entry on a settings page.
-    /// </summary>
-    internal void OpenFromMenu(string widget)
-    {
-        Visible = true;
-        if (widget == "ExtrasButton") Navigate(ExtrasPageIndex);
-        else if (Page == ExtrasPageIndex) Navigate(0);
-    }
 
     /// <summary>
     /// Switches to a page by name (see <see cref="PageNames"/>); false when there is none.
@@ -687,6 +678,11 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     public Func<string>? FrameGenerationStatus { get; init; }
 
     /// <summary>
+    /// Whether the current display supports HDR output; null on a host that does not query display capability before enabling it.
+    /// </summary>
+    public Func<bool>? HdrSupported { get; init; }
+
+    /// <summary>
     /// The Monitor row's monitor names, in the order its numbers count (<see cref="Rendering.Display.GlfwMonitors.Names"/>); null on a host without that
     /// setting.
     /// </summary>
@@ -822,7 +818,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     /// The Tick ahead row's hint.
     /// </summary>
     internal const string TickAheadHint =
-        "Runs the next world tick while the frame draws: higher frame rates in big fights and crowds, up to 33 ms more input delay.";
+        "Runs the next world tick while the frame draws. Higher frame rates in big fights and crowds, up to 33 ms more input delay.";
     /// <summary>
     /// The Simulation downshift row's label.
     /// </summary>
@@ -831,12 +827,13 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     /// The Simulation downshift row's hint.
     /// </summary>
     internal const string DownshiftHint =
-        "Drops the simulation to 15 ticks per game second under heavy load: smoother frame rates at high speeds in crowds, but coarser physics, combat and AI steps while active.";
+        "Drops the simulation to 15 or 10 ticks per game second under heavy load. Smoother frame rates at high speeds in crowds, "
+            + "but coarser physics, combat and AI steps while active.";
     /// <summary>
     /// The Frame generation row's hint, its state in place of {1}.
     /// </summary>
     const string FrameGenerationTemplate =
-        "Adds a generated frame between rendered ones: nearly twice the frame rate, a little more input delay. Now: {1}";
+        "Adds a generated frame between rendered ones. Nearly twice the frame rate, a little more input delay. Now: {1}";
     /// <summary>
     /// The Frame generation row's choices.
     /// </summary>
@@ -849,13 +846,13 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     /// The Full screen row's hint on a host with screen modes (<see cref="ScreenModeRows"/>).
     /// </summary>
     internal const string ScreenModeHint =
-        "Borderless fills the monitor at its own resolution and switches away instantly. Exclusive changes the monitor to the Resolution below: "
+        "Borderless fills the monitor at its own resolution and switches away instantly. Exclusive changes the monitor to the Resolution below - "
             + "use it if borderless does not work for you.";
     /// <summary>
     /// The Resolution row's hint (<see cref="UserConfig.Resolution"/>).
     /// </summary>
     internal const string ResolutionHint =
-        "The window's size, and the monitor's mode in exclusive full screen. Automatic: a maximized window, the monitor's own mode.";
+        "The window's size, and the monitor's mode in exclusive full screen. Automatic: a maximized window.";
     /// <summary>
     /// The Monitor row's name.
     /// </summary>
@@ -864,7 +861,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     /// The Monitor row's hint (<see cref="UserConfig.Monitor"/>).
     /// </summary>
     internal const string MonitorHint =
-        "The monitor the game starts and goes full screen on. Automatic: the one its window is on (on Wayland, the first monitor).";
+        "Which monitor the game starts and goes full screen on. Automatic uses the monitor the window is on, or the first monitor on Wayland.";
     /// <summary>
     /// The Graphics card row's name.
     /// </summary>
@@ -873,7 +870,8 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     /// The Graphics card row's hint (<see cref="UserConfig.Gpu"/>).
     /// </summary>
     internal const string GpuHint =
-        "The graphics card the game draws on. Automatic: the fastest kind there is, a dedicated card before one built into the processor, never the CPU.";
+        "The graphics card the game draws on. Automatic: the fastest one there is, a dedicated card before one built into the processor, never the "
+            + "CPU's integrated one.";
     /// <summary>
     /// The highest monitor number the launcher offers: it cannot list the computer's monitors, the game's own row does.
     /// </summary>
@@ -883,17 +881,37 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     /// </summary>
     internal const string HdrName = "HDR output", HdrPaperName = "White brightness", HdrPeakName = "Peak brightness";
     /// <summary>
-    /// The HDR output row's hint.
+    /// The HDR output row's hint on Windows/Vulkan.
     /// </summary>
-    internal const string HdrHint = "An HDR10 picture for an HDR display (turn HDR on in Windows first).";
+    internal const string HdrHint = "Outputs an HDR10 signal for HDR displays. Turn HDR on in Windows first.";
     /// <summary>
-    /// The White brightness row's hint.
+    /// The HDR output row's hint on macOS/Metal.
     /// </summary>
-    internal const string HdrPaperHint = "Brightness of white, in nits. Automatic matches the Windows desktop.";
+    internal const string MacHdrHint = "Extended Dynamic Range output for an HDR or XDR display.";
+    /// <summary>
+    /// The HDR output row's hint when the current display cannot show HDR.
+    /// </summary>
+    internal const string HdrUnavailableHint = "The current display does not support HDR output.";
+    /// <summary>
+    /// The White brightness row's hint on Windows/Vulkan.
+    /// </summary>
+    internal const string HdrPaperHint = "Brightness of white in nits. Automatic matches your Windows desktop.";
+    /// <summary>
+    /// The White brightness row's hint on macOS/Metal.
+    /// </summary>
+    internal const string MacHdrPaperHint = "Brightness of white, in nits. Automatic matches macOS white.";
     /// <summary>
     /// The Peak brightness row's hint.
     /// </summary>
-    internal const string HdrPeakHint = "Your display's brightest level, in nits.";
+    internal const string HdrPeakHint = "Maximum brightness of your display in nits.";
+    /// <summary>
+    /// The platform-appropriate hint for the HDR output row (<see cref="MacHdrHint"/> on macOS, <see cref="HdrHint"/> elsewhere).
+    /// </summary>
+    internal static string PlatformHdrHint => OperatingSystem.IsMacOS() ? MacHdrHint : HdrHint;
+    /// <summary>
+    /// The platform-appropriate hint for the White brightness row (<see cref="MacHdrPaperHint"/> on macOS, <see cref="HdrPaperHint"/> elsewhere).
+    /// </summary>
+    internal static string PlatformHdrPaperHint => OperatingSystem.IsMacOS() ? MacHdrPaperHint : HdrPaperHint;
     /// <summary>
     /// The settings read once, when the game starts (by their row's key): their row says so, and says it louder once the value is no longer the one
     /// the game started with.
@@ -911,13 +929,13 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     static readonly (string Choice, int First, string Label, string[] Options, string Hint, string Section)[] Techniques =
     [
         (WorldFrame.SunShadowsChoice, 2, "Sun shadow technique", ["Soft cascades", "Ray traced"],
-            "Soft shadow cascades or per-pixel ray-traced sun shadows.",
+            "Choose between soft shadow cascades and per-pixel ray-traced sun shadows.",
             "Lighting"),
         (WorldFrame.OcclusionChoice, 1, "Ambient occlusion technique", ["SSAO", "GTAO"],
-            "Fast screen-space SSAO or accurate horizon-based GTAO.",
+            "Choose between fast screen-space SSAO and more accurate horizon-based GTAO.",
             "Lighting"),
         (WorldFrame.GiChoice, 1, "Indirect light technique", ["Probes", "Probes and cache"],
-            "Ray-traced light probes, or probes with a near-camera cache.", "Lighting"),
+            "Choose between ray-traced light probes alone, or probes paired with a near-camera cache.", "Lighting"),
     ];
     /// <summary>
     /// The technique each effect had when it was last on (this session), by its choice: turning the effect back on returns to it.
@@ -940,7 +958,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         if (label is "VSync" or "Full screen" or MetalUseUpscalingSlider or MetalPresetSlider or MetalRenderScaleSlider or MetalRenderResolutionSlider
                 or MetalRetinaResolutionSlider or MetalUiResolutionSlider
             || WorldFrame.UpscalerSliders.Contains(label)
-            || label is WorldFrame.DlssPresetSlider or WorldFrame.FsrVersionSlider or WorldFrame.SmaaQualitySlider
+            || label is WorldFrame.DlssPresetSlider or WorldFrame.FsrVersionSlider or WorldFrame.Fsr4VariantSlider or WorldFrame.SmaaQualitySlider
             || label == WorldFrame.FilteringSlider
             || label is WorldFrame.TextureQualitySlider or WorldFrame.CharacterTextureQualitySlider
                 or WorldFrame.TerrainTextureQualitySlider or WorldFrame.ObjectTextureQualitySlider) return "Display";
@@ -982,7 +1000,9 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
             "Ground parallax" or "Ground displacement (tessellation)" or "Ground trails" or "Ground normal maps" or "Ground blend" or WorldFrame.RockSmoothingSwitch
                 or WorldFrame.SimpleTerrainSwitch => "Terrain",
             "Foliage ranges" or "Foliage levels" or "Far impostors" or WorldFrame.GrassCoverSwitch or WorldFrame.NearTreeFadeSwitch
-                or "Interactive grass" => "Vegetation",
+                or "Interactive grass" or WorldFrame.ImpostorVegetationSwitch or WorldFrame.ImpostorRocksSwitch
+                or WorldFrame.ImpostorRuinsSwitch or WorldFrame.ImpostorDebrisSwitch
+                or WorldFrame.ImpostorResourcesSwitch => "Vegetation",
             WorldFrame.VolumetricHazeSwitch or "Night air" or "Night sky" or "Clouds" or "Cloud shadows" or "Cloud shadows in fog" or "High Altitude Clouds"
                 or "Fog" or "Lit dust" or WorldFrame.WetWorldSwitch => "Sky & weather",
             "Tone map and grade" or "Adaptive exposure" or "Night grading" or "Dithering" => "Colour",
@@ -1004,7 +1024,8 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     {
         bool S(string prefix) => label.StartsWith(prefix, StringComparison.Ordinal);
 
-        if (label == WorldFrame.SunShadowsChoice || label == WorldFrame.SunSizeSlider || S("Shadow")) return "Lighting";
+        if (label == WorldFrame.SunShadowsChoice || label == WorldFrame.SunSizeSlider || label == WorldFrame.SunStrengthSlider || S("Shadow"))
+            return "Lighting";
         if (WorldFrame.ChoiceSliders.Contains(label) || S("Ambient") || S("Night ambient") || S("Light shafts") || S("Planetshine"))
             return "Lighting";
         if (S("Water") || S("Far water") || label == WorldFrame.ReflectionRangeSlider || label == WorldFrame.ReflectionSamplesSlider)
@@ -1016,7 +1037,9 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         if (S("Haze") || S("Volumetric haze") || label == WorldFrame.HazeDistanceSlider || label == WorldFrame.CloudHeightSlider
             || WorldFrame.HighCloudSliders.Contains(label) || WorldFrame.ParticleSliders.Contains(label))
             return "Sky & weather";
-        if (S("Tone map") || S("Hybrid") || S("Grading") || S("Night grading") || S("Adaptive exposure")) return "Colour";
+        if (label == WorldFrame.ExposureSlider || S("Tone map") || S("Hybrid") || S("Custom curve") || S("Grading") || S("Night grading")
+            || S("Adaptive exposure"))
+            return "Colour";
         if (S("Bloom") || S("Depth of field") || S("Heat haze") || S("Vignette") || S("Film grain") || S("Letterbox")) return "Post FX";
         if (label == WorldFrame.CharacterDistanceSlider) return "Characters";
 
@@ -1107,7 +1130,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         if (d is { Kind: global::Meitou.Settings.SettingKind.Slider, Labels: null })
         {
             slider = slider with { Min = d.Min, Max = d.Max, Logarithmic = d.Logarithmic
-                && d.Min > 0, Reversed = d.Reversed, Text = d.Text, Scale = d.Scale };
+                && d.Min > 0, Reversed = d.Reversed, Text = v => d.Text(v, Loc.TrCatalog), Scale = d.Scale };
         }
 
         // An on / off setting in the catalogue (full screen, VSync; colour grading's Off / On) is a switch, whatever the panel's slider; two
@@ -1126,10 +1149,10 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
             : d?.Labels;
         string label = d?.Name ?? Label(key);
         string hint = key == MetalPresetSlider
-            ? "MetalFX temporal is the default at every tier; spatial rows are explicit alternatives. The preset sets the render scale, "
-                + "and the render scale slider fine-tunes it (Custom)."
+            ? "MetalFX temporal is the default at every tier, while spatial options are alternatives. The preset sets the render scale, and the "
+                + "slider lets you fine-tune it."
             : key == WorldFrame.UpscalerSliders[0]
-                ? Loc.Tr("Smooths edges and upscales the render. Active: {1}", Loc.Tr(UpscalerStatus?.Invoke() ?? "unavailable"))
+                ? Loc.Tr("Smooths jagged edges and upscales the image. Active: {1}", Loc.Tr(UpscalerStatus?.Invoke() ?? "unavailable"))
             : SettingHints.SliderHint(slider);
 
         // The options are the slider's whole values from its left end (the preset row's are its own, from the panel's slider: the catalogue's
@@ -1191,12 +1214,14 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
             _ when WorldFrame.HighCloudSliders.Contains(label) => SwitchOn("High Altitude Clouds"),
             WorldFrame.WaterClaritySlider or WorldFrame.FarWaterClaritySlider or WorldFrame.WaterClearDistanceSlider or WorldFrame.WaveScaleSlider
                 or WorldFrame.WaterGridSlider or WorldFrame.WaterOceanSlider => SwitchOn("Water"),
-            WorldFrame.LandmarkDistanceSlider => SwitchOn("Draw distances"),
+            WorldFrame.LandmarkDistanceSlider or WorldFrame.SkylinkSlider => SwitchOn("Draw distances"),
             WorldFrame.FoliageLodSlider => SwitchOn("Foliage levels"),
             WorldFrame.LargeFoliageRangeSlider or WorldFrame.MediumFoliageRangeSlider
                 or WorldFrame.SmallFoliageRangeSlider => SwitchOn("Foliage ranges"),
             WorldFrame.ImpostorDistanceSlider or WorldFrame.LargeImpostorDistanceSlider
-                or WorldFrame.ImpostorBudgetSlider => SwitchOn("Far impostors"),
+                or WorldFrame.ImpostorBudgetSlider or WorldFrame.ImpostorVegetationSwitch or WorldFrame.ImpostorRocksSwitch
+                or WorldFrame.ImpostorRuinsSwitch or WorldFrame.ImpostorDebrisSwitch
+                or WorldFrame.ImpostorResourcesSwitch => SwitchOn("Far impostors"),
             WorldFrame.NearTreeFadeDistanceSlider => SwitchOn(WorldFrame.NearTreeFadeSwitch),
             WorldFrame.MaterialHairSwitch or WorldFrame.MaterialClothSwitch or WorldFrame.MaterialSkinSwitch or WorldFrame.MaterialEyesSwitch
                 or WorldFrame.MaterialMetalSwitch or WorldFrame.MaterialBeadsSwitch => SwitchOn("Advanced materials"),
@@ -1204,6 +1229,10 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
             WorldFrame.ToneMapSlider or WorldFrame.GradingSlider => SwitchOn("Tone map and grade"),
             WorldFrame.ToneMixSlider => SwitchOn("Tone map and grade")
                 && ChoiceAt(WorldFrame.ToneMapSlider) is -1 or (int)ToneMapOperator.Hybrid,
+            WorldFrame.ToneToeSlider or WorldFrame.ToneSlopeSlider or WorldFrame.ToneShoulderSlider => SwitchOn("Tone map and grade")
+                && ChoiceAt(WorldFrame.ToneMapSlider) is -1 or (int)ToneMapOperator.Custom,
+            WorldFrame.GradeSaturationSlider or WorldFrame.GradeContrastSlider or WorldFrame.GradeShadowsSlider
+                or WorldFrame.GradeHighlightsSlider => SwitchOn("Tone map and grade") && ChoiceAt(WorldFrame.GradingSlider) != 0,
             WorldFrame.NightGradeStrengthSlider => SwitchOn("Night grading"),
             WorldFrame.AdaptiveExposureSlider => SwitchOn("Adaptive exposure"),
             WorldFrame.BloomStrengthSlider => SwitchOn(WorldFrame.BloomSwitch),
@@ -1282,7 +1311,12 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
             return new("Shadows", hint, Segmented: true, Choice: faithfulShadows, Raw: choice.Label);
         }
 
-        var shadows = new Choice(() => ["Off", "Faithful", "Meitou"], () => Math.Min((int)MathF.Round(choice.Get()), 2), i => SetEffect(choice, 2, i));
+        // Off keeps no range to measure a tier by: from and to it, the choice alone sets the distance.
+        var shadows = new Choice(() => ["Off", "Faithful", "Meitou"], () => Math.Min((int)MathF.Round(choice.Get()), 2), i =>
+        {
+            if (i == 0 || choice.Get() < 0.5f) SetEffect(choice, 2, i);
+            else Tiers.KeepTier("Shadows", () => SetEffect(choice, 2, i));
+        });
 
         return new("Shadows", hint, Segmented: true, Choice: shadows, Raw: choice.Label);
     }
@@ -1302,7 +1336,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
 
         return label is not null && Values.Sliders.FirstOrDefault(s => s.Label == label) is { } choice
             ? toggle with { Set = v => SetEffect(choice, 1, v ? 1 : 0) }
-            : toggle;
+            : toggle with { Set = v => Tiers.KeepTier(toggle.Label, () => toggle.Set(v)) };
     }
 
     /// <summary>
@@ -1415,7 +1449,8 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         {
             foreach (var (id, name, byDefault) in SkinRaceList)
             {
-                string hint = byDefault ? "Skin scatters light on this race (the default)." : "A robot race: no skin scattering unless turned on.";
+                string hint = byDefault ? "Uses warm skin light scattering on this race (on by default)." : "Robot race - no skin light scattering unless turned "
+                    + "on.";
                 result.Add(new(name, hint,
                     Toggle: new(name, () => Config.SkinRaces.TryGetValue(id, out bool on) ? on : byDefault, v =>
                     {
@@ -1489,8 +1524,9 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         {
             result.Add(new("Frame generation", FrameGenerationHint(), Choice: new(() => FrameGenerationChoices, () => (int)Config.FrameGenerationMethod,
                 i => Config.FrameGenerationMethod = (FrameGenerationMethod)i), Raw: "frameGeneration"));
-            AddHdrRows(result);
         }
+
+        AddHdrRows(result);
 
         result.RemoveAll(e => !ShownNow(e));
         result = [.. result.OrderBy(e => RowOrder(e.Raw ?? ""))];
@@ -1548,7 +1584,8 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         var names = MonitorNames?.Invoke() ?? [];
         for (int i = 0; i < names.Count; i++) options.Add(Loc.Tr("Monitor {1}: {2}", i + 1, names[i]));
 
-        var choice = new Choice(() => options, () => Config.Monitor < options.Count ? Math.Max(Config.Monitor, 0) : 0, ChooseMonitor);
+        int Chosen() => Config.Monitor > 0 && Rendering.Display.RememberedMonitor.Find(Config, names, false) is { } at && at < options.Count ? at : 0;
+        var choice = new Choice(() => options, Chosen, index => ChooseMonitor(index, names));
         return new(MonitorName, MonitorHint, Choice: choice, Raw: "monitor");
     }
 
@@ -1603,29 +1640,33 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     }
 
     /// <summary>
-    /// Chooses the monitor (0 automatic) and moves a full-screen window there.
+    /// Chooses the monitor (0 automatic) of <paramref name="names"/> and moves a full-screen window there.
     /// </summary>
-    void ChooseMonitor(int index)
+    void ChooseMonitor(int index, IReadOnlyList<string> names)
     {
-        Config.Monitor = index;
+        Rendering.Display.RememberedMonitor.Choose(Config, index, names);
         MonitorChanged?.Invoke();
     }
 
     /// <summary>
-    /// The HDR output rows: the switch, the white brightness (its lowest position automatic) and the peak brightness, both locked while it is off.
+    /// The HDR output rows: the switch (locked when the current display does not support HDR), the white brightness (its lowest position automatic)
+    /// and the peak brightness, both locked while HDR output is off or unsupported.
     /// </summary>
     void AddHdrRows(List<Entry> result)
     {
-        result.Add(new(HdrName, HdrHint, Toggle: new(HdrName, () => Config.Hdr, v => Config.Hdr = v, OnOff: true), Raw: "hdr"));
+        bool supported = HdrSupported?.Invoke() ?? true;
+        bool active = supported && Config.Hdr;
+        string hint = supported ? PlatformHdrHint : HdrUnavailableHint;
+        result.Add(new(HdrName, hint, Toggle: new(HdrName, () => active, v => Config.Hdr = v, OnOff: true), Raw: "hdr", Locked: !supported));
 
-        // The lowest position is automatic: the white Windows shows SDR content at.
-        result.Add(new(HdrPaperName, HdrPaperHint, Slider: new Slider(HdrPaperName, UserConfig.HdrPaperAuto - 10, 500,
+        // The lowest position is automatic: the white the desktop shows SDR content at.
+        result.Add(new(HdrPaperName, PlatformHdrPaperHint, Slider: new Slider(HdrPaperName, UserConfig.HdrPaperAuto - 10, 500,
             () => Config.HdrPaperNits >= UserConfig.HdrPaperAuto ? Config.HdrPaperNits : UserConfig.HdrPaperAuto - 10,
             v => Config.HdrPaperNits = v < UserConfig.HdrPaperAuto ? 0 : MathF.Round(v / 10) * 10, "0",
             Text: HdrPaperText),
-            Raw: "hdrPaperNits", Locked: !Config.Hdr));
+            Raw: "hdrPaperNits", Locked: !active));
         result.Add(new(HdrPeakName, HdrPeakHint, Slider: new Slider(HdrPeakName, 200, 4000, () => Config.HdrPeakNits,
-            v => Config.HdrPeakNits = MathF.Round(v / 50) * 50, "0"), Raw: "hdrPeakNits", Locked: !Config.Hdr));
+            v => Config.HdrPeakNits = MathF.Round(v / 50) * 50, "0"), Raw: "hdrPeakNits", Locked: !active));
     }
 
     /// <summary>
@@ -1651,7 +1692,11 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     /// <summary>
     /// An action's name for its row: its words spaced.
     /// </summary>
-    internal static string ActionLabel(InputAction action) => Regex.Replace(action.ToString(), "(?<=[a-z0-9])(?=[A-Z])|(?<=[a-z])(?=[0-9])", " ");
+    internal static string ActionLabel(InputAction action) => action switch
+    {
+        InputAction.ToggleReplayMode => Loc.Mark("Toggle Replay Mode"),
+        _ => Regex.Replace(action.ToString(), "(?<=[a-z0-9])(?=[A-Z])|(?<=[a-z])(?=[0-9])", " "),
+    };
 
     /// <summary>
     /// An action's name in the notices: a code mod's action's caption (docs/modding.md "Key actions"), else <see cref="ActionLabel"/>.
@@ -2226,8 +2271,8 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     /// </summary>
     void RebindKey(InputAction action, Key key)
     {
-        bool altAlone = (_heldModifiers & ~KeyModifiers.Alt) == 0 && IsHighlightAlt(action, key);
-        _highlightAlt = altAlone ? key : null;
+        var own = key is Key.LeftAlt or Key.RightAlt ? KeyModifiers.Alt : KeyModifiers.Ctrl;
+        _loneModifier = LoneModifierAction(key) == action && (_heldModifiers & ~own) == 0 ? key : null;
 
         if (key == Key.Escape) Rebinding = null;
         else if (key == Key.Delete || key == Key.Backspace)
@@ -2241,17 +2286,22 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     }
 
     /// <summary>
-    /// The original Highlight binding can use either Alt key on its own.
+    /// The action that can take a modifier key on its own, the one it has by default: Highlight either Alt, Orbit the left Ctrl. Null for every
+    /// other key.
     /// </summary>
-    static bool IsHighlightAlt(InputAction action, Key key) =>
-        action == InputAction.Highlight && key is Key.LeftAlt or Key.RightAlt;
+    internal static InputAction? LoneModifierAction(Key key) => key switch
+    {
+        Key.LeftAlt or Key.RightAlt => InputAction.Highlight,
+        Key.LeftControl => InputAction.Orbit,
+        _ => null,
+    };
 
     /// <summary>
-    /// Complete a standalone Alt binding only if no chord key followed its press in this capture.
+    /// Complete a standalone modifier's binding only if no chord key followed its press in this capture.
     /// </summary>
     internal void KeyUp(Key key)
     {
-        if (Modal && Rebinding is { } action && _highlightAlt == key) SetBinding(action, key);
+        if (Modal && Rebinding is { } action && _loneModifier == key) SetBinding(action, key);
     }
 
     /// <summary>
@@ -2326,7 +2376,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         if (binding.IsMouse && InputBindings.IsBuildMap(action)) return "Build keys take a key, not a mouse button. Choose a key, or Esc to cancel.";
         if (binding.IsMouse) return null;
 
-        if (!binding.IsChord && IsHighlightAlt(action, binding.Key)) return null;
+        if (!binding.IsChord && LoneModifierAction(binding.Key) == action) return null;
 
         bool reserved = InputBindings.Reserved(binding)
             || (binding.IsChord && InputBindings.HostChord(binding))
@@ -2459,6 +2509,8 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         TutorialsChanged?.Invoke(true);
         Config.HoverOutline = true;
         Config.HighlightReach = Simulation.Player.PlayerSeat.DefaultHighlightReach;
+        Config.HighlightToggles = false;
+        Config.OutlineTint = true;
         Config.BuildingOutline = true;
         Player.BuildingSelection.DeselectBuildings = Config.DeselectBuildings = true;
         Player.BoxSelectInspects = Config.BoxSelectInspects = true;
@@ -2493,6 +2545,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         Player.ShowTownLimits = Config.ShowTownLimits = true;
         Player.WorldMap.SingleplayerMapPins = Config.SingleplayerMapPins = false;
         Player.PlayerTagRange = Config.PlayerTagRange = UserConfig.DefaultPlayerTagRange;
+        Player.HideObscuredPlayerTags = Config.HideObscuredPlayerTags = true;
         Player.PlayerTagDots = Config.PlayerTagDots = UserConfig.DefaultPlayerTagDots;
         Player.PortraitBar.HighlightIdlePortraits = Config.HighlightIdlePortraits = false;
         Player.FeedbackButtonInPlay = Config.FeedbackButton = true;
@@ -2679,7 +2732,8 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         bool host = Player.HostMenu.Offered;
         bool local = Player.Frontend.CanUseLocalSaves();
         bool restart = Player.Frontend.CanRestart;
-        int rows = (local ? 5 : 2) + (host ? 2 : 0) + (restart ? 1 : 0);
+        bool tickets = Player.Tickets.Offered;
+        int rows = (local ? 6 : 3) + (host ? 2 : 0) + (tickets ? 1 : 0) + (restart ? 1 : 0);
         float step = Math.Min(38, (FooterTop - TitleTop - Pages.Length * 26 - 24) / rows);
         float rowH = step - 4;
         float baseY = FooterTop - step * rows - 12;
@@ -2701,19 +2755,13 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
             }, interactive: interactive);
         }
 
-        if (host)
+        Canvas.SidebarAction("Replays", Canvas.R(10, Row(next++), SidebarWidth - 20, rowH), () =>
         {
-            Canvas.SidebarAction(Player.HostMenu.MenuCaption, Canvas.R(10, Row(next++), SidebarWidth - 20, rowH), () =>
-            {
-                Visible = false;
-                Player.HostMenu.OpenForRole();
-            }, interactive: interactive);
-            Canvas.SidebarAction("Unstuck", Canvas.R(10, Row(next++), SidebarWidth - 20, rowH), () =>
-            {
-                Visible = false;
-                Player.Frontend.HandleFrontendAction(new("menu", Multiplayer.MultiplayerLayouts.UnstuckButton, "unstuck"));
-            }, interactive: interactive);
-        }
+            Visible = false;
+            Player.OpenReplays?.Invoke();
+        }, interactive: interactive);
+
+        if (host) next = DrawServerActions(next, Row, rowH, interactive);
 
         // A multiplayer game's world is the server's: no new game from it.
         if (local)
@@ -2735,6 +2783,36 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
         }
 
         DrawExitActions(Row(next), step, rowH, interactive);
+    }
+
+    /// <summary>
+    /// Server controls offered from the in-game settings sidebar.
+    /// </summary>
+    int DrawServerActions(int next, Func<int, float> row, float rowH, bool interactive)
+    {
+        UiRect At(int index) => Canvas.R(10, row(index), SidebarWidth - 20, rowH);
+
+        Canvas.SidebarAction(Player.HostMenu.MenuCaption, At(next++), () =>
+        {
+            Visible = false;
+            Player.HostMenu.OpenForRole();
+        }, interactive: interactive);
+
+        Canvas.SidebarAction("Unstuck", At(next++), () =>
+        {
+            Visible = false;
+            Player.Frontend.HandleFrontendAction(new("menu", Multiplayer.MultiplayerLayouts.UnstuckButton, "unstuck"));
+        }, interactive: interactive);
+
+        if (!Player.Tickets.Offered) return next;
+
+        Canvas.SidebarAction(Player.Help.Caption, At(next++), () =>
+        {
+            Visible = false;
+            Player.Help.Open();
+        }, interactive: interactive);
+
+        return next;
     }
 
     /// <summary>
@@ -2843,7 +2921,7 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
                 {
                     int tabIndex = visibleTabs[start + i];
                     var bounds = Canvas.C(i * tabWidth, rowY, tabWidth, tabHeight);
-                    Canvas.UnderlineTab(GraphicsTabLabels[tabIndex], bounds, () =>
+                    Canvas.UnderlineTab(Loc.TrIn("people", GraphicsTabLabels[tabIndex]), bounds, () =>
                     {
                         GraphicsPage = tabIndex;
                         ScrollOffset = ScrollTarget = 0;
@@ -2898,11 +2976,18 @@ sealed class SettingsMenu(PlayerInterface player, SettingsPanel values, InputBin
     }
 
     /// <summary>
-    /// Collapse all and Expand all on the Display page and a Graphics tab while it has features to fold (the Mods page draws its own).
+    /// Collapse all and Expand all over the search's results, and on the Display page and a Graphics tab while it has features to fold (the Mods
+    /// page draws its own).
     /// </summary>
     void DrawFoldButtons()
     {
-        if (Search.Active || Page is not (0 or GraphicsPageIndex)) return;
+        if (Search.Active)
+        {
+            if (Search.Results().Any(r => r.Open is not null)) Canvas.FoldButtons(() => Search.FoldAll(false), () => Search.FoldAll(true));
+            return;
+        }
+
+        if (Page is not (0 or GraphicsPageIndex)) return;
 
         var rows = FoldedRows();
         if (!rows.Any(r => r.Open is not null)) return;

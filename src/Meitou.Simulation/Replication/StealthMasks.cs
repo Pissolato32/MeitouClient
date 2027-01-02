@@ -5,17 +5,18 @@ using Meitou.Simulation.Player;
 namespace Meitou.Simulation.Replication;
 
 /// <summary>
-/// Which sneaking characters a human faction may see (docs/replication.md "Stealth masking", <b>Engine</b>). A sneaking character (the public
-/// <see cref="CharacterSnapshot.Stealth"/> is set: a human character with the Sneak order) is in no zone chunk: it travels in the overlay of each faction
-/// that may see it, as a full public record. A faction may see it when it is on the sneaker's side (the same faction, or allied by treaty:
-/// <see cref="AggroSystem"/> keeps no spot meter between them, <c>SameSide</c>), or when one of its characters has the sneaker spotted: the sneaker's
-/// watcher list (<see cref="CharacterCold.Watchers"/>, the entries of the last <see cref="AggroSystem.WatcherSeconds"/> seconds, kept for a looker that is
-/// not carried) names a looker of that faction at <see cref="StealthExposure.Detected"/>, which is the spot meter full (a looker that only
-/// <see cref="StealthExposure.Noticed"/> it has not seen it yet). That entry is the look's verdict: a human clan's looker spots another clan's sneaker
-/// through the meter as an NPC does, its squad's shared sightings left out, so the faction sees it while one of its characters does (and the list's
-/// last seconds). The raw meter is not read: it stays full for minutes once the sneaker is out of view.
-/// A faction that is not on the sneaker's side gets the record without its <see cref="CharacterSnapshot.Stealth"/>, <see cref="CharacterSnapshot.Light"/>
-/// and <see cref="CharacterSnapshot.Watchers"/>: those are the sneaker's own side's.
+/// Which sneaking characters (and characters they carry) a human faction may see (docs/replication.md "Stealth masking", <b>Engine</b>). A sneaking
+/// character (the public <see cref="CharacterSnapshot.Stealth"/> is set: a human character with the Sneak order), and any character it carries, is in
+/// no zone chunk: it travels in the overlay of each faction that may see it, as a full public record. A faction may see it when it is on the sneaker's
+/// side (the same faction, or allied by treaty: <see cref="AggroSystem"/> keeps no spot meter between them, <c>SameSide</c>), or when one of its
+/// characters has the sneaker spotted: the sneaker's watcher list (<see cref="CharacterCold.Watchers"/>, the entries of the last
+/// <see cref="AggroSystem.WatcherSeconds"/> seconds, kept for a looker that is not carried) names a looker of that faction at
+/// <see cref="StealthExposure.Detected"/>, which is the spot meter full (a looker that only <see cref="StealthExposure.Noticed"/> it has not seen it
+/// yet). That entry is the look's verdict: a human clan's looker spots another clan's sneaker through the meter as an NPC does, its squad's shared
+/// sightings left out, so the faction sees it while one of its characters does (and the list's last seconds). The raw meter is not read: it stays full
+/// for minutes once the sneaker is out of view. A carried player character stays visible to its own side even while carried by a hidden rival sneaker.
+/// A faction that is not on a sneaker's side gets the sneaker's record without its <see cref="CharacterSnapshot.Stealth"/>,
+/// <see cref="CharacterSnapshot.Light"/> and <see cref="CharacterSnapshot.Watchers"/>: those are the sneaker's own side's.
 /// </summary>
 internal sealed class StealthMasks
 {
@@ -25,18 +26,7 @@ internal sealed class StealthMasks
     /// <param name="Character">The public snapshot.</param>
     /// <param name="Side">The human factions on the sneaker's side (by index).</param>
     /// <param name="Spotters">The human factions that have it spotted and are not on its side (by index).</param>
-    public sealed record Sneaker(CharacterSnapshot Character, IReadOnlyList<int> Side, IReadOnlyList<int> Spotters)
-    {
-        /// <summary>
-        /// Cached copy of <see cref="Character"/> without private stealth readings, created on first off-side reveal.
-        /// </summary>
-        CharacterSnapshot? _stripped;
-
-        /// <summary>
-        /// Returns <see cref="Stripped"/> for <see cref="Character"/>, caching the copy across spotter factions in the same send.
-        /// </summary>
-        public CharacterSnapshot StrippedSnapshot() => _stripped ?? Interlocked.CompareExchange(ref _stripped, Stripped(Character), null) ?? _stripped!;
-    }
+    public sealed record Sneaker(CharacterSnapshot Character, IReadOnlyList<int> Side, IReadOnlyList<int> Spotters);
 
     /// <summary>
     /// Cached all-sneakers-removed view of a character list and the sneaker ids that were present in it.
@@ -58,12 +48,18 @@ internal sealed class StealthMasks
     /// <summary>
     /// Visibility by identity for the copies held in the faction and seat overlays.
     /// </summary>
-    readonly Dictionary<CharacterId, Sneaker> _byId;
+    readonly HashSet<CharacterId> _masked = [];
 
     /// <summary>
-    /// The sneaker ids each seer faction may see, by faction index.
+    /// Whether any masked character is not sneaking itself (carried by a sneaking character), so <see cref="IsMasked"/> must check
+    /// <see cref="_masked"/>.
     /// </summary>
-    readonly Dictionary<int, HashSet<CharacterId>> _seenByFaction;
+    readonly bool _hasNonSneaker;
+
+    /// <summary>
+    /// The IDs and slot-ordered views each faction may see. Spotters share a copy stripped of the sneaker's private readings.
+    /// </summary>
+    readonly Dictionary<int, (HashSet<CharacterId> Ids, List<CharacterSnapshot> Views)> _seenByFaction = [];
 
     /// <summary>
     /// Cached sneaker-stripped lists for <see cref="VisibleTo"/>, keyed by source list reference so factions that see none of a list's sneakers
@@ -74,32 +70,35 @@ internal sealed class StealthMasks
     /// <summary>
     /// The masks of <paramref name="sneakers"/>.
     /// </summary>
-    StealthMasks(IReadOnlyList<Sneaker> sneakers)
+    internal StealthMasks(IReadOnlyList<Sneaker> sneakers)
     {
         Sneakers = sneakers;
-        _byId = sneakers.ToDictionary(static s => s.Character.Id);
-        _seenByFaction = [];
-        foreach (var s in sneakers)
+        foreach (var sneaker in sneakers)
         {
-            var id = s.Character.Id;
-            foreach (int faction in s.Side) AddSeen(faction, id);
-            foreach (int faction in s.Spotters) AddSeen(faction, id);
+            _masked.Add(sneaker.Character.Id);
+            if (!IsSneaking(sneaker.Character)) _hasNonSneaker = true;
+
+            foreach (int faction in sneaker.Side) AddSeen(faction, sneaker.Character);
+            if (sneaker.Spotters.Count == 0) continue;
+
+            var stripped = IsSneaking(sneaker.Character) ? Stripped(sneaker.Character) : sneaker.Character;
+            foreach (int faction in sneaker.Spotters) AddSeen(faction, stripped);
         }
     }
 
     /// <summary>
-    /// Records that <paramref name="faction"/> may see sneaker <paramref name="id"/>.
+    /// Record a visible character once while walking the sneakers in slot order.
     /// </summary>
-    void AddSeen(int faction, CharacterId id)
+    void AddSeen(int faction, CharacterSnapshot character)
     {
-        if (!_seenByFaction.TryGetValue(faction, out var set)) _seenByFaction[faction] = set = [];
-        set.Add(id);
+        if (!_seenByFaction.TryGetValue(faction, out var seen)) _seenByFaction[faction] = seen = ([], []);
+        if (seen.Ids.Add(character.Id)) seen.Views.Add(character);
     }
 
     /// <summary>
-    /// Whether <paramref name="faction"/> may see at least one sneaker in this publish.
+    /// The sneakers visible to this faction, with private readings only for the ones on its side.
     /// </summary>
-    public bool IsSeer(int faction) => _seenByFaction.ContainsKey(faction);
+    public IReadOnlyList<CharacterSnapshot> RevealedTo(int faction) => _seenByFaction.TryGetValue(faction, out var seen) ? seen.Views : [];
 
     /// <summary>
     /// Drops hidden characters from the sparse overlays too, including a previous inspection that outlasts detection. Any thread.
@@ -110,9 +109,9 @@ internal sealed class StealthMasks
 
         var entry = _unmasked.GetOrAdd(characters, StripAll);
         if (entry.SneakersPresent.Length == 0) return characters;
-        if (!_seenByFaction.TryGetValue(faction, out var seen) || !SeesAny(seen, entry.SneakersPresent)) return entry.WithoutSneakers;
+        if (!_seenByFaction.TryGetValue(faction, out var seen) || !SeesAny(seen.Ids, entry.SneakersPresent)) return entry.WithoutSneakers;
 
-        return Unmasked(characters, faction);
+        return Unmasked(characters, seen.Ids);
     }
 
     /// <summary>
@@ -125,7 +124,7 @@ internal sealed class StealthMasks
         for (int i = 0; i < characters.Count; i++)
         {
             var c = characters[i];
-            if (_byId.ContainsKey(c.Id))
+            if (_masked.Contains(c.Id))
             {
                 visible ??= [.. characters.Take(i)];
                 (present ??= []).Add(c.Id);
@@ -153,15 +152,15 @@ internal sealed class StealthMasks
     }
 
     /// <summary>
-    /// <paramref name="characters"/> without the sneakers <paramref name="faction"/> may not see: the list itself when it has none.
+    /// <paramref name="characters"/> without the sneakers absent from <paramref name="seen"/>.
     /// </summary>
-    IReadOnlyList<CharacterSnapshot> Unmasked(IReadOnlyList<CharacterSnapshot> characters, int faction)
+    IReadOnlyList<CharacterSnapshot> Unmasked(IReadOnlyList<CharacterSnapshot> characters, HashSet<CharacterId> seen)
     {
         List<CharacterSnapshot>? visible = null;
         for (int i = 0; i < characters.Count; i++)
         {
             var c = characters[i];
-            if (_byId.TryGetValue(c.Id, out var sneaker) && !Revealed(sneaker, faction, out _))
+            if (_masked.Contains(c.Id) && !seen.Contains(c.Id))
                 visible ??= [.. characters.Take(i)];
             else
                 visible?.Add(c);
@@ -171,24 +170,19 @@ internal sealed class StealthMasks
     }
 
     /// <summary>
-    /// Whether a faction receives the character and may also see its private stealth readings.
+    /// Whether a public character is sneaking.
     /// </summary>
-    static bool Revealed(Sneaker sneaker, int faction, out bool ownSide)
-    {
-        ownSide = sneaker.Side.Contains(faction);
-
-        return ownSide || sneaker.Spotters.Contains(faction);
-    }
+    public static bool IsSneaking(CharacterSnapshot c) => c.Stealth is not null;
 
     /// <summary>
-    /// Whether a public character is masked: it is sneaking.
+    /// Whether a public character is masked: it is sneaking, or carried by a sneaking character.
     /// </summary>
-    public static bool IsMasked(CharacterSnapshot c) => c.Stealth is not null;
+    public bool IsMasked(CharacterSnapshot c) => IsSneaking(c) || (_hasNonSneaker && _masked.Contains(c.Id));
 
     /// <summary>
-    /// The sneakers of the publish and who sees each.
+    /// The sneakers of the publish (and any characters they carry) and who sees each, in slot order.
     /// </summary>
-    public static StealthMasks Find(ReplicationParts parts)
+    public static IReadOnlyList<Sneaker> Find(ReplicationParts parts)
     {
         List<Sneaker>? sneakers = null;
         Dictionary<int, List<int>>? sides = null;
@@ -197,37 +191,135 @@ internal sealed class StealthMasks
 
         foreach (int slot in table.Slots(ColdColumn.Player))
         {
-            if (parts.Character(slot) is not { } c || !IsMasked(c) || table.Cold(slot) is not { } cold) continue;
+            if (parts.Character(slot) is not { } c || !IsSneaking(c) || table.Cold(slot) is not { } cold) continue;
 
-            sides ??= new Dictionary<int, List<int>>(world.Players.Factions.Count);
-            if (!sides.TryGetValue(cold.Faction, out var side)) sides[cold.Faction] = side = SideOf(world, cold.Faction);
+            // Only factions with a sneaker or a carried player need an entry, even on a server with many saved factions.
+            sides ??= [];
+            var side = CachedSide(world, sides, cold.Faction);
 
             (sneakers ??= []).Add(new Sneaker(c, side, Spotters(world, cold, side)));
         }
 
-        return sneakers is null ? None : new StealthMasks(sneakers);
+        if (sneakers is null) return [];
+
+        AddCarried(parts, sneakers, sides!);
+        return sneakers;
     }
 
     /// <summary>
-    /// The sneakers a faction may see: those it is on the side of and those it has spotted.
+    /// Masks characters carried by any sneaker in <paramref name="sneakers"/> so they follow their carrier's visibility (a carried player character
+    /// stays visible to its own side), then restores slot order.
     /// </summary>
-    public IEnumerable<(CharacterSnapshot Character, bool OwnSide)> SeenBy(int faction)
+    static void AddCarried(ReplicationParts parts, List<Sneaker> sneakers, Dictionary<int, List<int>> sides)
     {
-        foreach (var s in Sneakers)
+        int sneakerCount = sneakers.Count;
+        bool hasCarried = false;
+        for (int i = 0; i < sneakerCount; i++)
         {
-            if (Revealed(s, faction, out bool ownSide)) yield return (s.Character, ownSide);
+            if (!sneakers[i].Character.Carrying.IsNone) { hasCarried = true; break; }
+        }
+
+        if (!hasCarried) return;
+
+        var byId = new Dictionary<CharacterId, int>(sneakerCount);
+        for (int i = 0; i < sneakerCount; i++) byId[sneakers[i].Character.Id] = i;
+
+        for (int i = 0; i < sneakerCount; i++)
+        {
+            var carrier = sneakers[i];
+            var carriedId = carrier.Character.Carrying;
+            for (int depth = 0; depth < 8 && !carriedId.IsNone; depth++)
+            {
+                if (parts.Character(carriedId.Slot) is not { } carried || carried.Id != carriedId) break;
+
+                if (byId.TryGetValue(carriedId, out int existing))
+                {
+                    sneakers[existing] = MergeVisibility(sneakers[existing], carrier.Side, carrier.Spotters);
+                }
+                else
+                {
+                    var side = carried.IsPlayer
+                        ? UnionFactions(CachedSide(parts.World, sides, carried.Faction), carrier.Side)
+                        : carrier.Side;
+                    byId[carriedId] = sneakers.Count;
+                    sneakers.Add(new Sneaker(carried, side, carrier.Spotters));
+                }
+
+                carriedId = carried.Carrying;
+            }
+        }
+
+        if (sneakers.Count > sneakerCount)
+            sneakers.Sort(static (a, b) => a.Character.Id.Slot.CompareTo(b.Character.Id.Slot));
+    }
+
+    /// <summary>
+    /// Cached <see cref="SideOf"/> lookup for <paramref name="faction"/>.
+    /// </summary>
+    static List<int> CachedSide(World world, Dictionary<int, List<int>> sides, int faction)
+    {
+        if (!sides.TryGetValue(faction, out var side)) sides[faction] = side = SideOf(world, faction);
+        return side;
+    }
+
+    /// <summary>
+    /// Adds any faction from <paramref name="extraSide"/> or <paramref name="extraSpotters"/> that <paramref name="entry"/> does not yet show into
+    /// its spotters list (so a carried sneaker still hides its stealth readings from factions off its own side).
+    /// </summary>
+    static Sneaker MergeVisibility(Sneaker entry, IReadOnlyList<int> extraSide, IReadOnlyList<int> extraSpotters)
+    {
+        List<int>? merged = null;
+        AddMissing(entry.Side, entry.Spotters, extraSide, ref merged);
+        AddMissing(entry.Side, entry.Spotters, extraSpotters, ref merged);
+        return merged is null ? entry : entry with { Spotters = merged };
+    }
+
+    /// <summary>
+    /// Appends each faction in <paramref name="source"/> absent from <paramref name="side"/> and <paramref name="spotters"/> to
+    /// <paramref name="merged"/> (copied from <paramref name="spotters"/> on first addition).
+    /// </summary>
+    static void AddMissing(IReadOnlyList<int> side, IReadOnlyList<int> spotters, IReadOnlyList<int> source, ref List<int>? merged)
+    {
+        for (int i = 0; i < source.Count; i++)
+        {
+            int faction = source[i];
+            if (ContainsFaction(side, faction) || ContainsFaction(merged ?? spotters, faction)) continue;
+
+            merged ??= [.. spotters];
+            merged.Add(faction);
         }
     }
 
     /// <summary>
-    /// The sneaker entries a faction may see, with whether the faction is on each sneaker's side.
+    /// The factions in <paramref name="first"/> and <paramref name="second"/> without duplicates, reusing <paramref name="first"/> when
+    /// <paramref name="second"/> adds none.
     /// </summary>
-    public IEnumerable<(Sneaker Sneaker, bool OwnSide)> SeenEntriesBy(int faction)
+    static IReadOnlyList<int> UnionFactions(IReadOnlyList<int> first, IReadOnlyList<int> second)
     {
-        foreach (var s in Sneakers)
+        List<int>? merged = null;
+        for (int i = 0; i < second.Count; i++)
         {
-            if (Revealed(s, faction, out bool ownSide)) yield return (s, ownSide);
+            int faction = second[i];
+            if (ContainsFaction(merged ?? first, faction)) continue;
+
+            merged ??= [.. first];
+            merged.Add(faction);
         }
+
+        return merged ?? first;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="factions"/> contains <paramref name="faction"/>.
+    /// </summary>
+    static bool ContainsFaction(IReadOnlyList<int> factions, int faction)
+    {
+        for (int i = 0; i < factions.Count; i++)
+        {
+            if (factions[i] == faction) return true;
+        }
+
+        return false;
     }
 
     /// <summary>

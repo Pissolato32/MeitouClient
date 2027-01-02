@@ -300,6 +300,7 @@ public sealed partial class World : IDisposable
         SetTickSeconds(settings.TickSeconds);
         GameHours = settings.StartHours;
         Walkability = walkability;
+        _groupTravel.ApplyTo(this);
         Players = new PlayerRoster(Player);
         LastingIds = new LastingIds(this);
         CharacterTags = new CharacterTags(this);
@@ -408,6 +409,30 @@ public sealed partial class World : IDisposable
     /// The world seed.
     /// </summary>
     public ulong Seed => Settings.Seed;
+
+    /// <summary>
+    /// The seed of the rolls whose outcome a player can try for again (<see cref="FreshRolls"/>): <see cref="Seed"/> until the host freshens them.
+    /// </summary>
+    public ulong RollSeed => Settings.Seed ^ _freshRolls;
+
+    /// <summary>
+    /// What <see cref="FreshRolls"/> mixes into <see cref="RollSeed"/>; 0 for none.
+    /// </summary>
+    ulong _freshRolls;
+
+    /// <summary>
+    /// Gives a loaded world rolls of its own, before its first tick (#4307): the tick and the roll counters start at 0 on every load and the seed is
+    /// the save's, so the same save answered a chance the same way each time it was loaded. The original draws these rolls from one generator that
+    /// everything draws from, seeded from the clock when the game starts (<c>FUN_14086cf90</c>, <b>Verified</b>) and again while the world
+    /// streams (docs/characters.md). Only <see cref="RollSeed"/>'s rolls
+    /// change, not the layouts rolled from <see cref="Seed"/>. Not saved.
+    /// </summary>
+    public void FreshRolls(ulong salt)
+    {
+        if (Tick != 0) throw new InvalidOperationException("The rolls are freshened before the world's first tick.");
+
+        _freshRolls = salt;
+    }
 
     /// <summary>
     /// The act-out handlers <see cref="TaskStart"/> starts and ends tasks through (filled by the systems that own them, <see cref="ITaskOwner"/>;
@@ -683,7 +708,8 @@ public sealed partial class World : IDisposable
     public bool MissingMaterialsFix { get; set; } = true;
     /// <summary>
     /// A builder fetching a material from a storage or a machine takes all the site still owes of it that fits, and one delivery hands over all it
-    /// carries that is owed (Fixes settings, Meitou, #1999); off, it takes 2 units a trip and delivers one unit of each material per 5 s, as the game
+    /// carries that is owed; builders share demand after carried loads and pending fetches (Fixes settings, Meitou, #1999). Off, it takes
+    /// 2 units a trip and delivers one unit of each material per 5 s, as the game
     /// does (docs/game/buildings-production.md "Material delivery").
     /// </summary>
     public bool FetchAllFix { get; set; } = true;
@@ -706,6 +732,12 @@ public sealed partial class World : IDisposable
     /// (docs/optional-fixes.md "Freed slaves walk back into a cage").
     /// </summary>
     public bool FreedSlaveFix { get; set; } = true;
+    /// <summary>
+    /// At most <see cref="FirstAid.FirstAidSystem.MedicsPerPatient"/> NPC medics treat one patient at a time (Fixes settings, Meitou); off, the medic
+    /// finder's own rules alone decide, under which a whole squad treats one caged prisoner, as the game does (docs/optional-fixes.md "A whole squad
+    /// treats one prisoner").
+    /// </summary>
+    public bool MedicsPerPatientFix { get; set; } = true;
     /// <summary>
     /// An NPC lying in its bed keeps its bed goal (153, 239) while the goal's hours run and it still wants to sleep, and one loaded lying in its bed
     /// takes that goal up again (Fixes settings, Meitou, #1670; <see cref="Ai.TierRungs"/>); off, a goal that outscores the bed, as a leader's
@@ -757,6 +789,10 @@ public sealed partial class World : IDisposable
     /// </summary>
     public bool RobotReplyFix { get; set; } = true;
     /// <summary>
+    /// Visiting Fogmen can put captives on their faction's poles in the current nest even when their mission points elsewhere (#4253).
+    /// </summary>
+    public bool FogmenPolesFix { get; set; } = true;
+    /// <summary>
     /// A freed character's thanks (event 13) cuts in over a line of its own still on show (<see cref="Dialogue.DialogueSystem"/>; Fixes settings,
     /// Meitou, #2060); off, the thanks is dropped while that line shows, as the game does, so a prisoner whose join is in its thanks (Cat in the
     /// Tower of the Dust King) stays where it was freed (docs/optional-fixes.md "Freed prisoners talked to just before stay silent").
@@ -768,6 +804,20 @@ public sealed partial class World : IDisposable
     /// game, so the raid is made round his cage (docs/optional-fixes.md "A raid led by a prisoner").
     /// </summary>
     public bool CaptiveLeaderFix { get; set; } = true;
+    /// <summary>
+    /// Raids and visits approach and announce outside a player outpost's nearest outer gate, arrive within 250 of it even past 0.8 × radius, and
+    /// relocate non-player squads out of sealed player walls on activation (<see cref="Ai.TownExit"/>, <see cref="Ai.AiSystem"/>,
+    /// <see cref="Population.PopulationSystem"/>; Fixes settings, Meitou); off, player outposts pick the last-built qualifying gate regardless of
+    /// approach side or inner partition gates, allow announcements from just inside a gate, and skip activation eviction, as in the game
+    /// (docs/optional-fixes.md "Raids activate and announce inside bases").
+    /// </summary>
+    public bool RaidGateFix { get; set; } = true;
+    /// <summary>
+    /// A regenerating town or nest squad that still has someone alive keeps its survivors and spawns only its missing members
+    /// (<see cref="Population.PopulationSystem"/>; Fixes settings, Meitou); off, it drops its old characters and builds the squad afresh, as the
+    /// game does (docs/optional-fixes.md "Regenerating squads replace survivors").
+    /// </summary>
+    public bool RegenerateMembersOnlyFix { get; set; } = true;
     /// <summary>
     /// Hunger drain stops at a character's free-food floor (<see cref="Bodies.MedicalContext.HoldHungerFloor"/>; Fixes settings, Meitou, #756,
     /// #1931) instead of dipping below it on one tick and bouncing back on the next, so a slave at 100 hunger does not flicker between Starving and
@@ -811,6 +861,13 @@ public sealed partial class World : IDisposable
     /// </summary>
     public bool LimbUnarmedDamageFix { get; set; } = true;
     /// <summary>
+    /// Taking off or swapping a prosthetic leg while standing drops the character straight into crawling without the 3 s knock-out timer
+    /// (<see cref="Bodies.MedicalContext.NoProstheticLegKo"/>; Fixes settings, Meitou); off, posture 0 to 2 writes the 3 s knock-out as in the game,
+    /// which allows triggering playing dead and repeated toughness XP by removing and refitting a leg
+    /// (docs/optional-fixes.md "Removing a prosthetic leg knocks the character out").
+    /// </summary>
+    public bool ProstheticLegKoFix { get; set; } = true;
+    /// <summary>
     /// A player's dog plays with a severed limb in short legs round its squad, and on Hold leaves limbs alone (Fixes settings, Meitou); off, it runs
     /// off with it in legs of 1000-1400 whatever its orders, as in the game (docs/optional-fixes.md "Dogs run off with limbs").
     /// </summary>
@@ -821,15 +878,28 @@ public sealed partial class World : IDisposable
     /// </summary>
     public bool LeftoverSkipFix { get; set; } = true;
     /// <summary>
+    /// Town guards defend non-hostile resident shops of another faction in their own town, witness crimes against them, answer their alarms, and
+    /// neighbouring shops treat goods stolen from them as local (Fixes settings, Meitou); off, guards ignore them and neighbouring shops fence their
+    /// goods at 100% chance when the shop's faction is <c>Adventurer</c>, as in the game
+    /// (docs/optional-fixes.md "Town guards ignore resident shops of another faction").
+    /// </summary>
+    public bool TownProtectsShopsFix { get; set; } = true;
+    /// <summary>
     /// Multiplayer's Learn in place (the server's <c>--learn-in-place</c>, Meitou, off by default; docs/game/loot-recovery.md "Learn in place"): a blueprint or map item is read
     /// where it lies, for the reader's faction, and never moves (<see cref="Trading.BlueprintReading"/>); off, they are taken and read as in the game.
     /// </summary>
     public bool LearnInPlace => Settings.Server?.LearnInPlace == true;
     /// <summary>
     /// The server's vendor respawn (<c>--vendor-respawn</c>, Meitou, off by default; docs/simulation.md "Vendor respawn"): a town shop without its
-    /// vendor for a game day gets a new one (<see cref="Population.ShopVendorRespawn"/>); off, a lost vendor stays lost, as in the game.
+    /// vendor for <see cref="VendorRespawnHours"/> gets a new one (<see cref="Population.ShopVendorRespawn"/>); off, a lost vendor stays lost, as in
+    /// the game.
     /// </summary>
-    public bool VendorRespawn => Settings.Server?.VendorRespawn == true;
+    public bool VendorRespawn => VendorRespawnHours > 0;
+
+    /// <summary>
+    /// How many game hours a town shop goes without its vendor before a new one comes (<see cref="ServerScaling.VendorRespawnHours"/>; 0: off).
+    /// </summary>
+    public double VendorRespawnHours => Settings.Server?.VendorRespawnHours ?? 0;
     /// <summary>
     /// The server's daily restock (<c>--daily-restock</c>, Meitou, off by default; docs/simulation.md "Daily restock"): NPC shops restock
     /// at midnight (<see cref="Trading.TradeSystem"/>); off, from each fill, as in the game.
@@ -841,6 +911,11 @@ public sealed partial class World : IDisposable
     /// faction trades with its own share of an NPC trader's purse (<see cref="Trading.Shop.PurseFor"/>); off, all share one purse, as in the game.
     /// </summary>
     public bool PerPlayerVendorCats => Settings.Server?.PerPlayerVendorCats == true;
+
+    /// <summary>
+    /// Multiplier on the item count rolled when stocking or restocking NPC vendor shops (<c>--vendor-stock-mult</c>, Meitou, 1 by default).
+    /// </summary>
+    public float VendorStockMult => Settings.Server?.VendorStockMult ?? 1;
     /// <summary>
     /// The server's boss respawn (<c>--boss-respawn</c>, Meitou, off by default; docs/simulation.md "Boss respawn"): a unique character dead, imprisoned or
     /// unconscious for this many game hours is made again (<see cref="Population.BossRespawn"/>); 0: never, as in the game.
@@ -857,6 +932,11 @@ public sealed partial class World : IDisposable
     /// filled again this many game hours after a player first opened one (<see cref="Trading.HomeRefill"/>); 0: never, as in the game.
     /// </summary>
     public float LootRespawnHours => Settings.Server?.LootRespawnHours ?? 0;
+    /// <summary>
+    /// Whether guarded labs wait for players to leave and restore missing spider defenders before refilling containers
+    /// (<c>--guard-lab-loot</c>, Meitou, off by default; docs/simulation.md "Loot respawn").
+    /// </summary>
+    public bool GuardLabLoot => Settings.Server?.GuardLabLoot == true;
     /// <summary>
     /// The server's unique respawn (<c>--unique-respawn</c>, Meitou, off by default; docs/simulation.md "Unique respawn"): a town's artifacts
     /// and its homes' special items that are gone from its containers are put back this many game hours after one was first missed
@@ -913,6 +993,13 @@ public sealed partial class World : IDisposable
     public bool FixedNpcRelations => Settings.Server is { NpcRelationsChange: false } && Players.Mode == PlayerMode.FreeClans;
 
     /// <summary>
+    /// The server's town-peace guard for resident NPCs (Meitou, on by default on a Clans server, <c>--npc-ally-town-fights</c> turns it off;
+    /// docs/simulation.md "Resident NPCs stay out of town guard fights"): resident NPCs do not use <c>Protect allies</c> to attack their host
+    /// town's non-hostile guards on behalf of an allied player faction. Never in a single player's world or Co-op.
+    /// </summary>
+    public bool NoNpcAllyTownFights => Settings.Server is { NpcAllyTownFights: false } && Players.Mode == PlayerMode.FreeClans;
+
+    /// <summary>
     /// Whether this character is a registered boss outside player control.
     /// </summary>
     internal bool IsNpcBoss(int target) => Characters.Cold(target) is { IsPlayer: false } && Uniques.IsBoss(Characters.IdOf(target));
@@ -923,9 +1010,9 @@ public sealed partial class World : IDisposable
     /// </summary>
     public bool NoBossAssassination => Settings.Server?.NoBossAssassination == true;
     /// <summary>
-    /// Pursuit limits for resident bosses and their guards, refreshed with the population.
+    /// Pursuit limits for shops, resident bosses and their guards, refreshed with the population.
     /// </summary>
-    internal BossLeash BossLeash { get; } = new();
+    internal ResidentLeash ResidentLeash { get; } = new();
 
     /// <summary>
     /// The server's boss guards factor (<c>--boss-guards</c>, Meitou; docs/simulation.md "Boss guards"): what a living boss's guards at home are
@@ -977,6 +1064,12 @@ public sealed partial class World : IDisposable
     public float InteractionTime => Settings.Server?.InteractionTime ?? 1;
 
     /// <summary>
+    /// The server's knock-out timer cap in seconds of medical time (<see cref="ServerScaling.MaxKoMinutesFor"/>, <c>--max-ko-minutes</c>): 0 in
+    /// single player and by default in Co-op (uncapped), 900 s (15 minutes at 1x speed) by default in Clans.
+    /// </summary>
+    public float MaxKoSeconds => (Settings.Server?.MaxKoMinutesFor(Players.Mode) ?? 0) * 60f;
+
+    /// <summary>
     /// What a BF_BED's healing bonus is multiplied by for a <paramref name="bedroll"/> or a raised bed:
     /// <see cref="Bodies.BodyOptions.BedrollHealRate"/> / <see cref="Bodies.BodyOptions.BedHealRate"/> (Advanced settings "Bedroll healing" /
     /// "Bed healing"; 1 by default).
@@ -1016,6 +1109,29 @@ public sealed partial class World : IDisposable
     public bool KeepGroupSpeedInCombat { get; set; } = true;
 
     /// <summary>
+    /// Backing field for <see cref="GroupTravel"/>.
+    /// </summary>
+    Movement.GroupTravel.GroupTravelRules _groupTravel = new();
+
+    /// <summary>
+    /// How the player's characters travel together (Fixes settings; docs/game/group-travel.md).
+    /// </summary>
+    public Movement.GroupTravel.GroupTravelRules GroupTravel
+    {
+        get => _groupTravel;
+        set
+        {
+            _groupTravel = value;
+            value.ApplyTo(this);
+        }
+    }
+
+    /// <summary>
+    /// The dead ends the player's groups have found (<see cref="Movement.GroupTravel.GroupTravelRules.RemembersDeadEnds"/>), kept in the save.
+    /// </summary>
+    internal Movement.GroupTravel.DeadEnds DeadEnds { get; } = new();
+
+    /// <summary>
     /// The player's pick-ups and right-click takes out of loot, containers and storage go into the character's backpack first, then its slots and
     /// grid (Controls settings, off by default as in the game, where only an open bag window does that).
     /// </summary>
@@ -1032,7 +1148,8 @@ public sealed partial class World : IDisposable
     public bool RotateItems { get; set; }
 
     /// <summary>
-    /// A player's worker taking a machine's output or a bench's finished items to a storage carries as many as the storage has room for (Advanced
+    /// A player's worker taking a machine's output, a bench's finished items or a loose stack to a storage carries as many as the storage has room
+    /// for beside the loads others are bringing it (<see cref="Production.HaulClaims"/>), so it is not left with units that do not fit (Advanced
     /// settings, Meitou, on by default; <see cref="Production.ProductionSystem"/>'s storage load); off, 5 per trip, as the game does
     /// (docs/game/buildings-production.md "NPC town machines").
     /// </summary>
@@ -1041,7 +1158,8 @@ public sealed partial class World : IDisposable
     /// A player's operator at a full mine, farm or machine whose output no storage takes carries it in its own inventory and works on until that is
     /// full (Advanced settings, Meitou, on by default there; <see cref="Production.ProductionSystem"/>'s unstored take); off, it stands idle at the
     /// full machine, as the game does (#2428, docs/game/buildings-production.md "Hauling"), and always at another faction's machine whose goods are
-    /// stolen when taken by hand. A world starts with the game's rule until the host sets the switch from the settings.
+    /// stolen when taken by hand. On, an operator with a "Hauling to" job for a storage or machine that takes the output, but is full, leaves the
+    /// output where it is, at a crafting bench too. A world starts with the game's rule until the host sets the switch from the settings.
     /// </summary>
     public bool CarryUnstoredOutput { get; set; }
     /// <summary>
@@ -1057,6 +1175,16 @@ public sealed partial class World : IDisposable
     /// (docs/game/buildings-production.md "Stock town buildings").
     /// </summary>
     public bool StockBuildings { get; set; }
+    /// <summary>
+    /// Adds the Traders Backpack Large (<see cref="Items.VendorTables.TradersBackpackLargeId"/>) to vendor lists that already stock the Large
+    /// Backpack (<see cref="Items.VendorTables.LargeBackpackId"/>), at the same weight (Advanced settings, off by default; docs/optional-fixes.md).
+    /// Off keeps vanilla vendor lists unchanged.
+    /// </summary>
+    public bool TraderBackpacksInShops
+    {
+        get => VendorTables.TraderBackpacks;
+        set => VendorTables.TraderBackpacks = value;
+    }
     /// <summary>
     /// The player: seat 0 of <see cref="Players"/> and its faction (money, selection).
     /// </summary>
@@ -1203,7 +1331,7 @@ public sealed partial class World : IDisposable
     /// </summary>
     internal Bodies.HealthObservers HealthObservers { get; } = new();
     /// <summary>
-    /// The systems told of character lifecycle and state changes (knockout, limb state, carry, held state, faction, recruit, equip, removal).
+    /// The systems told of character lifecycle, state and status effect changes.
     /// </summary>
     internal CharacterStateObservers StateObservers { get; } = new();
     /// <summary>
@@ -1349,6 +1477,16 @@ public sealed partial class World : IDisposable
     /// </summary>
     public Ground.WorldMaps Maps { get; } = new();
     /// <summary>
+    /// The map feature zone overrides in force (level editor Terrain Features, docs/game/level-editor.md), set by
+    /// <see cref="Ground.DebugSetMapFeatureZones"/> and kept with the save.
+    /// </summary>
+    public Ground.WorldMapFeatures MapFeatures { get; } = new();
+    /// <summary>
+    /// The placed fog volume overrides in force (level editor Terrain Fog, docs/game/level-editor.md), set by
+    /// <see cref="Ground.DebugSetFogVolumes"/> and kept with the save.
+    /// </summary>
+    public Ground.WorldFogVolumes FogVolumes { get; } = new();
+    /// <summary>
     /// The values code mods set on their world states (docs/modding.md "World states"), to read; null until the first, so a world without one is the
     /// game's. Values are set only through the claimed <see cref="ModWorldState"/> handles.
     /// </summary>
@@ -1365,6 +1503,16 @@ public sealed partial class World : IDisposable
     /// Global multiplayer market for player-owned town houses (<see cref="Construction.HouseMarket"/>).
     /// </summary>
     public Construction.HouseMarket HouseMarket { get; } = new();
+
+    /// <summary>
+    /// Clans public works and badge rentals.
+    /// </summary>
+    internal Progression.ClanProjects Projects { get; } = new();
+
+    /// <summary>
+    /// The counters in building order for the shop listings and signs.
+    /// </summary>
+    internal Trading.ShopCounterSites ShopCounters { get; } = new();
 
     /// <summary>
     /// The player shops published to every viewer (<see cref="Trading.PlayerShopListings"/>).
@@ -1464,6 +1612,18 @@ public sealed partial class World : IDisposable
     /// The number of ticks run; during a tick, the number of the tick being run.
     /// </summary>
     public long Tick { get; private set; }
+
+    /// <summary>
+    /// The game time run so far in steps of the configured length (<see cref="WorldSettings.TickSeconds"/>): a Slowshift tick counts as two or three.
+    /// Ages and deadlines of game hours are kept in it, so that a change of <see cref="TickSeconds"/> leaves them alone; <see cref="Tick"/> while
+    /// the length never changed.
+    /// </summary>
+    public long ClockTick { get; private set; }
+
+    /// <summary>
+    /// How far one tick moves <see cref="ClockTick"/>.
+    /// </summary>
+    internal int ClockStep { get; private set; } = 1;
 
     /// <summary>
     /// Begins a short burst on the worker pool so helpers stay warm across closely spaced parallel stages (such as send capture).
@@ -1817,6 +1977,7 @@ public sealed partial class World : IDisposable
         if (TickSeconds == seconds) return;
 
         TickSeconds = seconds;
+        ClockStep = Math.Max(1, (int)MathF.Round(seconds / Settings.TickSeconds));
         SteeringFilter = CombatSteering.FilterWeights(seconds);
         Claims.Configure(seconds);
     }
@@ -1864,14 +2025,14 @@ public sealed partial class World : IDisposable
     }
 
     /// <summary>
-    /// Sets the table's watch on characters entering and leaving it (<see cref="CharacterWatch"/>) once a death observer, an experience filter
-    /// or a health change observer needs it, binding the stats of the characters already in it for the filters; none otherwise.
+    /// Sets the table's watch when a hook needs it, binding the stats of the characters already in it for experience filters.
     /// </summary>
     void WatchCharacters()
     {
         // A table handed over from another world drops that world's watch and its stats' bindings to it, so nothing reports to it or keeps it.
         if (Characters.Watch is { } foreign && !foreign.Of(this))
         {
+            foreign.WatchEffects(false);
             Characters.Watch = null;
             Bodies.ExperienceFilters.UnbindAll(this);
         }
@@ -1879,6 +2040,7 @@ public sealed partial class World : IDisposable
         if (!DeathObservers.Active && !ExperienceFilters.Active && !HealthObservers.Active && !StateObservers.Active) return;
 
         Characters.Watch ??= new CharacterWatch(this);
+        Characters.Watch.WatchEffects(StateObservers.Effects?.Hooks.Active == true);
         if (ExperienceFilters.Active) Bodies.ExperienceFilters.BindAll(this);
     }
 
@@ -2059,6 +2221,7 @@ public sealed partial class World : IDisposable
         // 8. Publish.
         Squads.Refresh(table, Player.Faction);
         Players.Prune(table, Squads);
+        Players.Exchange.SyncDeals(this);
         table.Phase = TablePhase.Outside;
         table.EndTick();
         StateObservers.Loaded?.TellPending(this);
@@ -2067,6 +2230,7 @@ public sealed partial class World : IDisposable
         ActionLog?.Observe(this);
         prof?.Part("end tick");   // F12: the squads, the prune, the table's end and the logs, apart from the snapshot
         Tick++;
+        ClockTick += ClockStep;
         GameHours += TickSeconds / SecondsPerGameHour;
         if (publish && Settings.PublishSnapshots) Publish(prof, farShared: true, views);
 
@@ -2082,12 +2246,14 @@ public sealed partial class World : IDisposable
     /// Applies the terrain commands among <paramref name="due"/> and moves the characters standing on the ground they changed with it
     /// (<see cref="Ground.WorldTerrain.MoveStanding"/>), then the map commands (<see cref="Ground.WorldMaps.Take"/>). Serial phases only.
     /// </summary>
-    void TakeTerrain(IReadOnlyList<SimCommand> due)
+    internal void TakeTerrain(IReadOnlyList<SimCommand> due)
     {
         var before = Terrain.Patches;
         Terrain.Take(due);
         Terrain.MoveStanding(Characters, before);
         Maps.Take(due);
+        MapFeatures.Take(due);
+        FogVolumes.Take(due);
     }
 
     /// <summary>
@@ -2104,6 +2270,7 @@ public sealed partial class World : IDisposable
         SystemOf<Construction.ConstructionSystem>()?.CheckExpiry(this, now);
         _infrastructure.StepRealTime(this, now);
         Players.Exchange.Maintain(this, now);
+        Projects.Maintain(this, now);
     }
 
     /// <summary>
@@ -2258,6 +2425,7 @@ public sealed partial class World : IDisposable
     {
         table.Phase = TablePhase.Commit;
         ModFaults.Settle();   // a mod system that threw in a parallel phase stops here, before its effects of the tick are applied
+        StateObservers.Effects?.TellWaiting(this);   // status effects changed in the parallel phases
         DeathObservers.Sweep(this);   // the deaths of the parallel phases (and of the inputs), before the blows of the commit
 
         _effects.Clear();
@@ -2277,6 +2445,7 @@ public sealed partial class World : IDisposable
             prof?.Lap(TickProfile.Commit, e.System);
         }
 
+        Projects.Arena?.Commit(this);
         Squads.Refresh(table, Player.Faction);
         prof?.Lap(TickProfile.Commit);
         table.Phase = TablePhase.SlowWorld;
@@ -2820,6 +2989,12 @@ public sealed partial class World : IDisposable
         // only once a map patch is in force
         ("map patches", static (World w, ref StateHasher h) => { if (w.Maps.Any) w.Maps.Hash(ref h); }),
 
+        // only once a map feature zone is edited
+        ("map features", static (World w, ref StateHasher h) => { if (w.MapFeatures.Any) w.MapFeatures.Hash(ref h); }),
+
+        // only once fog volumes are edited
+        ("fog volumes", static (World w, ref StateHasher h) => { if (w.FogVolumes.Any) w.FogVolumes.Hash(ref h); }),
+
         // only while a code mod's world state has a value
         ("mod states", static (World w, ref StateHasher h) => w.HashModStates(ref h)),
 
@@ -2855,7 +3030,9 @@ public sealed partial class World : IDisposable
     {
         var h = new StateHasher();
         h.Add(Seed);
+        if (_freshRolls != 0) h.Add(_freshRolls);
         h.Add(Tick);
+        if (ClockTick != Tick) h.Add(ClockTick);
         foreach (var (_, part) in StateParts) part(this, ref h);
 
         return h.Value;
@@ -2913,9 +3090,10 @@ public sealed partial class World : IDisposable
     {
         _pool.Dispose();
 
-        // a stats object kept past the world (by a mod, say) must not keep the world alive through its experience binding
+        // Stats held by a mod must not keep a discarded world alive.
         if (Characters.Watch?.Of(this) != true) return;
 
+        Characters.Watch.WatchEffects(false);
         Bodies.ExperienceFilters.UnbindAll(this);
         Characters.Watch = null;
     }

@@ -10,9 +10,8 @@ namespace Meitou.Simulation.Player;
 /// A right click on an item of a player character's own window (<c>FUN_140714a20</c>, <b>Observed</b>), one unit (all with
 /// <see cref="QuickMoveItem.All"/>, repeated until a move fails): money becomes cats; a worn item goes to the main grid (else the open bag); a
 /// grid item to the slot that takes it, else a prosthetic onto its stump, else from the main grid into the open bag, and a bag item to the main
-/// grid. A blueprint is read for the clicking character's faction
-/// (<see cref="Production.ProductionSystem.Learn(World, PlayerFaction, ItemInstance)"/>) and used up when it taught something, unless it is read
-/// in place (<see cref="World.LearnInPlace"/>); map items are <see cref="ReadMapItem"/>.
+/// grid. A blueprint is read for the clicking character's faction (<see cref="Trading.BlueprintReading.ReadCarried"/>).
+/// Map items are <see cref="ReadMapItem"/>.
 /// </summary>
 sealed class QuickMoves(PopulationData? data)
 {
@@ -46,17 +45,7 @@ sealed class QuickMoves(PopulationData? data)
         var faction = world.Players.Played(cold.Faction);
         if (item.Type == FcsRecordType.Blueprint && faction is not null)
         {
-            // One read whatever Shift says: a second unit would only say "Research already known".
-            if (world.SystemOf<Production.ProductionSystem>()?.Learn(world, faction, item) != true) return;
-
-            // Under Learn in place the blueprint stays for the next reader (Trading.BlueprintReading).
-            if (!world.LearnInPlace)
-            {
-                root.RemoveOne(item);
-                world.LootRecovery.NoteUsedUp(item);
-            }
-
-            ItemUseObservers.Report(world, ItemUseKind.Blueprint, item.Record, table.IdOf(s), null, 1, true);
+            Trading.BlueprintReading.ReadCarried(world, faction, table.IdOf(s), root, item);
             return;
         }
 
@@ -93,7 +82,10 @@ sealed class QuickMoves(PopulationData? data)
         if (cold.Medical?.LimbPart(fitted) is not { Limb: Bodies.LimbState.Replaced } part || part.ReplacementItem != item)
             return;
         holder.Items.Remove(item);
-        if (!root.AddTo("main", item) && !(bag?.AddTo("backpack_content", item) ?? false))
+
+        // The bag only when the grid has no room: added to both, the one item lay in two places and a save wrote it twice (#4883).
+        if (!root.AddTo("main", item)
+            && !(bag is not null && InventoryCommands.FitsInBag(item, root.Backpack) && bag.AddTo("backpack_content", item)))
         {
             holder.Items.Add(item);
             return;
@@ -143,14 +135,14 @@ sealed class QuickMoves(PopulationData? data)
         if (worn)
         {
             return !shut && root.AddTo("main", unit)
-                || unit.Contents != bag && InventoryCommands.FitsInBag(unit) && (bag?.AddTo("backpack_content", unit) ?? false);
+                || unit.Contents != bag && InventoryCommands.FitsInBag(unit, root.Backpack) && (bag?.AddTo("backpack_content", unit) ?? false);
         }
         if (InventoryCommands.TryEquip(root, unit, cold)) return true;
         if (from == "main" && InventoryCommands.TryWearBag(root, unit, cold)) return true;
         if (data is not null && InventoryCommands.TryFitLimb(root, unit, cold, data.Items) is { } fitted) return fitted;
         if (from == "backpack_content") return !shut && root.AddTo("main", unit);   // out of the open bag into the main grid
 
-        return from == "main" && bag is not null && InventoryCommands.FitsInBag(unit) && bag.AddTo("backpack_content", unit);
+        return from == "main" && bag is not null && InventoryCommands.FitsInBag(unit, root.Backpack) && bag.AddTo("backpack_content", unit);
     }
 
     /// <summary>
@@ -175,7 +167,7 @@ sealed class QuickMoves(PopulationData? data)
         if (InventoryCommands.MoveInto(holder, item, InventoryCommands.ClickCount(item, quick.All ? 0 : 1), into, quick.IntoBag, out bool wear,
                 taker) == 0)
         {
-            world.Post(quick, $"{world.ShownName(taker, ShownPlace.Notice)} has no room for {item.ShownName()}.");
+            world.Post(quick, Loc.Tr("{1} has no room for {2}.", world.ShownName(taker, ShownPlace.Notice), item.ShownName()));
             return;
         }
         if (worn) _assembly?.RefreshEquipment(from);

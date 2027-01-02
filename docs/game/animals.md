@@ -82,7 +82,7 @@ Pose/LOD distances can scale by animal size in engine, not original scheduler pr
 | Character slot | Human | Animal | Used by |
 | --- | --- | --- | --- |
 | 0x238 (`vfunc_71`) | 1 | `HP mult` (`+0x6dc`; read by `14062f000`, 1 when 0 or below) | part body scale (+0x5c), blood capacity |
-| 0x250 (`vfunc_74`) | the humanoid stats object | null | blood capacity uses s = 1; the hit path cannot sever limbs (`FUN_14064edc0` also returns at once when `vfunc 0x248` `asAnimal` is non-null, so eating, racks and worsening ticks never sever animal limbs either; **Verified**) |
+| 0x250 (`vfunc_74`) | the humanoid stats object | null | blood capacity uses s = 1; the hit path cannot sever limbs (`FUN_14064edc0` also returns at once when `vfunc 0x248` `asAnimal` is non-null, so eating, racks and worsening ticks never sever animal limbs either; the same test leaves a robot animal's parts without wear, `14064f4a3`; **Verified**) |
 | 0x390 (`vfunc_114`) | 1 | lerp(`+0x700`, `scale min`, `scale max`) | part HP multiplier (+0x58, rewritten each tick), blood capacity, hunger rate |
 | 0x398 (`vfunc_115`) | 1 | `+0x700`, the age ([Ageing](#ageing)) | the stats multiplier `+0x34`, the save's `age`, the run value's (0.5 + 0.5 x age) (`FUN_140883db0`, **Verified** by decompile: a pup at 0.2 runs at 0.6 of an adult's value; Meitou `Speed.RunValue`) |
 
@@ -110,12 +110,17 @@ Pose/LOD distances can scale by animal size in engine, not original scheduler pr
 
 Clip filter (`FUN_14051d660`, **Verified** for the strafe list, Inferred for walk and run): a clip with `stealth mode` 1 is kept only while the animal sneaks; animals never sneak (the stealth flag is written only by the Character sneak setter), so such a clip is never picked. Meitou drops it in `AnimationLibrary.BuildAnimals`.
 
+Turning (`AnimAnimal` vslot 8 `FUN_1405b1370`, **Verified** disassembly `0x1405b14ca..0x1405b14f5`; `FUN_14088806b`): an animal turns toward its target yaw at `0.2 × turn rate` rad/s (`step = 0.2 * turnRate * dt`) and sets its turning flag (`+0x304`) while `|delta| > 10 × step` (`halfAngle > dt × turnRate`); `chooseAttack` returns none while `+0x304` is set. Animal root motion (`AnimationClass::update` `FUN_1405b68c0`) rotates by orientation only and is not scaled by `ScaleK`. Meitou: `AnimationSystem.FollowFacing`, `CharacterAnimation.AnimalTurning`, `CombatSystem.PickTechnique`.
+
 Job clips: an animal standing in a captive job's clip (eating a body: `eat`) plays the ANIMAL_ANIMATION of that record name from its own list; the library's first record of the name is the humanoid ANIMATION `eat` (43889), which an animal skeleton cannot play. Blood Spider, Skin Spider, the dogs and raptors have it; the Skimmer's `eat (attack1)` is taken by its name's start (engine choice); the gorillos' and Land Bat's skeletons lack the clip, so they stand in an idle (**Verified** by headless check of the merged base data, #623). Meitou: `AnimalPlan.Action`.
 
 Sleeping on the ground: `Task_SleepOnFloor`'s start (`FUN_140348170`, **Verified** by decompile) names its animation `sleeponfloor`, the record name of
 the Down column, so an animal asleep plays its fall once, then its lying clip, as a downed one does. **Observed** (original 1.0.68, issue #1438's save, a
 `skimmer patrol group nocturnal` pack by day): the Skimmers lie sunk in the sand, only their backs and spines showing (its `sleep`). Meitou:
-`AnimationSystem.UpdateAnimal` for an animal resting with the sleep behaviour. The same start turns the sleeper, human or animal, to a random
+`AnimationSystem.AnimalSleeps` for an animal resting with the sleep behaviour, and for one in a bed (#4419): a bedroll's functionality names `sleeponfloor`,
+the record name of the Down column; a raised bed names `sleepinbed`, which no animal has, and an animal lies in one the same way (engine choice). After a load, or
+when it comes into a client's view, it lies in its bed at once, without the fall (engine choice); one whose skeleton has no clip in the Down column stays in its
+idle. The same start turns the sleeper, human or animal, to a random
 heading: x and z each uniform in -1..1, normalised, set at once through CharMovement `faceDirection` (vfunc `0x30`, `FUN_140665250` writes the
 heading; **Verified** by decompile). Spawned members all face one way (the squad maker passes the identity rotation, `FUN_1405836e0`, and
 `FUN_140583400` and the factory `FUN_140581770` keep the rotation given, their only rolls being the morph index and the money item; **Verified**), so a pack that lies down where it spawned keeps its spawn row ([offsets](factions-squads-towns.md)) but faces
@@ -172,7 +177,9 @@ moving an item out of its inventory clears it, and a loot take (or an item moved
   adding flesh. The ordinary [self-healing tick](character-stats.md) fills the difference; Meitou's self-healing keeps up the same way. A code mod's raised part multiplier (Limb Toughness, `HealthPart.HpMultiplier`) grows with the size instead of being overwritten by it: overwritten, the medical tick healed only to the plain maximum and a growing animal showed a permanent wound of the mod's bonus (#2133, **Observed** with the port loaded on the reporter's save: a Golden Wolf teen's stomach and chest stuck 5 HP under the raised maximum, healing again after the change).
 - Saves: GAMESTATE_CHARACTER float `age` = slot 0x398 (`FUN_1406280a0`), read back through slot 0x388 (**Verified**: 159 828 vanilla platoon
   records all have it, people 1, animals 0.00002 .. 2.07). Loading an animal below 0.99 rebuilds its look (`FUN_140627b30`).
-- Age word (slot 0x3a0, `FUN_1408882b0`): below 0.4 "Pup", below 0.6 "Teen", up to 1.1 "Adult", above "Elder".
+- Age word (slot 0x3a0, `FUN_1408882b0`, **Verified**): below 0.4 "Pup", below 0.6 "Teen", up to 1.1 "Adult", above "Elder". Meitou (engine
+  choice): 1.1 itself is "Elder" too. Growth stops at 1.1, and at 30 updates a second one step is only 2 or 3 of a float's smallest steps there
+  (`lifespan` 40), so about one animal in three stopped at exactly 1.1 and stayed "Adult" for good (#4864).
 
 - `+0x6fc` is only the step gate of that look refresh (**Verified**: the decompile reads it only in `FUN_1405cdf00` and sets it in the constructor
   `FUN_1405c8150`). Gameplay reads the live age (slot 0x398, `FUN_1405e2010` returns `+0x700`): the mouth-food update `FUN_1405dc650`, the dog-play scores
@@ -264,9 +271,18 @@ speaker, opens the character trading window (`CharacterTrading_AnimalBuying` `FU
 1. every animal (slot 0x248) within 3000 units of the speaker, of the speaker's faction, whose town (`FUN_1405ce5f0`) is the speaker's, not dead;
 2. then the animals of the speaker's own platoon within 2304 units not dead and not yet listed.
 
-Who sells (**Verified**, rebirth.mod SQUAD_TEMPLATE records under the install's load order, #736): `Merchant Nomads` (63537, `is trader`) is led by
-`Nomad Animal Trader` (63538), whose package reaches DA 48; the goat herders `Nomads` (42336: 1 to 5 `Nomad`, 3 to 7 Goats, a Pack Beast) are led by a plain
-`Nomad` with no talk line of its own, so they sell nothing.
+Nomads (**Verified**, base load order through rebirth.mod, squad and town references, animal races and event-1 dialogue paths to DA 48, #736).
+Counts are before squad scaling.
+
+- Travelling `Merchant Nomads` (63537) have a `Nomad Animal Trader` (63538), 1 to 4 Pack Beasts (Garru), 1 to 3 Pack Bulls and 0 to 1 Wild Bull.
+  The template sets `is trader` but has no `vendors` list.
+- Settled Nomads and Settled Nomad Village use `Town Merchant Nomad shop` (63750), with `Nomad Animal Trader Town` (63752),
+  2 to 4 Garru and 1 to 3 Wild Bulls.
+- The goat herders `Nomads` (42336, 1 to 5 Nomads, 3 to 7 Goats and a Pack Beast) have a plain `Nomad` leader with no talk line and sell nothing.
+
+**Verified** (same load order and dialogue check, Holy Farm 18024): the Holy Farm Leader offers DA 48. Domesticated Bulls belong to a
+separate `holy farm bulls` squad in the town's bar list. Cornelius, Settler's Pup and Beloved Goat have `unique` set on their animal records.
+[Server daily restock](../simulation.md#daily-restock-meitou-only) covers only non-unique animals in the seller's own template.
 
 Rows: price = (val0 if 1 or more, else 14000) x (age + 0.1), truncated. Panel 1 "Strength:" (stats vfunc 0x10) and "Melee Attack:"
 (`FUN_140884ee0`; both read the age), "Gender:" Female / Male (appearance `sex female`, `FUN_140295a50`); panel 2 the name and "Age:" with

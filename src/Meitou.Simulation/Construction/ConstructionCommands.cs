@@ -61,7 +61,8 @@ public sealed record DismantleOrder(IReadOnlyList<CharacterId> Characters, strin
 
 /// <summary>
 /// The selection panel's Dismantle once confirmed (<c>Building::confirmDismantle</c>): the player's site is dismantled at once, its
-/// furniture destroyed.
+/// furniture destroyed. For a piece of the camp round a home in the player's own town, that whole camp goes
+/// (<see cref="Population.PopulationSystem.DismantleCamp"/>).
 /// </summary>
 public sealed record ConfirmDismantle(string Site) : SimCommand;
 
@@ -200,6 +201,13 @@ public sealed record SetTownAllyBuildAccess(int Town, OutpostBuildAccess Access)
 /// flag in place while keeping its construction progress, machine inventory, locks and occupants intact.
 /// </summary>
 public sealed record MoveBuilding(string Site, Vector3 Position, Quaternion Rotation, int Floor = 0, string? Parent = null,
+    bool Outside = false) : SimCommand;
+
+/// <summary>
+/// Level editor's move of any non-level site (including town-owned, other-faction or ruined sites placed in the editor, bypassing road-block and
+/// ownership checks).
+/// </summary>
+public sealed record DebugMoveBuilding(string Site, Vector3 Position, Quaternion Rotation, int Floor = 0, string? Parent = null,
     bool Outside = false) : SimCommand;
 
 /// <summary>

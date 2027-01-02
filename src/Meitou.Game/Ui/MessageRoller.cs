@@ -63,11 +63,46 @@ sealed class MessageRoller(PlayerInterface player)
     /// </summary>
     internal void QueueNotice(string text, bool error, string? logText, bool announcement = false)
     {
-        string line = Loc.Tr(text).ReplaceLineEndings(" ");
-        player.DialogueLog.LogMessage("", logText?.ReplaceLineEndings(" ") ?? line, MessageTone.System);
+        string line = LogNotice(text, logText);
         if (IsQueuedOrShown(line)) return;
 
         _noticeQueue.Enqueue((line, error, announcement ? AnnouncementHoldSeconds : NoticeHoldSeconds, announcement));
+    }
+
+    /// <summary>
+    /// Logs the message and shows its line immediately at full alpha, replacing any non-announcement notice currently on screen.
+    /// </summary>
+    internal void ReplaceNotice(string text, bool error = false, string? logText = null)
+    {
+        string line = LogNotice(text, logText);
+        if (_notice is { Announcement: true } active)
+            _noticeQueue.Enqueue((active.Text, active.Error, MathF.Max(_noticeHold, 1), true));
+
+        _notice = (line, error, false);
+        _noticeHold = NoticeHoldSeconds;
+        _noticeAlpha = 1;
+        _noticeAt = System.Diagnostics.Stopwatch.GetTimestamp();
+    }
+
+    /// <summary>
+    /// Translates and logs a notice line in <see cref="DialogueLog"/>, returning the single-line text for the panel.
+    /// </summary>
+    string LogNotice(string text, string? logText)
+    {
+        string line = Loc.Tr(text).ReplaceLineEndings(" ");
+        player.DialogueLog.LogMessage("", logText?.ReplaceLineEndings(" ") ?? line, MessageTone.System);
+        return line;
+    }
+
+    /// <summary>
+    /// Drops the message shown and those waiting: they told of a world that is gone (the original's <c>GameWorld::resetGame</c> empties its panel on
+    /// every load, import and new game, docs/game/ui-screens.md "Messages"). A server's announcements stay: they come with the chat, not the world.
+    /// </summary>
+    internal void Clear()
+    {
+        if (_notice is { Announcement: false }) _notice = null;
+        for (int left = _noticeQueue.Count; left > 0; left--)
+            if (_noticeQueue.Dequeue() is { Announcement: true } kept) _noticeQueue.Enqueue(kept);
     }
 
     /// <summary>
@@ -113,7 +148,11 @@ sealed class MessageRoller(PlayerInterface player)
         var root = MessageLayout.Roots[0];
         var b = new UiBindings();
         if (player.FaithfulHud.Find("MessagePanel") is { RealPosition: true } slot)
-            b.RelativePositions[root] = root.Position with { X = slot.Position.X, Y = MathF.Max(slot.Position.Y, minY) };
+        {
+            // Its own size at the slot, shrinking with the HUD.
+            var at = player.HudPanelRect(root with { Position = root.Position with { X = slot.Position.X, Y = slot.Position.Y } });
+            b.Positions[root.Name] = at with { Y = MathF.Max(at.Y, MathF.Truncate(minY * player.Height)) };
+        }
         else if (minY > 0f)
             b.RelativePositions[root] = root.Position with { Y = MathF.Max(root.Position.Y, minY) };
         b.Text["MessageTextBox"] = shown.Text;
@@ -135,7 +174,8 @@ sealed class MessageRoller(PlayerInterface player)
             };
         }
 
+        float? scale = player.HudScale != player.InterfaceScale ? player.HudScale : null;
         var arranged = MyGuiPresentation.Arrange(MessageLayout, player.Width, player.Height, b, player.UiResources.Layers);
-        controls.AddRange(arranged.Select(c => c with { Pickable = false }));
+        controls.AddRange(arranged.Select(c => c with { Pickable = false, InterfaceScale = scale }));
     }
 }

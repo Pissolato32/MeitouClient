@@ -134,6 +134,11 @@ public sealed class CharacterCold
     CharacterTable? _table;
 
     /// <summary>
+    /// The world observing this character's effects, if any.
+    /// </summary>
+    internal World? EffectWorld => _table?.Watch?.EffectWorld;
+
+    /// <summary>
     /// The table's columns of the values the sweeps test first while the record is in the table (<see cref="ColdColumns"/>); null outside it.
     /// </summary>
     ColdColumns? _columns;
@@ -153,6 +158,7 @@ public sealed class CharacterCold
         _table = table;
         _columns = columns;
         _slot = slot;
+        OrderQueue.Bound = this;
         _medical?.BindColumns(columns, slot);
         columns.Write(slot, this);
         if (_slaveMaster >= 0) table.AddSlaveMaster(_slaveMaster, slot);
@@ -170,6 +176,7 @@ public sealed class CharacterCold
         if (_slaveMaster >= 0) table.RemoveSlaveMaster(_slaveMaster, _slot);
         if (_speedGroup >= 0) table.RemoveSpeedGroup(_speedGroup, _slot);
         if (_ai is not null) _ai.PostChanged -= Mark;
+        OrderQueue.Bound = null;
         _medical?.UnbindColumns(columns);
         _columns = null;
         _table = null;
@@ -410,6 +417,12 @@ public sealed class CharacterCold
     public Vector2 BlockedAt { get; set; }
 
     /// <summary>
+    /// Where a walker near the end of a way that stops short of its goal last got anywhere, and when (<see cref="MovementSystem.RestSeconds"/>). Not
+    /// hashed.
+    /// </summary>
+    internal (Vector2 At, long Tick) NearEnd { get; set; }
+
+    /// <summary>
     /// Position at the start of the NPC's current stretch of walking without advancing a final arrival radius. Not hashed.
     /// </summary>
     internal Vector3 WalkAnchor { get; set; }
@@ -534,6 +547,17 @@ public sealed class CharacterCold
     /// (Shift); changed only by the character's own partition or a serial phase.
     /// </summary>
     public OrderQueue OrderQueue { get; } = new();
+
+    /// <summary>
+    /// Acts a PATROL goal or has order 22 first in its queue, running or waiting for its first point (a squad that moved out of a bought
+    /// building, <see cref="Ai.EngineOrders"/>).
+    /// </summary>
+    internal bool Patrols => Ai is { PatrolGoal: true } || OrderQueue.PatrolFront;
+
+    /// <summary>
+    /// A change at the front of this character's order queue can start or end a patrol between the population system's full passes.
+    /// </summary>
+    internal void PatrolOrderChanged() => Mark(ColdColumn.Patrol);
 
     /// <summary>
     /// The height a walk's goal was given at (a move order's clicked ground, a site's or fixture's floor, the character walked to), for the goal
@@ -706,6 +730,14 @@ public sealed class CharacterCold
 
             if (value is null) _stats?.UnbindExperience();
             else value.TakeExperienceBinding(_stats);
+
+            if (EffectWorld is not null)
+            {
+                // The stats may already have moved to another character.
+                if (_stats?.EffectsOrNull is { } old && old.Owner == this) old.Owner = null;
+                if (value?.EffectsOrNull is { } next) next.Owner = this;
+            }
+
             _stats = value;
         }
     }
@@ -770,6 +802,11 @@ public sealed class CharacterCold
     public WaterCost WaterTime { get; set; }
 
     /// <summary>
+    /// Its top speed out of the water, also while it is in it (0 before its first body step). Set with <see cref="WaterTime"/>, derived like it.
+    /// </summary>
+    public float DrySpeed { get; set; }
+
+    /// <summary>
     /// Its faction's FACTION <c>road preference</c> (0: none), with which trips over 1000 take the roads (<see cref="RoadNetwork.Route"/>).
     /// </summary>
     public float RoadPreference { get; set; }
@@ -829,7 +866,7 @@ public sealed class CharacterCold
     /// </summary>
     public Vector3 BloodMark { get; set; }
     /// <summary>
-    /// The drip build-up while it bleeds being carried (see <see cref="BloodMark"/>).
+    /// The drip build-up while it bleeds upright or being carried (see <see cref="BloodMark"/>).
     /// </summary>
     public float BloodDrip { get; set; }
 
@@ -946,8 +983,9 @@ public sealed class CharacterCold
     public Items.Inventory? Inventory { get; set; }
 
     /// <summary>
-    /// The tick it died at (-1: alive); the corpse decays 12 game hours later (<see cref="BodySystem.SlowWorld"/>, which holds the clock back while
-    /// it is carried or held). Its sign tells dead from alive; its age is <see cref="DeadTicks"/>, never the tick minus this.
+    /// The <see cref="World.ClockTick"/> it died at (-1: alive); the corpse decays 12 game hours later
+    /// (<see cref="BodySystem.SlowWorld"/>, which holds the clock back while it is carried or held). Its sign tells dead
+    /// from alive; its age is <see cref="DeadTicks"/>, never the tick minus this.
     /// </summary>
     public long DiedTick
     {
@@ -977,8 +1015,8 @@ public sealed class CharacterCold
     public long DiedEarlierTicks { get; set; }
 
     /// <summary>
-    /// How many ticks it has lain dead at <paramref name="tick"/>, -1 while alive: the one way to read a corpse's age; never subtract
-    /// <see cref="DiedTick"/> from a tick directly.
+    /// How many ticks it has lain dead at the <see cref="World.ClockTick"/> <paramref name="tick"/>, -1 while alive: the one way to
+    /// read a corpse's age; never subtract <see cref="DiedTick"/> from a tick directly.
     /// </summary>
     public long DeadTicks(long tick) => DiedTick < 0 ? -1 : tick - DiedTick + DiedEarlierTicks;
 
@@ -1223,7 +1261,7 @@ public sealed class CharacterCold
     public float SteerSpeed { get; set; }
 
     /// <summary>
-    /// The nav agent's own speed along its path, moved toward the wanted one at <see cref="MovementSystem.PathAcceleration"/>. A turn slows the step
+    /// The nav agent's own speed along its path, moved toward the wanted one at <see cref="MovementSystem.PathAcceleration(CharacterCold)"/>. A turn slows the step
     /// it takes, not this, so a walker taking a bend does not lose its pace bit by bit; 0 when it stands, lies or is held.
     /// </summary>
     public float AgentSpeed { get; set; }
@@ -1746,14 +1784,12 @@ public sealed class CharacterCold
     public bool KnockoutHeard { get; set; }
 
     /// <summary>
-    /// Extra stealth knock-out attempts queued by repeated clicks during a swing (<see cref="CharacterTask.StealthKo"/>), rolled on consecutive
-    /// ticks after the swing lands. Runtime only; hashed while non-zero.
+    /// Unused; retained for 0.51.0 public API compatibility.
     /// </summary>
     public int KnockoutExtra { get; set; }
 
     /// <summary>
-    /// Whether a strike in the current stealth knock-out burst missed while retaliation was deferred for remaining <see cref="KnockoutExtra"/>
-    /// attempts. Runtime only; hashed while set.
+    /// Unused; retained for 0.51.0 public API compatibility.
     /// </summary>
     public bool KnockoutMissed { get; set; }
 
@@ -1800,6 +1836,12 @@ public sealed class CharacterCold
     /// below 0); cleared with the task. Runtime only; hashed with the task.
     /// </summary>
     public Carrying.LootStart LootFlags { get; set; }
+
+    /// <summary>
+    /// The seat (<see cref="Player.PlayerSeat.Id"/>) whose window a loot with <see cref="Carrying.LootStart.OpensWindow"/> opens; means nothing
+    /// without the flag. Runtime only; hashed with the flag.
+    /// </summary>
+    internal int LootSeat { get; set; }
 
     /// <summary>
     /// The character, told to open an inventory window (loot or container), was in combat or had an ally near it in combat when told
@@ -1995,6 +2037,7 @@ public sealed class CharacterCold
 
             if (_ai is not null) _ai.PostChanged += Mark;
             Mark(ColdColumn.Mind);
+            Mark(ColdColumn.Patrol);
             Mark(ColdColumn.Turret);
             Mark(ColdColumn.Operator);
             Mark(ColdColumn.Sitting);
@@ -2141,8 +2184,9 @@ public sealed class CharacterCold
     public bool FormerVendor { get; set; }
 
     /// <summary>
-    /// A unique character's old body after the server's boss respawn made the unique again (<see cref="Population.BossRespawn"/>): the unique table
-    /// no longer follows it, wherever it is, dead or alive. Meitou's own state, saved as <c>meitou former unique</c>. Hashed only while set.
+    /// A character of a unique's record the unique table does not follow, wherever it is, dead or alive: the old body after the server's boss respawn
+    /// made the unique again (<see cref="Population.BossRespawn"/>), or a later player's copy of a start's unique character.
+    /// Meitou's own state, saved as <c>meitou former unique</c>. Hashed only while set.
     /// </summary>
     public bool FormerUnique { get; set; }
 
@@ -2191,6 +2235,14 @@ public sealed class CharacterCold
     /// <c>tn</c> (<see cref="Saving.CrimeSave"/>); hashed while set.
     /// </summary>
     public bool Freed { get; set; }
+
+    /// <summary>
+    /// When the access pass a released prisoner holds runs out, in game hours (the bounty manager's <c>+0x50</c>, Character <c>+0x140</c>; 0: none):
+    /// <c>Task_ReleasePrisoner</c> gives one of <see cref="Locks.LockSystem.AccessPassHours"/>, and until then nobody calls it a trespasser
+    /// (<see cref="Crime.CrimeSystem.Trespasses"/>). Saved as <c>meitou access pass</c> (<see cref="Saving.CrimeSave"/>; the original
+    /// does not save it); hashed while set.
+    /// </summary>
+    public double AccessPassUntil { get; set; }
 
     /// <summary>
     /// The town the character is in for its status (the original's status <c>+0x88</c>, <see cref="Ai.AiSystem.StatusTownAt"/>): kept up by
@@ -2301,6 +2353,14 @@ public sealed class CharacterCold
     /// Cleared by every slave state change and reset, which add the job again. Saved as <c>meitou slave disobeys</c> (<see cref="Saving.SlaveSave"/>); not hashed.
     /// </summary>
     public bool ObedienceLost { get; set; }
+
+    /// <summary>
+    /// A player faction let this NPC slave, escaped slave or ex-slave out (<see cref="Locks.LockSystem.FreeBy"/>, under <see cref="World.FreedSlaveFix"/>,
+    /// a Meitou fix): it goes to no cage by itself (<see cref="Kidnap.CaptiveSystem.FreedStaysOut"/>) until it is enslaved again or free.
+    /// <see cref="Freed"/> does not tell it: that mark ends outside every town and any releaser sets it. Saved as <c>meitou slave let out</c>
+    /// (<see cref="Saving.SlaveSave"/>).
+    /// </summary>
+    public bool SlaveLetOut { get; set; }
 
     /// <summary>
     /// Its head is shaven (<c>CharacterHuman::isHeadShaven</c>, Character vslot 124 <c>0x3e0</c>: the appearance's <c>shaved</c>, <b>Verified</b>;
@@ -2640,7 +2700,7 @@ public sealed class CharacterCold
     }
 
     /// <summary>
-    /// The world tick at which <see cref="Mouth"/> was taken.
+    /// The <see cref="World.ClockTick"/> at which <see cref="Mouth"/> was taken.
     /// </summary>
     public long MouthSinceTick { get; set; }
 
@@ -2804,6 +2864,14 @@ public sealed class CharacterCold
     /// Hashed with <see cref="HaulTo"/>.
     /// </summary>
     public int? HaulItem { get; set; }
+
+    /// <summary>
+    /// The weapon the character took on its back to carry it to a storage, as it fits no grid (<see cref="Production.ProductionSystem"/>, #4450):
+    /// its record and the row of the back it lies in, as the character's own weapon may lie in the other (null: none, what lies there is its own).
+    /// Forgotten once that weapon is off that row (<see cref="Bodies.CharacterAssembly.RefreshEquipment"/>). Hashed and saved
+    /// (<see cref="Saving.BackLoadSave"/>).
+    /// </summary>
+    public (string Record, int Row)? BackLoad { get; set; }
 
     /// <summary>
     /// The clip the operator plays while it works (the functionality's <c>animation</c>).
@@ -3869,18 +3937,14 @@ public sealed class CharacterTable
             hasher.Add(k.CarryTarget);
             hasher.Add(k.LiftTime);
             hasher.Add((int)resume);
-            if (c.Task == (byte)CharacterTask.StealthKo)
-            {
-                hasher.Add(k.KnockoutHeard);
-                if (k.KnockoutExtra != 0) hasher.Add(0x4B6F4578 ^ k.KnockoutExtra);
-                if (k.KnockoutMissed) hasher.Add(0x4B6F4D73);
-            }
+            if (c.Task == (byte)CharacterTask.StealthKo) hasher.Add(k.KnockoutHeard);
             if (k.Kidnapping) hasher.Add(0x4B69646E);
             if (k.Snatching) hasher.Add(0x536E6174);
             if (k.AdminLift) hasher.Add(0x41646D4C);
             if (k.ConsentedLift) hasher.Add(0x436F6E4C);
             if (k.Foraging) hasher.Add(0x466F7267);
             if (k.LootFlags != 0) hasher.Add(0x4C6F6F74 ^ (int)k.LootFlags);
+            if ((k.LootFlags & Carrying.LootStart.OpensWindow) != 0) hasher.Add(k.LootSeat);
         }
     }
 
@@ -4030,6 +4094,12 @@ public sealed class CharacterTable
         }
         if (k.KidnapVictim) hasher.Add(0x4B696476);
         if (k.Freed) hasher.Add(0x46726564);
+        if (k.SlaveLetOut) hasher.Add(0x534C4F74);
+        if (k.AccessPassUntil > 0)
+        {
+            hasher.Add(0x50617373);
+            hasher.Add(k.AccessPassUntil);
+        }
         if (k.Ordered) hasher.Add(0x4F72646E);
         if (k.SlaveState != 0)
         {
@@ -4197,6 +4267,11 @@ public sealed class CharacterTable
 
         if (k.HaulTo is { } haulTo) hasher.Add(Rng.StableHash(haulTo));
         if (k.HaulItem is { } haulItem) hasher.Add(haulItem);
+        if (k.BackLoad is { } backLoad)
+        {
+            hasher.Add(Rng.StableHash(backLoad.Record));
+            hasher.Add(backLoad.Row);
+        }
     }
 
     /// <summary>

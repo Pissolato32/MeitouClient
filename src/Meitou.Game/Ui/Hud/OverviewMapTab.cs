@@ -144,12 +144,13 @@ internal sealed class OverviewMapTab
         bool multiplayer = map.IsMultiplayer(snapshot);
         bool clans = map.IsClans(snapshot);
         bool hasPvpZone = clans && !string.IsNullOrWhiteSpace(snapshot.Rules.PvpZone);
+        bool outpostTiers = map.OffersOutpostTiers(snapshot);
         map.BuildNativeFrame(viewport, out var imageBounds, _nativeIcons, _nativeLabels);
 
         var pinnedMarkets = map.PinnedMarketEntries(snapshot);
         UiRect? drawerR = _pinsDrawerOpen ? ResolveDrawerRect(viewport, s) : null;
         UiRect? editorR = _draft is not null ? ResolveEditorRect(viewport, multiplayer, s) : null;
-        UiRect? filtersR = _filtersOpen ? ResolveFiltersRect(viewport, clans, hasPvpZone, s) : null;
+        UiRect? filtersR = _filtersOpen ? ResolveFiltersRect(viewport, clans, hasPvpZone, outpostTiers, s) : null;
         UiRect? marketsR = !_pinsDrawerOpen && pinnedMarkets.Count > 0
             ? ResolvePinnedMarketsRect(viewport, pinnedMarkets.Count, s)
             : null;
@@ -157,7 +158,7 @@ internal sealed class OverviewMapTab
         HandleMapInput(canvas, player, map, viewport, drawerR, editorR, filtersR, marketsR, s);
 
         var ptr = canvas.Input.Pointer;
-        bool overOverlay = OverAnyOverlay(ptr, drawerR, editorR, filtersR, marketsR);
+        bool overOverlay = OverAnyOverlay(ptr, drawerR, editorR, filtersR, marketsR) || player.ContextMenuWindow.ContextMenuOpen;
         bool showPlacingCursor = _placingPin && !canvas.Input.BlockedByWindow && !overOverlay && viewport.Contains(ptr.X, ptr.Y);
         map.PlacingPinCursor = showPlacingCursor;
 
@@ -171,11 +172,12 @@ internal sealed class OverviewMapTab
 
         canvas.Renderer.Rect(imageBounds, Vector4.Zero, 0f, canvas.Tokens.PlateRim with { W = 0.35f }, 1f);
         DrawMarkers(canvas, player, map, snapshot, viewport, overOverlay, s);
+        DrawHubMapBadge(canvas, map, snapshot, imageBounds, viewport, overOverlay, s);
         if (map.ShowPings) DrawMapPingPulses(canvas, map, snapshot, imageBounds, s);
         DrawCursorCoordsBadge(canvas, map, viewport, drawerR, editorR, filtersR, marketsR, s);
         if (_placingPin) DrawPlacingBanner(canvas, viewport, s);
         if (showPlacingCursor) MeitouPanelHelpers.DrawCursorHintPill(canvas, Loc.Tr("+ Pin"), ptr, viewport, s);
-        if (filtersR is { } fr) DrawFiltersCard(canvas, player, map, clans, hasPvpZone, fr, s);
+        if (filtersR is { } fr) DrawFiltersCard(canvas, player, map, clans, hasPvpZone, outpostTiers, fr, s);
         if (marketsR is { } mr) DrawPinnedMarketsCard(canvas, map, pinnedMarkets, mr, s);
         if (drawerR is { } dr) DrawPinsDrawer(canvas, player, map, snapshot, pinnedMarkets, multiplayer, dr, s);
         if (editorR is { } er && _draft is not null) DrawPinEditorCard(canvas, player, multiplayer, clans, er, s);
@@ -297,9 +299,46 @@ internal sealed class OverviewMapTab
             float textW = canvas.Renderer.MeasureText(label.Text, px);
             float tx = label.CenterX - textW * 0.5f;
             float ty = label.TopY;
-            canvas.Renderer.DrawText(label.Text, tx + 1f, ty + 1f, px, shadowColour);
+            canvas.Renderer.DrawText(label.Text, tx + 1f, ty + 1f, px, shadowColour, shadow: true);
             canvas.Renderer.DrawText(label.Text, tx, ty, px, label.Colour);
         }
+    }
+
+    /// <summary>
+    /// Draws the special clickable Hub restoration medallion beside The Hub on the world map; hovering previews progress and clicking opens the
+    /// contributor leaderboard from anywhere.
+    /// </summary>
+    static void DrawHubMapBadge(KitCanvas canvas, WorldMap map, WorldSnapshot snapshot, UiRect imageBounds, UiRect viewport, bool overOverlay, float s)
+    {
+        if (!map.TryGetHubMapBadge(imageBounds, snapshot, out var badgeR, out var projects) || projects is null) return;
+        if (badgeR.X + badgeR.Width < viewport.X || badgeR.X > viewport.X + viewport.Width
+            || badgeR.Y + badgeR.Height < viewport.Y || badgeR.Y > viewport.Y + viewport.Height)
+            return;
+
+        var t = canvas.Tokens;
+        var ptr = canvas.Input.Pointer;
+        bool hovered = !canvas.Input.BlockedByWindow && !overOverlay && viewport.Contains(ptr.X, ptr.Y) && badgeR.Contains(ptr.X, ptr.Y);
+
+        float pulse = 0.35f + 0.25f * canvas.Motion.Pulse(0.55f);
+        float haloPad = (hovered ? 4.5f : 3f) * s;
+        var haloR = new UiRect(badgeR.X - haloPad, badgeR.Y - haloPad, badgeR.Width + haloPad * 2f, badgeR.Height + haloPad * 2f);
+        canvas.Renderer.Rect(haloR, t.BrassLight with { W = hovered ? 0.28f : 0.12f }, haloR.Width * 0.5f,
+            t.BrassLight with { W = hovered ? 0.85f : pulse }, 1.2f * s);
+
+        var coreFill = hovered ? new Vector4(0.24f, 0.18f, 0.11f, 0.96f) : new Vector4(0.14f, 0.10f, 0.07f, 0.94f);
+        var coreRim = projects.Tier >= 5 ? t.Good : hovered ? t.PaperLight : t.BrassLight;
+        canvas.Renderer.Rect(badgeR, coreFill, badgeR.Width * 0.5f, coreRim, 1.8f * s);
+
+        string badgeText = projects.Tier >= 5 ? "★" : "T" + projects.Tier;
+        canvas.DrawCenteredText(badgeText, badgeR, 11.5f * s, projects.Tier >= 5 ? t.Good : t.PaperLight);
+
+        if (!hovered) return;
+
+        string tip = TooltipRuntime.TitleTag + Loc.Tr("Hub contributions")
+            + "\n" + TooltipRuntime.MainTag + Loc.Tr("Tier {1}", projects.Tier) + " (" + projects.Tier + "/5)"
+            + "\n" + TooltipRuntime.MainTag + Loc.Tr("Contributing clans {1}", projects.Contributors);
+        canvas.Input.HoveredTooltip = tip;
+        canvas.Input.HoveredRect = badgeR;
     }
 
     /// <summary>
@@ -387,7 +426,7 @@ internal sealed class OverviewMapTab
     {
         var input = canvas.Input;
         var ptr = input.Pointer;
-        bool overOverlay = OverAnyOverlay(ptr, drawerR, editorR, filtersR, marketsR);
+        bool overOverlay = OverAnyOverlay(ptr, drawerR, editorR, filtersR, marketsR) || player.ContextMenuWindow.ContextMenuOpen;
         bool inside = !input.BlockedByWindow && !overOverlay && viewport.Contains(ptr.X, ptr.Y);
 
         if (!overOverlay)
@@ -421,13 +460,13 @@ internal sealed class OverviewMapTab
             else
             {
                 if (_leftStart is { } start && Vector2.Distance(start, ptr) <= 4f * MathF.Max(1f, s) && inside)
-                    HandleMapClick(input, map, ptr);
+                    HandleMapClick(input, player, map, ptr);
                 _panLast = null;
                 _leftStart = null;
             }
         }
 
-        if (right) _rightPressed = true;
+        if (right && (_placingPin || !map.TryAdminRightDown(ptr))) _rightPressed = true;
         if (_rightPressed && input.RightJustReleased)
         {
             _rightPressed = false;
@@ -455,11 +494,17 @@ internal sealed class OverviewMapTab
     }
 
     /// <summary>
-    /// Handles a short left click on the map: places a new pin (when armed or Shift-clicked), opens an existing custom pin, offers a place shared in
-    /// chat as a new pin, or runs debug pick.
+    /// Handles a short left click on the map: opens the Hub contributor leaderboard from The Hub's map emblem, places a new pin (when armed or
+    /// Shift-clicked), opens an existing custom pin, offers a place shared in chat as a new pin, or runs debug pick.
     /// </summary>
-    void HandleMapClick(KitInput input, WorldMap map, Vector2 ptr)
+    void HandleMapClick(KitInput input, PlayerInterface player, WorldMap map, Vector2 ptr)
     {
+        if (!_placingPin && !input.ShiftHeld && map.HitTestHubBadge(ptr))
+        {
+            player.HubWindow.Open(leaderboard: true);
+            return;
+        }
+
         if (_placingPin || input.ShiftHeld)
         {
             if (map.WorldAt(ptr) is { } world)
@@ -938,20 +983,34 @@ internal sealed class OverviewMapTab
         var legendR = new UiRect(legendX, barR.Y, legendW, barR.Height);
         MeitouPanelHelpers.DrawWarmWell(canvas, legendR, 4f);
 
+        bool clans = map.IsClans(snapshot);
         float x = legendR.X + 12f * s;
         float px = 11.5f * s;
         float ty = legendR.Y + (legendR.Height - canvas.Renderer.LineHeight(px)) * 0.5f;
-        DrawLegendSwatch(canvas, ref x, legendR, ty, px, WorldMap.PlayerColour, Loc.Tr("Player"), s);
+        DrawLegendSwatch(canvas, ref x, legendR, ty, px, WorldMap.PlayerColour, Loc.Tr("Player"), s,
+            Loc.Tr("Your own characters and outposts."));
         if (map.IsMultiplayer(snapshot))
         {
-            DrawLegendSwatch(canvas, ref x, legendR, ty, px, WorldMap.MemberColour, Loc.Tr("Member"), s);
-            if (map.IsClans(snapshot))
-                DrawLegendSwatch(canvas, ref x, legendR, ty, px, WorldMap.CoalitionColour, Loc.Tr("Coalition"), s);
+            DrawLegendSwatch(canvas, ref x, legendR, ty, px, WorldMap.MemberColour, Loc.Tr("Member"), s,
+                Loc.Tr("Characters in your faction controlled by other players."));
+            if (clans)
+                DrawLegendSwatch(canvas, ref x, legendR, ty, px, WorldMap.CoalitionColour, Loc.Tr("Coalition"), s,
+                    Loc.Tr("Temporary coalition mates. Their online characters appear across the entire map."));
         }
 
-        DrawLegendSwatch(canvas, ref x, legendR, ty, px, WorldMap.AllyColour, Loc.Tr("Ally"), s);
-        DrawLegendSwatch(canvas, ref x, legendR, ty, px, WorldMap.NeutralColour, Loc.Tr("Neutral"), s);
-        DrawLegendSwatch(canvas, ref x, legendR, ty, px, WorldMap.EnemyColour, Loc.Tr("Enemy"), s);
+        string allyTip = clans
+            ? Loc.Tr("Player factions with a permanent alliance treaty (shown map-wide), allied NPC factions (relation 50+), and hired mercenaries.")
+            : Loc.Tr("Allied NPC factions (relation 50+) and hired mercenary squads.");
+        string neutralTip = clans
+            ? Loc.Tr("Neutral NPC factions, and nearby non-allied players within your loaded range.")
+            : Loc.Tr("Neutral NPC factions and towns.");
+        string enemyTip = clans
+            ? Loc.Tr("Hostile factions, enemy raids, and downed allies.")
+            : Loc.Tr("Hostile factions and enemy raids.");
+
+        DrawLegendSwatch(canvas, ref x, legendR, ty, px, WorldMap.AllyColour, Loc.Tr("Ally"), s, allyTip);
+        DrawLegendSwatch(canvas, ref x, legendR, ty, px, WorldMap.NeutralColour, Loc.Tr("Neutral"), s, neutralTip);
+        DrawLegendSwatch(canvas, ref x, legendR, ty, px, WorldMap.EnemyColour, Loc.Tr("Enemy"), s, enemyTip);
 
         string hint = Loc.Tr("Shift-click to pin | Right-click to move");
         float hintW = canvas.Renderer.MeasureText(hint, 11f * s);
@@ -964,32 +1023,47 @@ internal sealed class OverviewMapTab
     }
 
     /// <summary>
-    /// Draws a single colour dot + label inside the map legend strip.
+    /// Draws a single colour dot + label inside the map legend strip, showing <paramref name="tooltip"/> on hover.
     /// </summary>
-    static void DrawLegendSwatch(KitCanvas canvas, ref float x, UiRect barR, float ty, float px, Vector4 colour, string label, float s)
+    static void DrawLegendSwatch(KitCanvas canvas, ref float x, UiRect barR, float ty, float px, Vector4 colour, string label, float s,
+        string? tooltip = null)
     {
+        float startX = x;
         float dot = 8f * s;
+        float textW = canvas.Renderer.MeasureText(label, px);
+        float endX = startX + dot + 5f * s + textW;
+        bool hovered = false;
+        if (!string.IsNullOrEmpty(tooltip))
+        {
+            var hitR = new UiRect(startX - 3f * s, barR.Y, endX - startX + 6f * s, barR.Height);
+            hovered = canvas.Input.Hovers(hitR);
+            if (hovered) canvas.Input.SetTooltip(hitR, tooltip);
+        }
+
         float dy = barR.Y + (barR.Height - dot) * 0.5f;
-        canvas.Renderer.Rect(new UiRect(x, dy, dot, dot), colour, dot * 0.5f, canvas.Tokens.PlateRim with { W = 0.6f }, 1f);
-        x += dot + 5f * s;
-        x += canvas.Renderer.DrawText(label, x, ty, px, canvas.Tokens.Main) + 14f * s;
+        canvas.Renderer.Rect(new UiRect(startX, dy, dot, dot), colour, dot * 0.5f, canvas.Tokens.PlateRim with { W = 0.6f }, 1f);
+        canvas.Renderer.DrawText(label, startX + dot + 5f * s, ty, px, hovered ? canvas.Tokens.BrassLight : canvas.Tokens.Main);
+        x = endX + 14f * s;
     }
 
     /// <summary>
-    /// Computes the top-left Map Pin Filters card bounds inside <paramref name="viewport"/>.
+    /// Computes the top-left Map Pin Filters card bounds inside <paramref name="viewport"/>, with the outposts section when
+    /// <paramref name="outpostTiers"/> is set.
     /// </summary>
-    static UiRect ResolveFiltersRect(UiRect viewport, bool clans, bool hasPvpZone, float s)
+    static UiRect ResolveFiltersRect(UiRect viewport, bool clans, bool hasPvpZone, bool outpostTiers, float s)
     {
-        int rows = (clans ? 8 : 5) + (hasPvpZone ? 1 : 0) + WorldMap.OutpostTiers.Length;
+        int rows = (clans ? 8 : 5) + (hasPvpZone ? 1 : 0) + (outpostTiers ? WorldMap.OutpostTiers.Length : 0);
         float w = 186f * s;
-        float h = 34f * s + 24f * s + rows * 25f * s + 10f * s;
+        float h = 34f * s + (outpostTiers ? 24f * s : 0f) + rows * 25f * s + 10f * s;
         return new(viewport.X + 10f * s, viewport.Y + 10f * s, w, h);
     }
 
     /// <summary>
-    /// Draws the collapsible Map Pin Filters checkbox card inside the map viewport.
+    /// Draws the collapsible Map Pin Filters checkbox card inside the map viewport, with the outposts section when
+    /// <paramref name="outpostTiers"/> is set (<see cref="WorldMap.OffersOutpostTiers"/>).
     /// </summary>
-    void DrawFiltersCard(KitCanvas canvas, PlayerInterface player, WorldMap map, bool clans, bool hasPvpZone, UiRect r, float s)
+    void DrawFiltersCard(KitCanvas canvas, PlayerInterface player, WorldMap map, bool clans, bool hasPvpZone, bool outpostTiers, UiRect r,
+        float s)
     {
         canvas.Plate(r, 5f, dropShadow: true);
         float pad = 10f * s;
@@ -1009,14 +1083,18 @@ internal sealed class OverviewMapTab
         y += closeSz + 8f * s;
 
         int idx = 0;
-        map.ShowOwnPins = DrawFilterRow(canvas, player, ref y, x, w, idx++, WorldMap.PlayerColour, Loc.Tr("Own characters"), map.ShowOwnPins, s);
+        map.ShowOwnPins = DrawFilterRow(canvas, player, ref y, x, w, idx++, WorldMap.PlayerColour, Loc.Tr("Own characters"), map.ShowOwnPins, s,
+            tooltip: Loc.Tr("Your own characters and outposts."));
         if (clans)
         {
             map.ShowCoalitionPins = DrawFilterRow(canvas, player, ref y, x, w, idx++, WorldMap.CoalitionColour, Loc.Tr("Coalition"),
-                map.ShowCoalitionPins, s);
-            map.ShowAllyPins = DrawFilterRow(canvas, player, ref y, x, w, idx++, WorldMap.AllyColour, Loc.Tr("Allies"), map.ShowAllyPins, s);
+                map.ShowCoalitionPins, s,
+                tooltip: Loc.Tr("Temporary coalition mates. Their online characters appear across the entire map."));
+            map.ShowAllyPins = DrawFilterRow(canvas, player, ref y, x, w, idx++, WorldMap.AllyColour, Loc.Tr("Allies"), map.ShowAllyPins, s,
+                tooltip: Loc.Tr("Player factions with a permanent alliance treaty (shown map-wide), allied NPC factions (relation 50+), and hired mercenaries."));
             map.ShowOtherPlayerPins = DrawFilterRow(canvas, player, ref y, x, w, idx++, WorldMap.NeutralColour, Loc.Tr("Other players"),
-                map.ShowOtherPlayerPins, s);
+                map.ShowOtherPlayerPins, s,
+                tooltip: Loc.Tr("Non-allied player factions. Only shown while within your loaded range."));
         }
 
         map.ShowCustomPins = DrawFilterRow(canvas, player, ref y, x, w, idx++, WorldMap.MarketPinColour, Loc.Tr("Custom pins"), map.ShowCustomPins,
@@ -1037,6 +1115,8 @@ internal sealed class OverviewMapTab
             }
         }
 
+        if (!outpostTiers) return;
+
         y += 6f * s;
         MeitouPanelHelpers.DrawSectionHeader(canvas, Loc.Tr("Outposts"), new UiRect(x, y, w, 16f * s), s);
         y += 18f * s;
@@ -1055,10 +1135,15 @@ internal sealed class OverviewMapTab
     /// and returns its toggled state.
     /// </summary>
     static bool DrawFilterRow(KitCanvas canvas, PlayerInterface player, ref float y, float x, float w, int index, Vector4 dotCol, string label,
-        bool current, float s, string? iconGroup = null)
+        bool current, float s, string? iconGroup = null, string? tooltip = null)
     {
         float rowH = 25f * s;
         float tickSz = 19f * s;
+        if (!string.IsNullOrEmpty(tooltip))
+        {
+            var rowR = new UiRect(x, y, w, rowH);
+            if (canvas.Input.Hovers(rowR)) canvas.Input.SetTooltip(rowR, tooltip);
+        }
         float leadW = 8f * s;
         if (iconGroup is not null
             && player.UiTextures?.TryResolveImageSampled(player.UiResources, "Kenshi_MapMarkers", iconGroup, iconGroup) is { } sprite)

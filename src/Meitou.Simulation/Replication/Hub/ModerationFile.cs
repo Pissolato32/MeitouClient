@@ -31,7 +31,15 @@ sealed record BanRecord(string PlayerId, string Name, string Reason, string By, 
 /// <param name="By">The identity of who muted them.</param>
 /// <param name="ByName">The name of who muted them.</param>
 /// <param name="At">When (UTC).</param>
-sealed record MuteRecord(string PlayerId, string Name, string By, string ByName, DateTime At);
+/// <param name="Until">When it ends (UTC); null for a mute for good.</param>
+sealed record MuteRecord(string PlayerId, string Name, string By, string ByName, DateTime At,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTime? Until = null)
+{
+    /// <summary>
+    /// Whether the mute is in force at <paramref name="now"/>.
+    /// </summary>
+    public bool InForce(DateTime now) => Until is not { } until || now < until;
+}
 
 /// <summary>
 /// A warning as the moderation file keeps it: shown to the warned player until they confirm it, then kept for the moderators.
@@ -57,17 +65,17 @@ sealed record WarningRecord(long Id, string PlayerId, string Name, string Reason
 sealed record RulesAcceptanceRecord(string PlayerId, string Name, string Hash, DateTime At);
 
 /// <summary>
-/// The server's bans, mutes and warnings (docs/replication.md "Moderation"): kept in a JSON file of the server's own, apart from the world's saves, so a
+/// The server's bans, mutes and warnings (docs/replication.md "Moderation"): kept by the server, apart from the world's saves, so a
 /// restart or a load keeps them. The file is read again whenever it changed, so the server's operator can edit it while the server runs. A file that cannot be read
 /// is never written over: <see cref="Readable"/> turns false and every change is refused until it can be read. Without a file (null) the lists live in
 /// memory for the run.
 /// </summary>
-sealed class ModerationFile(string? path)
+sealed class ModerationFile(string? path, IServerStore? store = null)
 {
     /// <summary>
     /// The file's shape.
     /// </summary>
-    sealed class Content
+    internal sealed class Content
     {
         /// <summary>
         /// The bans, expired ones dropped on each write.
@@ -93,7 +101,7 @@ sealed class ModerationFile(string? path)
     /// <summary>
     /// How the file is written: indented, for the operator to read.
     /// </summary>
-    static readonly JsonSerializerOptions Options = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    internal static readonly JsonSerializerOptions Options = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     /// <summary>
     /// The lists as last read or written.
@@ -155,13 +163,18 @@ sealed class ModerationFile(string? path)
     }
 
     /// <summary>
-    /// Whether <paramref name="playerId"/> is muted.
+    /// The mute of <paramref name="playerId"/> in force at <paramref name="now"/>; null when there is none.
     /// </summary>
-    public bool IsMuted(string playerId)
+    public MuteRecord? MuteOf(string playerId, DateTime now)
     {
         Refresh();
-        return _content.Mutes.Any(m => m.PlayerId == playerId);
+        return _content.Mutes.LastOrDefault(m => m.PlayerId == playerId && m.InForce(now));
     }
+
+    /// <summary>
+    /// Whether <paramref name="playerId"/> is muted.
+    /// </summary>
+    public bool IsMuted(string playerId) => MuteOf(playerId, DateTime.UtcNow) is not null;
 
     /// <summary>
     /// Writes <paramref name="ban"/>, replacing any ban of the same identity; false when the file cannot be read or written (nothing changed).
@@ -248,6 +261,30 @@ sealed class ModerationFile(string? path)
     }
 
     /// <summary>
+    /// Returns the newest non-empty name recorded for <paramref name="playerId"/> across rules acceptances, warnings, mutes and bans.
+    /// </summary>
+    public string? LastKnownName(string playerId)
+    {
+        Refresh();
+        return _content.RulesAccepted.Where(r => r.PlayerId == playerId && r.Name.Length > 0).Select(r => (r.Name, r.At))
+            .Concat(_content.Warnings.Where(w => w.PlayerId == playerId && w.Name.Length > 0).Select(w => (w.Name, w.At)))
+            .Concat(_content.Mutes.Where(m => m.PlayerId == playerId && m.Name.Length > 0).Select(m => (m.Name, m.At)))
+            .Concat(_content.Bans.Where(b => b.PlayerId == playerId && b.Name.Length > 0).Select(b => (b.Name, b.At)))
+            .OrderByDescending(x => x.At)
+            .Select(x => x.Name)
+            .FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Returns the last non-empty IP recorded on an existing ban row for <paramref name="playerId"/>.
+    /// </summary>
+    public string? LastKnownIp(string playerId)
+    {
+        Refresh();
+        return _content.Bans.LastOrDefault(b => b.PlayerId == playerId && b.Ip is { Length: > 0 })?.Ip;
+    }
+
+    /// <summary>
     /// Changes the lists as read now and writes them (the bans that ended dropped); false, with nothing changed, when the file cannot be read or written.
     /// </summary>
     bool Change(Action<Content> edit)
@@ -263,7 +300,9 @@ sealed class ModerationFile(string? path)
             RulesAccepted = [.. _content.RulesAccepted],
         };
         edit(changed);
-        changed.Bans.RemoveAll(b => !b.InForce(DateTime.UtcNow));
+        var now = DateTime.UtcNow;
+        changed.Bans.RemoveAll(b => !b.InForce(now));
+        changed.Mutes.RemoveAll(m => !m.InForce(now));
         if (path is not null && !Write(path, changed)) return false;
 
         _content = changed;
@@ -277,6 +316,12 @@ sealed class ModerationFile(string? path)
     {
         try
         {
+            if (store is not null)
+            {
+                store.SaveModeration(_content, content);
+                return true;
+            }
+
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(file))!);
             string written = file + ".new";
             File.WriteAllText(written, JsonSerializer.Serialize(content, Options));
@@ -292,12 +337,35 @@ sealed class ModerationFile(string? path)
     }
 
     /// <summary>
+    /// Keep the last known state on failure but refuse admissions and writes.
+    /// </summary>
+    void RefreshStore(IServerStore database)
+    {
+        try
+        {
+            _content = database.RefreshModeration() ?? _content;
+            _unreadable = false;
+        }
+        catch (IOException)
+        {
+            if (!_unreadable) Console.Error.WriteLine("hub       cannot read moderation database");
+            _unreadable = true;
+        }
+    }
+
+    /// <summary>
     /// Reads the file again when it was written since it was last read; one that cannot be read leaves the lists as they were and
     /// <see cref="_unreadable"/> set.
     /// </summary>
     void Refresh()
     {
         if (path is null) return;
+        if (store is not null)
+        {
+            RefreshStore(store);
+            return;
+        }
+
         if (!File.Exists(path))
         {
             (_content, _readAt, _unreadable) = (new Content(), null, false);

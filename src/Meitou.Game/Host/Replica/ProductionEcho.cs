@@ -260,6 +260,7 @@ sealed class ProductionEcho
             Bills = bills ?? predicted.Bills,
             Done = server.Done,
             BaseStock = server.BaseStock,
+            GradedStock = server.GradedStock,
         };
 
         return WithRunningCraft(merged, server, site, snapshot);
@@ -447,7 +448,7 @@ sealed class ProductionEcho
 
                 if (fixOrder)
                 {
-                    if (index < i && IndexAfterMove(index, from, to) >= IndexAfterMove(i, from, to)) return false;
+                    if (index < i && ProductionSystem.IndexAfterMove(index, from, to) >= ProductionSystem.IndexAfterMove(i, from, to)) return false;
                 }
                 else
                 {
@@ -458,18 +459,6 @@ sealed class ProductionEcho
         }
 
         return true;
-    }
-
-    /// <summary>
-    /// Index of <paramref name="index"/> after moving <paramref name="from"/> to <paramref name="to"/>.
-    /// </summary>
-    static int IndexAfterMove(int index, int from, int to)
-    {
-        if (index == from) return to;
-        if (from < to && index > from && index <= to) return index - 1;
-        if (from > to && index >= to && index < from) return index + 1;
-
-        return index;
     }
 
     /// <summary>
@@ -645,7 +634,11 @@ sealed class ProductionEcho
         {
             if (craft.BillIndex(bill.Id) >= 0) return false;
 
-            if (option.Product is { } item) bill = bill.WithStock(craft.BaseStock.GetValueOrDefault(item.Record));
+            if (option.Product is { } item)
+            {
+                int stock = CraftBillSettings.CountStock(craft.BaseStock, craft.GradedStock, option.Kind, item.Record, option.Level, bill.Settings);
+                bill = bill.WithStock(stock);
+            }
             craft = craft with { Repeat = false };
         }
 

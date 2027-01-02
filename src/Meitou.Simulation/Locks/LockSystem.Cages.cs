@@ -40,7 +40,7 @@ public sealed partial class LockSystem
             return;
 
         if (!Conscious(pc)) return;
-        int best = NearestWorker(world, order, order.Characters, cage, TaskType.ReleasePrisoner);
+        int best = PlayerOrders.NearestTaker(world, order, order.Characters, TaskType.ReleasePrisoner, cage.Position);
         if (best >= 0)
             StartWork(world, best, CharacterTask.GoTo, TaskType.ReleasePrisoner, cage.Id, order.Prisoner, queued: order.Queued);
     }
@@ -59,31 +59,10 @@ public sealed partial class LockSystem
         if (world.Fixtures.Find(order.Cage) is not { Kind: FixtureKind.Cage } cage || !FixtureRegistry.IsFree(table, cage))
             return;
 
-        int best = NearestWorker(world, order, order.Characters, cage, TaskType.UseCage);
+        int best = PlayerOrders.NearestTaker(world, order, order.Characters, TaskType.UseCage, cage.Position);
         if (best < 0 || !table.Cold(best)!.Carrying.IsNone) return;
         var point = OrderEntry.AtBuilding(world, order, cage.Position);
         StartWork(world, best, CharacterTask.GoTo, TaskType.UseCage, cage.Id, queued: order.Queued, point: point);
-    }
-
-    /// <summary>
-    /// The slot of the player's free, awake, uncarried character whose repertoire has <paramref name="row"/> nearest <paramref name="where"/> among
-    /// <paramref name="who"/> (the selection of <paramref name="order"/>'s seat when empty); -1 when none.
-    /// </summary>
-    static int NearestWorker(World world, SimCommand order, IReadOnlyList<CharacterId> who, Fixture where, TaskType row)
-    {
-        var table = world.Characters;
-        int best = -1;
-        float bestDistance = float.MaxValue;
-        foreach (var id in world.Ordered(order, who))
-        {
-            if (!table.TryResolveNext(id, out int s) || table.Cold(s) is not { Medical.Incapacitated: false, IsImprisoned: false } c
-                    || !c.CarriedBy.IsNone
-                || !TaskStart.Eligible(world, c, row)) continue;
-            float d = Vector2.Distance(Flat(table.Next[s].Position), Flat(where.Position));
-            if (d < bestDistance) (best, bestDistance) = (s, d);
-        }
-
-        return best;
     }
 
     /// <summary>
@@ -215,12 +194,19 @@ public sealed partial class LockSystem
     }
 
     /// <summary>
+    /// How long the access pass of a released prisoner lasts, in game hours (<c>DAT_1416c18b0</c>, 60 minutes; <b>Verified</b>).
+    /// </summary>
+    internal const double AccessPassHours = 1;
+
+    /// <summary>
     /// The start of Task_ReleasePrisoner (<c>FUN_1403570a0</c>, Verified): the prisoner is marked freed (status <c>+0xea</c>, set unconditionally;
     /// the status update drops it outside every town, <see cref="Crime.ArrestSystem"/>), released, then a releaser of a faction that books bounties
     /// tells it it may go (event 46 from the releaser), else a releaser of the player's faction is thanked (event 13 from the prisoner); in those two
     /// cases the prisoner gets order 133 (<see cref="FreedPrisoner"/>). With <see cref="World.FreedSlaveFix"/> (Meitou fix) an NPC slave a
     /// player-faction releaser frees stops obeying its owner and becomes an escaped slave (a player-faction slave has no thanks-and-escape dialogue and keeps its
-    /// Obedient Slave job).
+    /// Obedient Slave job). The prisoner's squad drops its TEMP_ENEMY tags on everyone (<c>FUN_140671e70</c>), the
+    /// releaser's squad drops every short-term tag on the prisoner (<c>FUN_1406787d0</c>), and every releaser gives the prisoner an access pass
+    /// (<see cref="CharacterCold.AccessPassUntil"/>).
     /// </summary>
     internal static bool FreeBy(World world, CharacterId releaser, int faction, CharacterId prisoner, CrimeSystem? crimes) =>
         FreeBy(world, releaser, faction, prisoner, crimes, CrimeEndReason.Released);
@@ -234,8 +220,10 @@ public sealed partial class LockSystem
         if (!world.Fixtures.Release(world, prisoner, faction, crimes, jailer: true, reason)) return false;
         world.Fixtures.NoteHeld(world, prisoner, HeldCause.Released, releaser);
 
+        if (world.Characters.Cold(p) is { } released) released.AccessPassUntil = world.GameHours + AccessPassHours;
+
         var talk = world.SystemOf<Dialogue.DialogueSystem>();
-        StayFreeIfSlave(world, faction, prisoner, talk);
+        StayFreeIfSlave(world, faction, prisoner, talk, fromCage: true);
 
         // The release message goes with Create_Character on the interface, for a player-faction prisoner with no slave state.
         if (world.Characters.Cold(p) is { IsPlayer: true, SlaveState: 0 })
@@ -244,7 +232,9 @@ public sealed partial class LockSystem
         if (world.Characters.TryResolveNext(releaser, out int r) && talk is not null)
         {
             talk.Forgive(world, p, releaser);   // the prisoner forgives the releaser (FUN_14067aca0, both orders)
+            if (world.Characters.Cold(p) is { SquadId: >= 0 } freed) talk.Memory.ClearShortOfAll(freed.SquadId, Dialogue.MemoryTag.TempEnemy);
             if (books) talk.Forgive(world, r, prisoner);
+            if (world.Characters.Cold(r) is { SquadId: >= 0 } guard) talk.Memory.ClearShort(guard.SquadId, prisoner);
         }
 
         if (books)
@@ -261,21 +251,27 @@ public sealed partial class LockSystem
     /// <summary>
     /// Runs <see cref="StayFree"/> when a player faction frees an NPC slave under <see cref="World.FreedSlaveFix"/> (releasing it from a cage, or
     /// picking, cutting or breaking its cage's lock or its shackles), marking it freed so it leaves the slave squad and stays out of cages (#2693).
+    /// An escaped slave or ex-slave (states 2 and 3) let out of a cage is freed the same way and keeps its state; one at large that only had its
+    /// shackles undone keeps its squad too, and is marked as let out (#4692).
     /// Skipped while the slave is still held in a locked cage (its shackles undone before its cage). Still in an unlocked cage, it is not tagged an
     /// escaped slave here (<see cref="FixtureRegistry.TagEscaped"/>), so the owner's slavers near the cage do not take it up again at once; the
     /// escape rules of <see cref="Crime.ArrestSystem"/> tag it as any slave (seen escaping, out of its owner's reach, or with no owner out of an
     /// owned cage).
     /// </summary>
-    static void StayFreeIfSlave(World world, int workerFaction, CharacterId prisoner, Dialogue.DialogueSystem? talk = null)
+    static void StayFreeIfSlave(World world, int workerFaction, CharacterId prisoner, Dialogue.DialogueSystem? talk = null, bool fromCage = false)
     {
         if (!world.FreedSlaveFix || !world.Players.IsPlayed(workerFaction)) return;
-        if (!world.Characters.TryResolveNext(prisoner, out int p) || world.Characters.Cold(p) is not { IsPlayer: false, SlaveState: 1 } slave)
+        if (!world.Characters.TryResolveNext(prisoner, out int p) || world.Characters.Cold(p) is not { IsPlayer: false, SlaveState: not 0 } slave)
             return;
         if (slave.IsImprisoned && slave.InWhat is { } cageId && world.Fixtures.Find(cageId) is { } cage && FixtureRegistry.LocksIn(world, cage, slave))
             return;
 
+        slave.SlaveLetOut = true;
+        if (slave.SlaveState > 1 && !fromCage && !slave.IsImprisoned) return;
+
         slave.Freed = true;
-        StayFree(world, talk ?? world.SystemOf<Dialogue.DialogueSystem>(), prisoner, slave, tagEscaped: !slave.IsImprisoned);
+        StayFree(world, talk ?? world.SystemOf<Dialogue.DialogueSystem>(), prisoner, slave,
+            tagEscaped: slave is { SlaveState: 1, IsImprisoned: false });
     }
 
     /// <summary>

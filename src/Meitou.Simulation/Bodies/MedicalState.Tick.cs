@@ -321,6 +321,7 @@ public sealed partial class MedicalState
 
         if (ctx.RepairRate <= 0 && _wounds.Count == 0 && !Unconscious && !BloodKo && !Coma && !reassessed && PartsPristineAbove(LegKoPoint))
         {
+            _prostheticLegRemoved = false;
             TickBloodPristine(medicalTime * ctx.BodyTimeScale, ctx);
             TickHunger(hours, ctx);
             CheckBlood(ctx, events);
@@ -349,7 +350,8 @@ public sealed partial class MedicalState
         if (freshStump) BloodKo = true;
         CheckBlood(ctx, events);
         if (Dead) return;
-        LegCollapse(events);   // after the blood rule, as after a blow: the posture's 3 s is the timer a leg going down leaves
+        LegCollapse(events, suppressKo: ctx.NoProstheticLegKo && _prostheticLegRemoved, maxKoSeconds: ctx.MaxKoSeconds);   // after the blood rule, as after a blow: the posture's 3 s is the timer a leg going down leaves
+        _prostheticLegRemoved = false;
 
         // Hunger below 0 kills, a strict test as the blood one (FUN_140652000 at 140652490, Verified disassembly). Not while being eaten: a vampiric
         // meal drains the hunger level to -0.5 before it kills (whether the original's own update lets it pass 0 is Unknown).
@@ -388,10 +390,10 @@ public sealed partial class MedicalState
         float chance = ctx.Options.ChanceOfDeath;
 
         // Part healing rates. In a bed (kinds 6 and 0x19) degeneration is 0 and the bed scales the organic or the robotic rate; state 2 doubles the
-        // organic rate (HealMult).
+        // organic rate (HealMult); downed/carried player animals set both rates to 2x (0x14065258a..0x1406525ca, Verified).
         float degMult = ctx.Bed != BedKind.None ? 0 : DegenerationMult(c, ctx.Toughness);
-        float organic = heal * (ctx.Bed == BedKind.Bed ? ctx.BedFactor : 1) * ctx.HealMult;
-        float robotic = heal * (ctx.Bed == BedKind.RepairBed ? ctx.BedFactor : 1);
+        float organic = heal * (ctx.AnimalDownHeal ? 2 : (ctx.Bed == BedKind.Bed ? ctx.BedFactor : 1) * ctx.HealMult);
+        float robotic = heal * (ctx.AnimalDownHeal ? 2 : ctx.Bed == BedKind.RepairBed ? ctx.BedFactor : 1);
         bool conscious = !Unconscious;
         float dtb = medicalTime * ctx.BodyTimeScale;
         return new PartRates(dtb, degMult, organic, robotic, conscious, chance);
@@ -480,8 +482,9 @@ public sealed partial class MedicalState
         if (!HungerKo(ctx)) return;
 
         // Written straight to the timer, as the original does: a character already down (playing dead included) only has a spent timer reset.
-        if (!Unconscious) ApplyKo(KoTimer < 1 ? StarvationKoSeconds(ctx) : KoTimer, events);
-        else if (KoTimer < 1) KoTimer = StarvationKoSeconds(ctx);
+        float ko = CapKoSeconds(KoTimer < 1 ? StarvationKoSeconds(ctx) : KoTimer, ctx.MaxKoSeconds);
+        if (!Unconscious) ApplyKo(ko, events);
+        else if (KoTimer < 1) KoTimer = ko;
     }
 
     /// <summary>
@@ -515,6 +518,7 @@ public sealed partial class MedicalState
     void TickUnconscious(
         float medicalTime, bool vitalDown, bool freshStump, bool reassessed, in MedicalContext ctx, List<MedicalEvent>? events)
     {
+        if (ctx.MaxKoSeconds > 0 && KoTimer > ctx.MaxKoSeconds) KoTimer = ctx.MaxKoSeconds;
         KoTimer -= medicalTime;
 
         // Blood under 0 keeps an unconscious character out (reassessCollapseMode), under -25 with a fresh stump; the blood-KO flag otherwise only
@@ -569,9 +573,11 @@ public sealed partial class MedicalState
     }
 
     /// <summary>
-    /// Counts down a knockout outside the active simulation. The next medical assessment decides whether the character can wake.
+    /// Counts down a knockout outside the active simulation, applying <paramref name="maxKoSeconds"/> first when positive. The next medical
+    /// assessment decides whether the character can wake.
     /// </summary>
-    internal void AdvanceKnockoutTimer(float seconds) => KoTimer = MathF.Max(0, KoTimer - seconds);
+    internal void AdvanceKnockoutTimer(float seconds, float maxKoSeconds = 0) =>
+        KoTimer = MathF.Max(0, CapKoSeconds(KoTimer, maxKoSeconds) - seconds);
 
     /// <summary>
     /// Catches up <paramref name="hours"/> game hours spent off screen in one step (Meitou; the original changes nothing off screen,
@@ -585,7 +591,7 @@ public sealed partial class MedicalState
         if (Dead || hours <= 0) return;
         var c = ctx.Constants;
         float seconds = hours / GameHoursPerSecond;
-        AdvanceKnockoutTimer(seconds);
+        AdvanceKnockoutTimer(seconds, ctx.MaxKoSeconds);
 
         foreach (var p in _parts)
         {

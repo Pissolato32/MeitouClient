@@ -1,13 +1,16 @@
 using System.Numerics;
 using Meitou.Data.Gameplay.Construction;
+using Meitou.Game.Host;
 using Meitou.Game.Rendering.Overlays;
 
 namespace Meitou.Game.Building;
 
 /// <summary>
-/// Meitou only (docs/game/buildings-production.md "Town range ring"): draws player town limits as a white ground circle with a 20-unit tall
-/// fading gradient wall in build mode and while hovering the town panel when <see cref="PlayerInterface.ShowTownLimits"/> is on (or as the
-/// red band while holding a building when it is off); nearby roads (with red clearance strips when <c>--no-road-building</c> is active) are
+/// The town limits (docs/game/buildings-production.md "Town range ring"): with <see cref="PlayerInterface.ShowTownLimits"/> on, a white ground
+/// circle with a 20-unit tall fading gradient wall round the player's towns in build mode, round the town of the hovered town panel, and round
+/// every town near the camera while the level editor is open (as the original's editor circles its towns; the rest is Meitou's own). With it
+/// off, the red band while holding a building. With limits on, nearby foreign clan build limits appear in red. Nearby roads
+/// (with red clearance strips when <c>--no-road-building</c> is active) are
 /// drawn whenever the player turns on the world-roads overlay (<see cref="PlayerInterface.ShowWorldRoads"/>), turns on build mode's Roads
 /// toggle (<see cref="BuildMode.ShowRoads"/>) while in build mode, or holds an exterior building under <c>--no-road-building</c>. Drawn by
 /// <see cref="Rendering.Overlays.NavmeshOverlayRenderer"/> (<c>WorldGpu.TownRangeOverlay</c>); rebuilt only when the shown towns, road rule or
@@ -28,9 +31,9 @@ sealed class TownRangeRing(GameHost host)
     const float LimitBandWidth = 6, LimitWallHeight = 20;
 
     /// <summary>
-    /// Coarse camera-cell size and view half-extent (X/Z) used when drawing nearby road no-build corridors in build mode.
+    /// Camera cell size for road ribbons and the view extent for nearby roads and foreign outpost limits.
     /// </summary>
-    const float RoadCell = 500, RoadViewExtent = 5000;
+    const float RoadCell = 500, ViewExtent = 5000;
 
     /// <summary>
     /// The longest segment of the circle.
@@ -67,13 +70,22 @@ sealed class TownRangeRing(GameHost host)
     (int Number, Vector3 Position, float Radius)[]? _shownRed;
 
     /// <summary>
+    /// The level's towns with a radius (number, centre, radius), and the snapshot's list of towns they were read with.
+    /// </summary>
+    (int Number, Vector3 Position, float Radius)[] _levelTowns = [];
+
+    /// <summary>
+    /// See <see cref="_levelTowns"/>.
+    /// </summary>
+    IReadOnlyList<Simulation.Publishing.SiteView>? _levelTownsOf;
+
+    /// <summary>
     /// The coarse road-corridor view state (enabled, clearance margin, cell X, cell Z) the mesh was last built for.
     /// </summary>
     (bool Active, float Margin, int CellX, int CellZ) _shownRoads;
 
     /// <summary>
-    /// Once a frame: shows white town limit walls in build mode and while hovering the town panel when enabled, red outpost bands while holding a
-    /// building when disabled, and nearby road overlays when enabled, rebuilding when towns, margin or coarse camera cell changed.
+    /// Once a frame, refresh the town and road overlays when the shown boundaries, margin or coarse road camera cell change.
     /// </summary>
     internal void Update()
     {
@@ -86,17 +98,14 @@ sealed class TownRangeRing(GameHost host)
 
         bool buildMode = host.Player.Build.BuildModeOn;
         var current = buildMode ? host.Player.Build.CurrentBuilding() : null;
+        var target = host.Session.Camera.Current.Target;
         bool showLimits = host.Player.ShowTownLimits;
-        var limitTowns = showLimits ? LimitTowns(buildMode) : [];
-        var redTowns = !showLimits && current is not null ? PlayerTowns() : [];
+        var limitTowns = showLimits ? LimitTowns(buildMode, target) : [];
+        var redTowns = RedTowns(current, target, buildMode);
 
         var roads = host.PopData?.Roads ?? host.Nav.Walkability.Roads;
         bool noRoadBuilding = host.Session.CurrentSnapshot.Rules.NoRoadBuilding;
-        bool showRoads = roads is not null
-            && (host.Player.ShowWorldRoads
-                || (buildMode
-                    && (host.Player.Build.ShowRoads
-                        || (current is not null && noRoadBuilding && PlacementRules.BlocksRoad(current, inOwnedBuilding: false)))));
+        bool showRoads = roads is not null && ShowRoads(current, buildMode, noRoadBuilding);
         if (limitTowns.Length == 0 && redTowns.Length == 0 && !showRoads)
         {
             Hide(overlay);
@@ -104,7 +113,6 @@ sealed class TownRangeRing(GameHost host)
         }
 
         float margin = noRoadBuilding ? PlacementRules.RoadBlockMargin : 0f;
-        var target = host.Session.Camera.Current.Target;
         var roadKey = showRoads
             ? (true, margin, (int)MathF.Floor(target.X / RoadCell), (int)MathF.Floor(target.Z / RoadCell))
             : default;
@@ -127,6 +135,13 @@ sealed class TownRangeRing(GameHost host)
     }
 
     /// <summary>
+    /// Either road toggle can show roads. A building subject to road clearance also shows them while held.
+    /// </summary>
+    bool ShowRoads(BuildingBuildData? current, bool buildMode, bool noRoadBuilding) =>
+        host.Player.ShowWorldRoads || buildMode && (host.Player.Build.ShowRoads
+            || current is not null && noRoadBuilding && PlacementRules.BlocksRoad(current, inOwnedBuilding: false));
+
+    /// <summary>
     /// Hides the overlay and clears cached state.
     /// </summary>
     void Hide(NavmeshOverlayRenderer overlay)
@@ -138,35 +153,100 @@ sealed class TownRangeRing(GameHost host)
     }
 
     /// <summary>
-    /// The towns drawn with the white ground circle and fading vertical wall: buildable outposts in build mode plus the hovered town-panel town
-    /// when not already included.
+    /// The towns drawn with the white ground circle and fading vertical wall: buildable outposts in build mode, those and the level's towns near
+    /// <paramref name="target"/> while the level editor is open, plus the hovered town-panel town when not already included.
     /// </summary>
-    (int Number, Vector3 Position, float Radius)[] LimitTowns(bool buildMode)
+    (int Number, Vector3 Position, float Radius)[] LimitTowns(bool buildMode, Vector3 target)
     {
         var hovered = host.Player.TownPanel.PanelHovered ? host.Player.TownPanel.ActiveTown() : null;
-        if (!buildMode)
+        bool editor = host.Player.LevelEditorPanel.LevelEditor;
+        if (!buildMode && !editor)
         {
             return hovered is { Radius: > 0 }
                 ? [(hovered.Number, hovered.Position, hovered.Radius)]
                 : [];
         }
 
-        var towns = PlayerTowns();
-        if (hovered is not { Radius: > 0 } || towns.Any(t => t.Number == hovered.Number)) return towns;
+        // The editor's own town stands for its twin.
+        var towns = editor ? [.. PlayerTowns(twins: false), .. LevelTowns(target)] : PlayerTowns();
+        if (hovered is not { Radius: > 0 } || (editor && hovered.Twin) || towns.Any(t => t.Number == hovered.Number)) return towns;
 
         return [.. towns, (hovered.Number, hovered.Position, hovered.Radius)];
     }
 
     /// <summary>
+    /// The level's towns whose circle comes within <see cref="ViewExtent"/> of <paramref name="target"/>. Nest markers and towns the editor
+    /// deleted have no radius; a player faction's town has its twin's, which grows with its buildings.
+    /// </summary>
+    IEnumerable<(int Number, Vector3 Position, float Radius)> LevelTowns(Vector3 target)
+    {
+        var sites = host.Session.CurrentSnapshot.Sites;
+        if (!ReferenceEquals(sites, _levelTownsOf))
+        {
+            _levelTownsOf = sites;
+            _levelTowns = [.. ReadLevelTowns(sites).Where(t => t.Radius > 0)];
+        }
+
+        var at = new Vector2(target.X, target.Z);
+        var twins = host.Session.CurrentSnapshot.Outposts.Where(o => o.Twin).ToList();
+        var towns = _levelTowns.Select(t => twins.Find(o => o.Position == t.Position) is { } twin ? t with { Radius = twin.Radius } : t);
+        return towns.Where(t => MathF.Abs(Vector2.Distance(at, new(t.Position.X, t.Position.Z)) - t.Radius) <= ViewExtent);
+    }
+
+    /// <summary>
+    /// The level's towns, numbered as the town panel does (<see cref="Simulation.Production.OutpostSnapshot.Number"/>: below 0, so none is taken for
+    /// an outpost): the running world's, or on a client those of the snapshot with the radius of their TOWN record.
+    /// </summary>
+    IEnumerable<(int Number, Vector3 Position, float Radius)> ReadLevelTowns(IReadOnlyList<Simulation.Publishing.SiteView> sites)
+    {
+        if (host.Session is WorldSession && host.PopData is { } data)
+            return data.Sites.Select(s => (-(s.Index + 1), s.Position, s.Town.Radius));
+
+        return host.BuildingSync.ReplicaTowns(sites).Select(t => (-(t.Index + 1), t.Site.Position, t.Site.Name.Length > 0 ? t.Town.Radius : 0));
+    }
+
+    /// <summary>
+    /// With limits enabled, show the selected building's clearance from nearby clan outposts. An ally's white ring already marks the inner
+    /// boundary of its buffer. With limits disabled keep the original band around usable towns.
+    /// </summary>
+    (int Number, Vector3 Position, float Radius)[] RedTowns(BuildingBuildData? building, Vector3 target, bool buildMode)
+    {
+        if (!buildMode) return [];
+        if (!host.Player.ShowTownLimits) return building is null ? [] : PlayerTowns();
+
+        var snapshot = host.Session.CurrentSnapshot;
+        if (snapshot.Viewer.Mode != Simulation.Player.PlayerMode.FreeClans) return [];
+
+        var build = host.Player.Build;
+        building ??= build.Gizmo.TargetInfo(build)?.Data;
+        if (building is null) return [];
+
+        List<(int, Vector3, float)> rings = [];
+        foreach (var town in snapshot.Outposts)
+        {
+            if (town.Twin || town.Owner == snapshot.Viewer.Faction || town.Radius <= 0) continue;
+
+            float radius = PlacementRules.ClanBlockRadius(town.Radius, building.CreatesPlayerTown);
+            float distance = Vector2.Distance(new(target.X, target.Z), new(town.Position.X, town.Position.Z));
+            if (MathF.Abs(distance - radius) > ViewExtent) continue;
+            if (radius == town.Radius && Ui.DiplomacySection.CanBuildInOutpost(snapshot, town)) continue;
+
+            rings.Add((town.Number, town.Position, radius));
+        }
+
+        return [.. rings];
+    }
+
+    /// <summary>
     /// The player faction's outposts and any allied outposts permitting the viewer to build in the latest snapshot.
     /// </summary>
-    (int Number, Vector3 Position, float Radius)[] PlayerTowns()
+    (int Number, Vector3 Position, float Radius)[] PlayerTowns(bool twins = true)
     {
         var snapshot = host.Session.CurrentSnapshot;
         return
         [
             .. snapshot.Outposts
-                .Where(o => o.Radius > 0 && Ui.DiplomacySection.CanBuildInOutpost(snapshot, o))
+                .Where(o => o.Radius > 0 && (twins || !o.Twin) && Ui.DiplomacySection.CanBuildInOutpost(snapshot, o))
                 .Select(o => (o.Number, o.Position, o.Radius))
         ];
     }
@@ -195,8 +275,8 @@ sealed class TownRangeRing(GameHost host)
         if (roads is not null)
         {
             RoadOverlayGeometry.Append(roads, host.Nav!.Walkability.TerrainHeight,
-                cameraTarget.X - RoadViewExtent, cameraTarget.Z - RoadViewExtent,
-                cameraTarget.X + RoadViewExtent, cameraTarget.Z + RoadViewExtent,
+                cameraTarget.X - ViewExtent, cameraTarget.Z - ViewExtent,
+                cameraTarget.X + ViewExtent, cameraTarget.Z + ViewExtent,
                 Lift, clearanceMargin, ref origin, fill, edges);
         }
 

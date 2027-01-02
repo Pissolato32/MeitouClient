@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Meitou.Data;
 using Meitou.Data.Characters;
 using Meitou.Data.Fcs;
@@ -53,6 +54,11 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     SiteState[] _states;
 
     /// <summary>
+    /// Apply the last admin selection in the slow world, where withdrawing residents is safe.
+    /// </summary>
+    Progression.DebugHubTier? _hubTier;
+
+    /// <summary>
     /// The zones the towns are centred in (a town is made when its zone is active).
     /// </summary>
     readonly HashSet<ZoneCoordinate> _centres;
@@ -101,7 +107,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     HashSet<ZoneCoordinate> _active = [], _spareActive = [];
 
     /// <summary>
-    /// The player's characters, whose box is asked for at each look, and the zones of that box (a scratch set).
+    /// The player's living characters, whose box is asked for at each look, and the zones of that box (a scratch set).
     /// </summary>
     readonly List<Vector3> _players = [];
     /// <summary>
@@ -125,6 +131,10 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     /// The server's vendor respawn (<see cref="World.VendorRespawn"/>): town shops without their vendor for a game day get a new one.
     /// </summary>
     readonly ShopVendorRespawn _vendors;
+    /// <summary>
+    /// The daily restock of animals sold by resident and roaming traders.
+    /// </summary>
+    readonly AnimalRestock _animalRestock;
     /// <summary>
     /// The server's boss respawn (<see cref="World.BossRespawnHours"/>): unique characters dead or held for that long are made again.
     /// </summary>
@@ -159,6 +169,10 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     /// The server's loot respawn for camps (<see cref="World.LootRespawnHours"/>): a camp's items that are gone are laid again.
     /// </summary>
     readonly CampLootRespawn _campLoot;
+    /// <summary>
+    /// Dedicated server rule tying guarded lab container refills to spider defender restoration (<see cref="World.GuardLabLoot"/>).
+    /// </summary>
+    readonly LabLootGuard _labLootGuard;
     /// <summary>
     /// The zones of the other seats' camera blocks (a scratch set, a server's world only).
     /// </summary>
@@ -212,7 +226,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     /// <summary>
     /// A town site's resident state: its status, the tick it unloads at, its load number and its squads.
     /// </summary>
-    sealed class SiteState
+    sealed class SiteState(WildSquadSites? wild = null, int site = -1)
     {
         /// <summary>
         /// Where its residents are in their life.
@@ -229,7 +243,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         /// <summary>
         /// Its resident squads' ids.
         /// </summary>
-        public readonly List<int> Squads = [];
+        public readonly SiteSquads Squads = new(wild, site);
         /// <summary>
         /// A nest's top-up is being built.
         /// </summary>
@@ -242,6 +256,11 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         /// A sector's squads asked for at its load and not spawned yet (counted in the island's load, <see cref="IslandRoom"/>).
         /// </summary>
         public int Planned;
+
+        /// <summary>
+        /// Scratch for a map count. Cleared for each nest on every refresh, never saved or used by spawn decisions.
+        /// </summary>
+        public (bool Known, int Members, int Squads) MapCount;
         /// <summary>
         /// Replaced, its new residents not made yet (the original's <c>updatedTownOverrides</c>; saved as <see cref="OverridePendingKey"/> when
         /// <see cref="OverrideSaved"/>).
@@ -314,6 +333,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         _levels = new TownLevels(_data);
         _live = new WorldStates(data.Db, data.Relations);
         _vendors = new ShopVendorRespawn(this, data);
+        _animalRestock = new AnimalRestock(this, data, _vendors);
         _bosses = new BossRespawn(this, data);
         _guards = new BossGuards(this, data, _bosses, _vendors);
         _nestRespawn = new NestRespawn(this, data, this._settings);
@@ -322,6 +342,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         _recovery = new NpcRecovery(this, data);
         _replenishment = new TownReplenishment(this, data, _vendors, _bosses);
         _campLoot = new CampLootRespawn(this);
+        _labLootGuard = new LabLootGuard(this, data, _bosses);
         if (!this._settings.Background) return;
         _work = [];
         _worker = new Thread(BuildPopulation) { IsBackground = true, Name = "Meitou.Sim population" };
@@ -392,13 +413,19 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     public IWorldStates States => ReferenceEquals(_data.States, IWorldStates.None) ? _live : _data.States;
 
     /// <summary>
+    /// The world states a platoon's squad is made by, the ones it was planned with: for one made for a campaign against a human faction as that
+    /// faction sees them, the same answers that let the campaign start (<see cref="WorldStatesPass"/>); else the shared ones.
+    /// </summary>
+    IWorldStates StatesOf(Platoon p) => IWorldStates.SeenBy(States, p.PlannedAgainst);
+
+    /// <summary>
     /// The live world states take the unique table, the player's faction, the code mods' values and the world's variables (serial; every tick, again
     /// after a look's unique refresh, and before the loading screen's builds).
     /// </summary>
     void RefreshStates(World world)
     {
         int player = _data.PlayerFactionOf(world);
-        _live.Refresh(world.Uniques, player, world.ModStatesOrNull, world.Variables);
+        _live.Refresh(world.Uniques, player, world.ModStatesOrNull, world.Variables, world.Players.Mode == PlayerMode.FreeClans);
     }
 
     /// <summary>
@@ -480,6 +507,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         world.Players.Wars.Step(world, _data);
         world.Players.BossClaims.Step(world);
         Leadership.Step(world);
+        world.Projects.StepArena(world, this);
         foreach (var c in commands)
         {
             if (c is FocusCommand f) NoteFocus(world, f);
@@ -488,6 +516,9 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
             else if (c is DebugResetPopulation) _resetAsked = true;
             else if (SessionCommands.Is(c)) SessionCommands.Apply(world, this, _data, c);
             else if (c is ClanCommand clan) ClanMembership.Apply(world, _data, clan);
+            else if (c is Progression.ArenaOrder or Progression.ArenaAdmin) world.Projects.ArenaCommand(world, this, c);
+            else if (c is Progression.DebugHubTier tier) _hubTier = tier;
+            else if (c is Progression.ProjectOrder project) world.Projects.Apply(world, this, project);
             else if (c is Trading.ExchangeCommand trade) world.Players.Exchange.Apply(world, _data, trade);
             else if (c is Trading.ShopOrderCommand shopOrder) world.Players.Exchange.ApplyOrder(world, _data, shopOrder);
             else if (c is Trading.SetShopSign sign) Trading.ShopSigns.Set(world, _data, sign);
@@ -694,6 +725,11 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
 
         if (_resetAsked) ResetPopulation(world);
         _resetAsked = false;
+        if (_hubTier is { } tier)
+        {
+            _hubTier = null;
+            world.Projects.SetTier(world, this, tier);
+        }
 
         MeetFactions(world);
         TopUpNest(world);
@@ -747,6 +783,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         world.Uniques.SeedPrisoners(_data.Db);
         RefreshUniques(world);
         _bosses.Step(world);
+        world.ResidentLeash.Refresh(world);
         _guards.Step(world);
         RefreshStates(world);
         if (world.Settings.Server is { } server)
@@ -759,6 +796,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         RefreshZones(world);
         long tZones = SimDiag ? Stopwatch.GetTimestamp() : 0;
         StepOverrides(world);
+        _vendors.RegisterShops(world);
 
         if (SimDiag)
         {
@@ -803,9 +841,10 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     }
 
     /// <summary>
-    /// Applies the host's session commands and the debug spawns among <paramref name="commands"/>, in their order, and nothing else of the
-    /// population's inputs: the paused interface step's part (<see cref="World.ApplyPausedInterfaceCommands"/>, which takes no spawns) and an
-    /// operator's (<see cref="World.ApplyOperatorCommands"/>).
+    /// Applies the host's session commands, the debug spawns, the shop counters' and barters' menu commands and the chosen shop signs among
+    /// <paramref name="commands"/>, in their order, and nothing else of the population's inputs: the paused interface step's part
+    /// (<see cref="World.ApplyPausedInterfaceCommands"/>, which takes no spawns) and an operator's (<see cref="World.ApplyOperatorCommands"/>).
+    /// A held seat (<see cref="OfflineProtection.Held(World, PlayerSeat)"/>) trades nothing: a tick suspends its characters, this step does not.
     /// </summary>
     internal void ApplySessionCommands(World world, IReadOnlyList<SimCommand> commands)
     {
@@ -814,6 +853,14 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
             if (SessionCommands.Is(command)) SessionCommands.Apply(world, this, _data, command);
             else if (command is DebugSpawn spawn) SpawnDebug(world, spawn);
             else if (command is DebugSpawnSquad squad) SpawnDebugSquad(world, squad);
+            else if (command is Trading.SetShopSign sign) Trading.ShopSigns.Set(world, _data, sign);
+            else if (command is Trading.ExchangeCommand or Trading.ShopOrderCommand)
+            {
+                if (world.Players.SeatOf(command) is not { } seat || OfflineProtection.Held(world, seat)) continue;
+
+                if (command is Trading.ExchangeCommand trade) world.Players.Exchange.Apply(world, _data, trade);
+                else if (command is Trading.ShopOrderCommand shopOrder) world.Players.Exchange.ApplyOrder(world, _data, shopOrder);
+            }
         }
     }
 
@@ -856,6 +903,11 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     /// The nests with a decided centre (<see cref="PlacedNests"/>); null until asked for and after a centre changes.
     /// </summary>
     PlacedNest[]? _placedNests;
+
+    /// <summary>
+    /// The centres of <see cref="PlacedNests"/> for the status town search, in wild site order.
+    /// </summary>
+    TownSiteIndex? _nestIndex;
 
     /// <summary>
     /// The player characters of a <see cref="Discover"/> check, with their zones.
@@ -1451,7 +1503,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         List<ZoneCoordinate>? gone = null;
         foreach (var (zone, t) in _loadedUntil) if (t < now) (gone ??= []).Add(zone);
         if (gone is not null) foreach (var zone in gone) _loadedUntil.Remove(zone);
-        world.LoadedZones = Ready(world, _loadedUntil.Keys);
+        world.LoadedZones = ReadyZones(world);
 
         // The requested zones, not only the loaded ones: the original keeps a building's collision while its zone is requested or loaded, and a
         // requested zone's gather dropped to make room could be gathered again at each look and never load, its characters frozen (#1860).
@@ -1551,7 +1603,16 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     /// loaded flags only once every zone of the load list is accepted, state 4 to 5, <b>Verified</b>). Characters, corpses and zone content follow
     /// this set; the squads' own relevance and the host's navmesh loading follow the requested one.
     /// </summary>
-    HashSet<ZoneCoordinate> Ready(World world, IEnumerable<ZoneCoordinate> requested) => [.. requested.Where(z => Accepted(world, z))];
+    HashSet<ZoneCoordinate> ReadyZones(World world)
+    {
+        var ready = new HashSet<ZoneCoordinate>(_loadedUntil.Count);
+        foreach (var zone in _loadedUntil.Keys)
+        {
+            if (Accepted(world, zone)) ready.Add(zone);
+        }
+
+        return ready;
+    }
 
     /// <summary>
     /// Whether a requested zone is ready: the host's navmesh for it exists (<see cref="ZoneGate"/>; none set: yes) and its buildings', map
@@ -1604,7 +1665,9 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     void Ask(ZoneCoordinate zone, long until)
     {
         if (!zone.IsInsideGrid) return;
-        if (!_loadedUntil.TryGetValue(zone, out long was) || was < until) _loadedUntil[zone] = until;
+
+        ref long deadline = ref CollectionsMarshal.GetValueRefOrAddDefault(_loadedUntil, zone, out bool found);
+        if (!found || deadline < until) deadline = until;
     }
 
     /// <summary>
@@ -1617,12 +1680,12 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         // the block, and alone it does without a player.
         _players.Clear();
         _anchors.Clear();
-        if (world.Player.Exists) GatherPlayers(world);
+        bool any = world.Player.Exists && GatherPlayers(world);
 
         _layoutZones.Clear();
         _waitingTowns.Clear();
         var camera = CameraToLoad(world);
-        if (_players.Count == 0 && camera is null) return;
+        if (!any && camera is null) return;
 
         PublishZones(world, camera);
         long grace = (long)Math.Ceiling(_settings.UnloadGraceSeconds / world.TickSeconds);
@@ -1656,6 +1719,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         }
 
         RegisterHumanHouses(world);
+        SplitCarriedAway(world);
         StepWild(world, grace);
     }
 
@@ -1722,10 +1786,15 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
 
     /// <summary>
     /// Lists the player's characters (<see cref="_players"/>, and by faction in <see cref="_anchors"/>): those of every human faction, but not a squad
-    /// a code mod or the server put to sleep (<see cref="Squad.Dormant"/>), which asks for no zones.
+    /// a code mod or the server put to sleep (<see cref="Squad.Dormant"/>), which asks for no zones. The dead ask for none either
+    /// (<c>FUN_1405cfd90</c> and <c>FUN_1405c7b20</c> test <c>+0x5bc</c>, <b>Verified</b>), so a body left behind goes with its zone; a camera may
+    /// still look at one (<see cref="ServerScaling.CameraLeash"/>). On a server they ask until a player of their faction has looked somewhere
+    /// (<b>Engine</b>, <see cref="SeatCameras.Looked"/>): after a restart no camera is there yet to keep the body it was on. Returns whether there is
+    /// any, dead or alive.
     /// </summary>
-    void GatherPlayers(World world)
+    bool GatherPlayers(World world)
     {
+        bool any = false;
         var prev = world.Characters.Previous;
         bool server = world.Settings.Server is not null;
         foreach (int i in world.Characters.Slots(ColdColumn.Player))
@@ -1733,9 +1802,13 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
             if (!prev[i].Alive || world.Characters.Cold(i) is not { IsPlayer: true, Departed: false } cold || world.Squads.IsDormant(cold.SquadId))
                 continue;
 
-            _players.Add(prev[i].Position);
-            if (server && world.Players.OfCharacter(cold) is { } faction) _anchors.Add(faction.Index, prev[i].Position);
+            any = true;
+            var faction = server ? world.Players.OfCharacter(cold) : null;
+            if (cold.DiedTick < 0 || faction is not null && !_cameras.Looked(world, faction.Index)) _players.Add(prev[i].Position);
+            if (faction is not null) _anchors.Add(faction.Index, prev[i].Position);
         }
+
+        return any;
     }
 
     /// <summary>
@@ -1748,6 +1821,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         if (world.Settings.Server is not { } server) return _focus ?? (_players.Count > 0 ? _players[0] : null);
 
         _cameras.Look(world, _anchors, server.CameraLeash);
+        _patrolClearance = null;
         return _focus is { } focus && _cameras.Counts(0) ? focus : null;
     }
 
@@ -2147,11 +2221,12 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     void ApplyVersion(World world, TownSite site, TownData? version, bool offscreen)
     {
         string? from = site.Replacement?.Id;
+        int owner = _data.FactionOfSite(site.Index);
         _data.SetReplacement(site.Index, version);
         _states[site.Index].Repopulate = true;
         _states[site.Index].SwitchedAway |= offscreen;
         _overrides.Changed(site.Index);
-        ResetZone(world, site);
+        ChangeHands(world, site, owner, claim: false, () => ResetZone(world, site));
 
         var homeless = Homeless(world, site);
         LogSwitch(site, version, offscreen);
@@ -2197,11 +2272,12 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     /// <summary>
     /// Whether a platoon is one of a town's own (not a guest's, a campaign's or a roaming one) that does not belong to its version now: a save's by
     /// its <c>basetown</c> (<see cref="HomeFits(Platoon)"/>), one stored this session by the TOWN it was stored from (<see cref="Platoon.BaseTown"/>;
-    /// unknown: it belongs).
+    /// unknown: it belongs), or one a code mod's claim made others in place of (<see cref="Platoon.Superseded"/>).
     /// </summary>
     bool Outdated(Platoon p, TownSite site)
     {
         if (p.Origin != site.Index || !p.Pinned || p.Guest || p.Campaign is not null) return false;
+        if (p.Superseded) return true;
         if (p.Saved is not null) return !HomeFits(p);
 
         return p.BaseTown is { } home && home != TownIdOf(site);
@@ -2257,8 +2333,9 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     /// <summary>
     /// <see cref="ApplyTownVersion(World, int, string)"/>, or with <paramref name="keepResidents"/> a change that keeps the town's people (engine
     /// API, docs/modding.md "Town overrides"): its own platoons stay its residents under the new version, in their homes, with their characters,
-    /// uniques, purses, shops and factions; its zone is not reset, the observers hear the change with no one homeless, and the new version makes
-    /// residents only as any town does, so a town made once makes none (<see cref="KeepOffscreen"/>). Same refusals. Serial phases only.
+    /// uniques, purses, shops and factions; its zone is not reset, non-human buildings, fixtures and item slots take the new version's owner while
+    /// human-owned buildings stay untouched, the observers hear the change with no one homeless, and the new version makes residents only as any
+    /// town does, so a town made once makes none (<see cref="KeepOffscreen"/>). Same refusals. Serial phases only.
     /// </summary>
     public bool ApplyTownVersion(World world, int site, string? town, bool keepResidents)
     {
@@ -2267,6 +2344,31 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         if (keepResidents) KeepOffscreen(world, _data.Sites[site], version);
         else SwitchOffscreen(world, _data.Sites[site], version);
         return true;
+    }
+
+    /// <summary>
+    /// Applies the current town version's building swaps, layouts, resident ruins and non-human ownership to unloaded town <paramref name="site"/>
+    /// across previously loaded zones too (engine API, docs/modding.md "Town overrides"): every human-owned building and its contents are never
+    /// touched; non-human buildings named in <paramref name="keepBuildings"/> keep their structure, interior and contents while taking the town's
+    /// new faction owner. False, changing nothing, during the parallel phase or for an unknown, loaded, loading or active-zone town. Serial phases
+    /// only.
+    /// </summary>
+    public bool ApplyTownBuildings(World world, int site, IReadOnlySet<string>? keepBuildings = null)
+    {
+        if (world.Characters.Phase == TablePhase.Parallel || !Switchable(world, site, byMod: true)) return false;
+
+        if (world.Fixtures.IsPartial(site)) world.Fixtures.RegisterSite(world, _data, site);
+        world.Fixtures.ApplyKeptBuildings(world, _data, site, keepBuildings);
+        NoteFurnished(_data.Sites[site]);
+        return true;
+    }
+
+    /// <summary>
+    /// A claimed town's homes were laid out for the squads it has now, so a load does it again (<see cref="HeldTownClaim.Furnished"/>).
+    /// </summary>
+    void NoteFurnished(TownSite site)
+    {
+        if (site.Held is { Furnished: false } held) _data.SetClaim(site.Index, held with { Furnished = true });
     }
 
     /// <summary>
@@ -2295,29 +2397,160 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     {
         string from = VersionOf(site);
         string? fromId = site.Replacement?.Id;
-        var kept = world.Platoons.All
-            .Where(p => p.Origin == site.Index && p.Pinned && !p.Guest && p.Campaign is null && !Outdated(p, site))
-            .ToList();
+        int owner = _data.FactionOfSite(site.Index);
+        var kept = Own(world, site).Where(p => !Outdated(p, site)).ToList();
         _data.SetReplacement(site.Index, version);
         _overrides.Changed(site.Index);
         Retag(kept, TownIdOf(site));
+        KeepResidents(world, site, owner, claim: false, lived: kept.Count > 0);
 
+        LogSwitch(site, version, offscreen: true);
+        world.TownSwitchObservers.Observe(world, new TownSwitch(world.Tick, site.Index, fromId, version?.Id, [], Offscreen: true));
+        _overrides.Visited(site.Index, from, VersionOf(site));
+        _overrides.CountOffscreen();
+    }
+
+    /// <summary>
+    /// The town's own platoons: not a guest's, a campaign's or a roaming one.
+    /// </summary>
+    static IEnumerable<Platoon> Own(World world, TownSite site) =>
+        world.Platoons.All.Where(p => p.Origin == site.Index && p.Pinned && !p.Guest && p.Campaign is null);
+
+    /// <summary>
+    /// The rest of a change that keeps the residents, once the town's data is changed: its buildings go to its new owner as they stand; residents
+    /// still to be made from an earlier change are the new ones, their homes laid out again. <paramref name="owner"/>: the faction the town was
+    /// before; <paramref name="claim"/>: whether a code mod's claim changed; <paramref name="lived"/>: whether it has anyone to keep.
+    /// </summary>
+    void KeepResidents(World world, TownSite site, int owner, bool claim, bool lived)
+    {
         // A place made with nobody living there (a ruin) has no one to keep: the new version makes its own residents, as in one never made.
-        if (kept.Count == 0 && PoolsOf(site.Index) is { Started: true, Residents.Desired: 0 } pools)
+        if (!lived && PoolsOf(site.Index) is { Started: true, Residents.Desired: 0 } pools)
             (pools.Started, pools.Ded) = (false, false);
 
         var state = _states[site.Index];
         if (state.Repopulate)
         {
             state.SwitchedAway = true;
-            ResetZone(world, site);
+            ChangeHands(world, site, owner, claim, () => ResetZone(world, site));
+            return;
         }
-        else world.Fixtures.TownKept(world, _data, site.Index);
 
-        LogSwitch(site, version, offscreen: true);
-        world.TownSwitchObservers.Observe(world, new TownSwitch(world.Tick, site.Index, fromId, version?.Id, [], Offscreen: true));
-        _overrides.Visited(site.Index, from, VersionOf(site));
-        _overrides.CountOffscreen();
+        if (world.Fixtures.IsPartial(site.Index)) world.Fixtures.RegisterSite(world, _data, site.Index);
+        ChangeHands(world, site, owner, claim,
+            () => world.Fixtures.TownKept(world, _data, site.Index, swap: state.Status == SiteStatus.Unloaded));
+    }
+
+    /// <summary>
+    /// Runs a town change's own step on the buildings, <paramref name="step"/>, between the two that settle what a human faction gets or loses with
+    /// the town (<see cref="Locks.FixtureRegistry.TownOwnerChanging"/>), then gives a claimed town's camp, seats and machines their owner and fits
+    /// its twin (<see cref="TownTwins"/>). <paramref name="was"/>: the owner before; <paramref name="claim"/>: whether a code mod's claim changed.
+    /// </summary>
+    void ChangeHands(World world, TownSite site, int was, bool claim, Action step)
+    {
+        var kept = world.Fixtures.TownOwnerChanging(world, _data, site.Index, was, claim);
+        step();
+        world.Fixtures.TownOwnerSettled(world, _data, site.Index, kept, claim);
+        if (_data.FactionOfSite(site.Index) == was)
+        {
+            if (claim && site.Held is null) world.NestBuildings.LayAgain(NestBuildings.TownCamp(site.Index));
+            return;
+        }
+
+        GiveCamp(world, site.Index);
+        if (claim)
+        {
+            world.Fixtures.GiveSeats(_data, site.Index);
+            world.SystemOf<Production.ProductionSystem>()?.TownChangedHands(world, site);
+        }
+
+        TownTwins.Follow(world, _data, site);
+    }
+
+    /// <summary>
+    /// Mod <paramref name="mod"/> (its manifest id) changes who owns a placed town and which squads it is filled with, the town keeping its TOWN, or
+    /// takes its claim back (<paramref name="claim"/> null; engine API, not in the original; docs/modding.md "Town claims"). The claim lies over
+    /// whatever version the town is and is saved with the world; a load without the mod releases it (<see cref="DropUnownedTownClaims"/>). With
+    /// <paramref name="keepResidents"/> the town's people and buildings stay as they are under the new owner, in a town that is in the world too, and
+    /// the claimed squads come as places fall empty; without, the residents are made afresh at the town's next load and its buildings reset, as a
+    /// change of version does. True for the claim the mod already has too. False, changing nothing, during the parallel phase, for an unknown town,
+    /// an empty mod id, another mod's town, a claim that claims nothing or names a faction or squad the world lacks, a release of a claim the mod
+    /// does not have, and a town on its way in or out (<paramref name="keepResidents"/>) or not away from the world (without). Serial phases only.
+    /// </summary>
+    public bool ClaimTown(World world, int site, string mod, TownClaim? claim, bool keepResidents = true)
+    {
+        if (world.Characters.Phase == TablePhase.Parallel || (uint)site >= (uint)_data.Sites.Count || string.IsNullOrEmpty(mod)) return false;
+
+        var town = _data.Sites[site];
+        if (town.Held is { } held ? held.Owner != mod : claim is null) return false;
+        if (claim is not null && !TownClaims.Valid(_data, claim)) return false;
+        if (claim is not null && claim.Equals(town.Claim)) return true;
+        if (!(keepResidents && _states[site].Status == SiteStatus.Loaded) && !Switchable(world, site, byMod: true)) return false;
+
+        ChangeClaim(world, town, mod, claim?.Own(), afresh: !keepResidents);
+        return true;
+    }
+
+    /// <summary>
+    /// What code mods claim of town <paramref name="site"/>; null for an unknown town or one not claimed.
+    /// </summary>
+    public TownClaim? TownClaimOf(int site) => (uint)site < (uint)_data.Sites.Count ? _data.Sites[site].Claim : null;
+
+    /// <summary>
+    /// The manifest id of the mod that claims town <paramref name="site"/>; null for an unknown town or one not claimed.
+    /// </summary>
+    public string? TownClaimOwner(int site) => (uint)site < (uint)_data.Sites.Count ? _data.Sites[site].Held?.Owner : null;
+
+    /// <summary>
+    /// The town claims (<see cref="ClaimTown"/>) of mods that are not running (<paramref name="running"/> says no) are released, so their towns go
+    /// back to their version's owner and squads: those whose homes were furnished for the claimed squads make their residents afresh, the others keep
+    /// them. How many were. Called at a load before the loading screen's towns are made.
+    /// </summary>
+    public static int DropUnownedTownClaims(World world, Func<string, bool> running)
+    {
+        if (world.SystemOf<PopulationSystem>() is not { } population) return 0;
+
+        var unowned = population._data.Sites.Where(s => s.Held is { } held && !running(held.Owner)).ToList();
+        foreach (var site in unowned) population.ChangeClaim(world, site, site.Held!.Owner, null, afresh: site.Held.Furnished);
+        return unowned.Count;
+    }
+
+    /// <summary>
+    /// Changes a town's claim (null: none), its people kept or made <paramref name="afresh"/>; logged and heard by the observers, then the platoons
+    /// of a town made afresh that no observer moved go.
+    /// </summary>
+    void ChangeClaim(World world, TownSite site, string mod, TownClaim? claim, bool afresh)
+    {
+        var from = site.Claim;
+        int owner = _data.FactionOfSite(site.Index);
+        var own = Own(world, site).ToList();
+        _data.SetClaim(site.Index, claim is null ? null : new HeldTownClaim(mod, claim, Furnished: afresh || site.Held is { Furnished: true }));
+        if (afresh)
+        {
+            _states[site.Index].Repopulate = true;
+            _states[site.Index].SwitchedAway = true;
+            ChangeHands(world, site, owner, claim: true, () => ResetZone(world, site));
+            foreach (var p in own) p.Superseded = p.State != PlatoonState.Unloaded;   // those that are away from home, in the world: none comes back
+        }
+        else KeepResidents(world, site, owner, claim: true, lived: own.Count > 0);
+
+        List<int> homeless = afresh ? [.. own.Where(p => p.State == PlatoonState.Unloaded).Select(p => p.Id)] : [];
+        LogClaim(site, mod, claim);
+        world.TownSwitchObservers.Observe(world,
+            new TownClaimChange(world.Tick, site.Index, mod, from, claim, owner, _data.FactionOfSite(site.Index), homeless));
+        foreach (int id in homeless)
+        {
+            if (world.Platoons.Find(id) is { State: PlatoonState.Unloaded, Guest: false } p && p.Origin == site.Index) Despawn(world, p);
+        }
+    }
+
+    /// <summary>
+    /// One town log line for a town a code mod claimed or released.
+    /// </summary>
+    void LogClaim(TownSite site, string mod, TownClaim? claim)
+    {
+        int owner = _data.FactionOfSite(site.Index);
+        string of = owner >= 0 ? _data.FactionRecord(owner).Name : "no one";
+        Log($"{site.Record.Name}: {(claim is null ? "released" : "claimed")} by mod {mod}, now of {of}");
     }
 
     /// <summary>
@@ -2329,7 +2562,10 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         foreach (var p in kept)
         {
             if (p.BaseTown is not null) p.BaseTown = town;
-            if (p.Saved is { } saved) saved.Source.Record.Strings["basetown"] = town;
+            if (p.Saved is not { } saved) continue;
+
+            saved.RetaggedBaseTown = town;
+            saved.ClearLegacyBaseTown();
         }
     }
 
@@ -2361,38 +2597,102 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
 
     /// <summary>
     /// A code mod takes a town out of the override checks, or gives it back (engine API, docs/modding.md "Town overrides"): held, neither its
-    /// zone's load nor the off-screen look chooses a new version for it, and only <see cref="ApplyTownVersion"/> changes it (residents already due
-    /// are still made). Not saved: the mod holds it again in <c>IWorldReady</c>. False for an unknown town. Serial phases only.
+    /// zone's load nor the off-screen look chooses a new version for it, and only <see cref="ApplyTownVersion(World, int, string)"/> changes it
+    /// (residents already due are still made). Not saved: the mod holds it again in <c>IWorldReady</c>.
+    /// <see cref="HoldTown(int, string, bool)"/> takes one in the mod's name. False for an unknown town or one a mod holds in its name. Serial
+    /// phases only.
     /// </summary>
-    public bool HoldTown(int site, bool held)
-    {
-        if ((uint)site >= (uint)_data.Sites.Count) return false;
+    public bool HoldTown(int site, bool held) => (uint)site < (uint)_data.Sites.Count && _overrides.Hold(site, held);
 
-        _overrides.Hold(site, held);
-        return true;
-    }
+    /// <summary>
+    /// A code mod takes a town hold in its own name, or releases it (engine API, docs/modding.md "Town overrides"): as
+    /// <see cref="HoldTown(int, bool)"/>, but only mod <paramref name="mod"/> (its manifest id) may release it. Not saved: the mod holds it again
+    /// in <c>IWorldReady</c>. False for an unknown town, an empty mod id, a hold another mod has (named or not), and a release of a hold that is
+    /// not the mod's. Serial phases only.
+    /// </summary>
+    public bool HoldTown(int site, string mod, bool held) => (uint)site < (uint)_data.Sites.Count && _overrides.Hold(site, mod, held);
+
+    /// <summary>
+    /// Whether a code mod holds town <paramref name="site"/> (named or unnamed); false for an unknown town.
+    /// </summary>
+    public bool IsTownHeld(int site) => (uint)site < (uint)_data.Sites.Count && _overrides.IsHeld(site);
+
+    /// <summary>
+    /// The manifest id of the mod holding town <paramref name="site"/> in its name; null for an unknown town, one not held, or an unnamed hold.
+    /// </summary>
+    public string? TownHoldOwner(int site) => (uint)site < (uint)_data.Sites.Count ? _overrides.HoldOwner(site) : null;
 
     /// <summary>
     /// A code mod moves an unloaded town platoon (one a town's change leaves homeless, say: <see cref="TownSwitch.Homeless"/>) to another town at
-    /// once, as a guest (engine API, docs/modding.md "Town overrides"): it travels no road, keeps its characters, uniques and purse, leaves its shop
-    /// and home, and stays at the host town (<see cref="Platoon.Guest"/>), which still makes its own residents; its members come back round the
-    /// host town's centre when the town loads. False, changing nothing, for a platoon that is not an unloaded town platoon or is in a campaign, or
-    /// a host town that is unknown, its own, loaded or loading. Serial phases only.
+    /// once, as a guest (engine API, docs/modding.md "Town overrides"): it travels no road, keeps its characters, uniques and purse, leaves its shop,
+    /// home and any bed or cage in its old town, and stays at the host town (<see cref="Platoon.Guest"/>), which still makes its own residents; its
+    /// members come back round the host town's centre when the town loads. False, changing nothing, for a platoon that is not an unloaded town
+    /// platoon or is in a campaign, or a host town that is unknown, its own, loaded or loading. Serial phases only.
     /// </summary>
     public bool RehomePlatoon(World world, int platoon, int site)
     {
+        if (world.Characters.Phase == TablePhase.Parallel) return false;
         if (world.Platoons.Find(platoon) is not { State: PlatoonState.Unloaded, Campaign: null, Pinned: true } p || p.Origin < 0) return false;
         if ((uint)site >= (uint)_data.Sites.Count || site == p.Origin || _states[site].Status != SiteStatus.Unloaded) return false;
 
         SettleShop(world, p);
-        if (p.Stored is { } stored) stored.HomeBuilding = null;
+        if (p.Stored is { } stored)
+        {
+            stored.HomeBuilding = null;
+            ReleaseHeldMembers(stored);
+        }
+
+        if (p.Saved is { } saved)
+        {
+            saved.Rehomed = true;
+            ReleaseHeldMembers(saved);
+        }
+
+        p.Imprisoned = false;
+        p.CagedAtLoad = false;
 
         var at = _data.Sites[site].Position;
         p.Origin = site;
         p.Position = new Vector2(at.X, at.Z);
         p.Guest = true;
         p.BaseTown = null;
+        p.Superseded = false;
         return true;
+    }
+
+    /// <summary>
+    /// Drops old-town bed and cage occupancy from a stored platoon's members so rehoming does not bind them back to fixtures in their former town.
+    /// </summary>
+    static void ReleaseHeldMembers(StoredSquad stored)
+    {
+        foreach (var m in stored.Members) ClearHeld(m.Cold);
+        foreach (var m in stored.Dead) ClearHeld(m.Cold);
+    }
+
+    /// <summary>
+    /// Drops old-town bed and cage occupancy from a saved platoon's kept cold states without mutating its immutable loaded save records (unvisited
+    /// members ignore saved held state while <see cref="Saving.SavedPlatoon.Rehomed"/> is set, and save capture clears the cloned records).
+    /// </summary>
+    static void ReleaseHeldMembers(Saving.SavedPlatoon saved)
+    {
+        foreach (var m in saved.Members)
+        {
+            if (m.Cold is { } cold) ClearHeld(cold);
+        }
+    }
+
+    /// <summary>
+    /// Clears a detached character's held fixture state (bed or cage) and sentence.
+    /// </summary>
+    static void ClearHeld(CharacterCold cold)
+    {
+        cold.InSomething = Locks.HeldState.None;
+        cold.InWhat = null;
+        cold.SentenceStart = 0;
+        cold.SentenceLength = 0;
+        cold.CageClips = default;
+        cold.OperateClip = null;
+        cold.OperateClipStart = null;
     }
 
     /// <summary>
@@ -2425,8 +2725,8 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     }
 
     /// <summary>
-    /// Whether no override check may switch the town: a code mod holds it (<see cref="HoldTown"/>), or it stands in for a saved version the data
-    /// lacks (<see cref="TownSite.UnknownReplacement"/>, a removed mod's), kept unchanged for that mod's return.
+    /// Whether no override check may switch the town: a code mod holds it (<see cref="HoldTown(int, bool)"/>), or it stands in for a saved version
+    /// the data lacks (<see cref="TownSite.UnknownReplacement"/>, a removed mod's), kept unchanged for that mod's return.
     /// </summary>
     bool Held(int site) => _overrides.IsHeld(site) || _data.Sites[site].UnknownReplacement is not null;
 
@@ -2513,12 +2813,15 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
 
     /// <summary>
     /// Adds the replaced towns, the pending ones and the holds to the world's state hash, only once a town is replaced, pending or held (so worlds
-    /// without them hash as before), the guest flags (<see cref="GuestResidents"/>), then the platoons of an older version (<see cref="HashOutdated"/>).
+    /// without them hash as before), the guest flags (<see cref="GuestResidents"/>), claims (<see cref="TownClaims"/>) and cleared camps
+    /// (<see cref="TownCamps"/>), then the platoons of an older version (<see cref="HashOutdated"/>).
     /// </summary>
     void HashOverrides(ref StateHasher h)
     {
         HashVersions(ref h);
         _data.Guests.Hash(ref h);
+        TownClaims.Hash(ref h, _data.Sites);
+        TownCamps.Hash(ref h, _data.Sites);
         if (_world is { } world) HashOutdated(world, ref h);
     }
 
@@ -2570,7 +2873,9 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         if (world.Fixtures.IsPartial(site.Index)) world.Fixtures.RegisterSite(world, _data, site.Index);
         _states[site.Index].PendingTown = null;
         _committingSites.Remove(site.Index);
+        world.Fixtures.DropSavedTownCages(world, site);
         world.Fixtures.TownReplaced(world, _data, site.Index);
+        NoteFurnished(site);
         foreach (int id in world.GroundItems.All.Where(g => WorldLayout.ZoneOf(g.Position.X, g.Position.Z) == site.Zone).Select(g => g.Id).ToList())
             world.GroundItems.Take(id);
 
@@ -2714,8 +3019,8 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     }
 
     /// <summary>
-    /// Gives a squad its first platoon (a town squad when its town leaves, or a homeless squad a
-    /// campaign drafts): homed at <paramref name="site"/>, at <paramref name="at"/>, running <paramref name="package"/>, with the squad's money, size
+    /// Gives a squad its first platoon (a town squad when its town leaves, or a homeless squad a campaign or a code mod drafts): homed at
+    /// <paramref name="site"/> (-1: no home), at <paramref name="at"/>, running <paramref name="package"/>, with the squad's money, size
     /// and intact flag; key 0, as it is never rolled anew. The caller links the squad and adds the platoon.
     /// </summary>
     Platoon SquadPlatoon(World world, Squad squad, int site, Vector2 at, string? package, StoredSquad? stored, bool loaded) => new()
@@ -2736,7 +3041,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         SlaveCreated = squad.SlaveCreated,
         State = loaded ? PlatoonState.Loaded : PlatoonState.Unloaded,
         SquadId = loaded ? squad.Id : -1,
-        BaseTown = TownIdOf(_data.Sites[site]),
+        BaseTown = site >= 0 ? TownIdOf(_data.Sites[site]) : null,
         MovedOut = squad.MovedOut,
     };
 
@@ -2862,11 +3167,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         var centre = new Vector2(site.Position.X, site.Position.Z);
         for (int i = from; i < end; i++)
         {
-            var made = town.Squads[i];
-            // A gate has no nodes and its origin is inside the wall, ~110 from the opening: its residents are made at their gate guard's post
-            // (engine choice).
-            var built = made.Home is { IsGate: true } gate && !HasNode(gate) && Ai.AiSystem.PostOf(world, gate, centre) is { } post
-                && Ai.AiSystem.FrontOf(post) is var front ? made with { Position = new Vector2(front.X, front.Z), NearY = front.Y + SpotLift } : made;
+            var built = PlaceAtGate(world, town.Squads[i], centre);
             using var setup = world.BeginCharacterSetup();
             var squad = SpawnSquad(world, built, site, radius);
             state.Squads.Add(squad.Id);
@@ -3062,6 +3363,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
             MasterPlatoon = master.Pinned || master.Origin < 0 ? -1 : master.Id,
             ModSpawned = master.ModSpawned,
             BaseTown = master.BaseTown ?? (site is not null ? TownIdOf(site) : null),
+            Superseded = master.Superseded,
             Stored = master.Pinned ? new StoredSquad { Name = slaves.Name, Pinned = true } : null,
         });
     }
@@ -3143,11 +3445,12 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     /// Makes a built squad in the world: its members as characters at their spots, its home noted for its template. <paramref name="unmade"/>: the
     /// index among the members (after the unique gate) of a prisoner the factory destroys at once for want of a cage (<see cref="CagePrisoners"/>),
     /// which is left out: the squad counts it neither made nor lost, and a unique it was stays claimed, as no destroy erases its entry
-    /// (<c>FUN_1405067e0</c>'s only callers are the unload and spawn-mode-3 releases).
+    /// (<c>FUN_1405067e0</c>'s only callers are the unload and spawn-mode-3 releases). <paramref name="copies"/>: a later player's start
+    /// (<see cref="GateUniques"/>).
     /// </summary>
     Squad SpawnSquad(World world, BuiltSquad built, TownSite? site, float radius, bool player = false, int platoonId = -1, bool idle = false,
         float yaw = 0, bool pinned = false, HashSet<int>? gated = null, bool wild = false, int unmade = -1,
-        CharacterSpawnKind spawnKind = CharacterSpawnKind.Town, bool isRespawn = false)
+        CharacterSpawnKind spawnKind = CharacterSpawnKind.Town, bool isRespawn = false, bool copies = false)
     {
         var table = world.Characters;
         var squad = NewSquad(world, built, site, radius, platoonId, pinned, wild);
@@ -3156,7 +3459,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         // again leave it a bar. A housemate squad leaves its owning resident's template on the record too (bed costs and shops read it).
         if (built.Home is { } residence0) NoteHomeAssigned(world, residence0.Key, site, built.Plan.Template);
 
-        var builtMembers = idle || player && gated is null ? built.Members : GateUniques(world, built, squad.Id, site?.Index ?? -1, gated);
+        var builtMembers = idle || player && gated is null ? built.Members : GateUniques(world, built, squad.Id, site?.Index ?? -1, gated, copies);
         var leaderPlan = builtMembers.FirstOrDefault(m => m.Plan.Role == SquadRole.Leader)?.Plan;
         bool hasLeader = leaderPlan is not null;
         for (int i = 0; i < builtMembers.Count; i++)
@@ -3170,7 +3473,12 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         }
 
         squad.SpawnSize = squad.Members.Count;
-        if (squad.Leader.IsNone) squad.Leader = SquadRegistry.Successor(squad.Members, table);
+        if (squad.Leader.IsNone)
+        {
+            squad.Leader = SquadRegistry.Successor(squad.Members, table);
+            if (!hasLeader && !squad.Leader.IsNone && table.Cold(squad.Leader.Slot) is { } leader)
+                leader.Role = (int)SquadRole.Leader;
+        }
         world.Squads.Add(squad);
         if (world.SpawnObservers.Active)
         {
@@ -3271,6 +3579,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
             IsPlayer = player,
             Orders = player ? Orders.PlayerDefaults : CharacterOrders.None,
             FootprintRadius = race?.GetFloat("pathfind footprint radius") ?? 0,
+            FormerUnique = member.Copy,
         };
         // Only an ANIMAL_CHARACTER's body reads the age: a template's animal slot, a wild animal or a custom start's animal member (planned as a
         // start CHARACTER entry, so not IsAnimal); every person's plan carries 1.
@@ -3290,13 +3599,13 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
         ApplyRecordSlave(world, cold, record, site);
 
         // A new character's bounties, the player's start characters too (economy.md 11.2; engine: not the sandbox's idle spawns).
-        if (!idle) cold.Bounties = Crime.SpawnBounties.Roll(_data, record, world.Seed, table.PeekNextId(), world.Tick);
+        if (!idle) cold.Bounties = Crime.SpawnBounties.Roll(_data, record, world.Seed, table.PeekNextId(), world.ClockTick);
         var id = table.Spawn(hot, cold, world.Tick);
         if (cold.Inventory is { } kit) Items.ItemCreatedObservers.ReportAll(world, Items.ItemCreatedKind.SpawnEquipment, kit.Items, id);
 
         // The name's text tokens, once the character exists (FUN_14062b210 end): a mod's "Trader /GENNAME/".
         if (cold.Name.Contains('/') && world.SystemOf<Dialogue.DialogueSystem>() is { } talk) cold.Name = talk.ExpandName(world, id, cold.Name);
-        if (UniqueCharacters.IsUnique(record)) world.Uniques.Bind(plan.RecordId, id);
+        if (!member.Copy && UniqueCharacters.IsUnique(record)) world.Uniques.Bind(plan.RecordId, id);
 
         return id;
     }
@@ -3426,14 +3735,17 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
     /// elsewhere, dead) is replaced by its first <c>unique replacement spawn</c> (not gated, with a look rolled now) or by
     /// nobody. The <c>animals</c> lists go through the same gate (<c>FUN_140583a10</c>). When the leader is gone the first member left leads.
     /// <paramref name="only"/>: the member indexes to gate, the rest pass (a new game's squad: only what its templates made).
+    /// <paramref name="copies"/> (a later player's start in a shared world, engine choice: the original has one player and one start): nobody is left
+    /// out or replaced; a claimed unique is made as a copy the unique table does not follow (<see cref="CharacterCold.FormerUnique"/>), or a start of
+    /// one unique character would give every player after the first nobody.
     /// </summary>
-    List<BuiltMember> GateUniques(World world, BuiltSquad built, int squadId, int siteIndex = -1, HashSet<int>? only = null)
+    List<BuiltMember> GateUniques(World world, BuiltSquad built, int squadId, int siteIndex = -1, HashSet<int>? only = null, bool copies = false)
     {
         List<BuiltMember>? gated = null;
         for (int i = 0; i < built.Members.Count; i++)
         {
             var member = built.Members[i];
-            if (only is not null && !only.Contains(member.Plan.Index) || _data.Db.Find(member.Plan.RecordId) is not { } record
+            if (!copies && only is not null && !only.Contains(member.Plan.Index) || _data.Db.Find(member.Plan.RecordId) is not { } record
                 || !UniqueCharacters.IsUnique(record)
                 || world.Uniques.TryClaim(member.Plan.RecordId))
             {
@@ -3442,6 +3754,12 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
             }
 
             gated ??= [.. built.Members.Take(i)];
+            if (copies)
+            {
+                gated.Add(member with { Copy = true });
+                continue;
+            }
+
             var replacements = record.GetReferences("unique replacement spawn");
             if (replacements.Count == 0 || _data.Db.Find(replacements[0].TargetStringId) is not { } replacementRecord) continue;
             string replacement = replacements[0].TargetStringId;
@@ -3551,15 +3869,16 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
             {
                 if (e.State != UniqueState.Imprisoned)
                 {
-                    uniques.Captured(recordId,
-                        cold.InWhat is { } cage && world.Fixtures.Find(cage) is { } f && f.Owner >= 0 && world.Players.IsPlayed(f.Owner));
+                    int owner = cold.InWhat is { } cage && world.Fixtures.Find(cage) is { } f ? f.Owner : -1;
+                    uniques.Captured(recordId, owner >= 0 && world.Players.IsPlayed(owner), owner);
                 }
             }
             else if (!cold.CarriedBy.IsNone && table.TryResolveNext(cold.CarriedBy, out int carrierSlot) && table.Cold(carrierSlot) is { } carrier)
             {
                 bool friend = carrier.Faction == cold.Faction || relations.Knows(carrier.Faction) && relations.Knows(cold.Faction)
                     && relations.IsAlly(cold.Faction, carrier.Faction);
-                if (e.State == UniqueState.Alive && !friend) uniques.Captured(recordId, carrier.IsPlayer);
+                if (e.State == UniqueState.Alive && !friend)
+                    uniques.Captured(recordId, carrier.IsPlayer, carrier.Faction);
             }
             else if (e.State == UniqueState.Imprisoned && FreeAgain(world, cold, table.Next[slot].Position, playerFaction)
                 || e.State == UniqueState.Dead && cold.IsPlayer)

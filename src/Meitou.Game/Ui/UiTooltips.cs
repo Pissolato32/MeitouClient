@@ -170,7 +170,28 @@ public readonly record struct TooltipRow(UiRect Area);
 /// <summary>
 /// A laid out tooltip: its panel, its rows' areas and the rows' inset from the panel's sides.
 /// </summary>
-public sealed record TooltipLayout(UiRect Panel, IReadOnlyList<TooltipRow> Rows, float Offset);
+public sealed record TooltipLayout(UiRect Panel, IReadOnlyList<TooltipRow> Rows, float Offset)
+{
+    /// <summary>
+    /// The header area reserved for an item icon above the first row; empty when no icon is shown.
+    /// </summary>
+    public UiRect IconArea { get; init; }
+
+    /// <summary>
+    /// The same layout moved so the panel's top-left sits at (<paramref name="x"/>, <paramref name="top"/>).
+    /// </summary>
+    public TooltipLayout MovedTo(float x, float top)
+    {
+        float dx = x - Panel.X, dy = top - Panel.Y;
+        var rows = new TooltipRow[Rows.Count];
+        for (int i = 0; i < rows.Length; i++)
+            rows[i] = new(new(Rows[i].Area.X + dx, Rows[i].Area.Y + dy, Rows[i].Area.Width, Rows[i].Area.Height));
+
+        var icon = IconArea;
+        var movedIcon = icon.Width > 0f && icon.Height > 0f ? new UiRect(icon.X + dx, icon.Y + dy, icon.Width, icon.Height) : icon;
+        return new(new(x, top, Panel.Width, Panel.Height), rows, Offset) { IconArea = movedIcon };
+    }
+}
 
 /// <summary>
 /// The tooltip runtime's data and layout (docs/game/ui-screens.md "Tooltips"). A widget carries the original's MyGUI user strings as control
@@ -309,7 +330,14 @@ public static class UiTooltips
     /// <paramref name="avoidRects"/> (HUD docks and panels).
     /// </summary>
     public static TooltipLayout Arrange(IReadOnlyList<TooltipLine> lines, TooltipKind kind, int screenWidth, int screenHeight, Vector2 pointer,
-        UiRect? anchor, Func<string, float, Vector2> measure, float interfaceScale, bool compact, IReadOnlyList<UiRect>? avoidRects)
+        UiRect? anchor, Func<string, float, Vector2> measure, float interfaceScale, bool compact, IReadOnlyList<UiRect>? avoidRects) =>
+        Arrange(lines, kind, screenWidth, screenHeight, pointer, anchor, measure, interfaceScale, compact, avoidRects, iconSize: default);
+
+    /// <summary>
+    /// Lays out a tooltip, optionally reserving header space above the rows for an icon of pixel size <paramref name="iconSize"/>.
+    /// </summary>
+    public static TooltipLayout Arrange(IReadOnlyList<TooltipLine> lines, TooltipKind kind, int screenWidth, int screenHeight, Vector2 pointer,
+        UiRect? anchor, Func<string, float, Vector2> measure, float interfaceScale, bool compact, IReadOnlyList<UiRect>? avoidRects, Vector2 iconSize)
     {
         float scale = screenHeight / 1080f * interfaceScale;
         var (widgetWidth, widgetHeight) = WidgetSize(kind, screenWidth, screenHeight, anchor);
@@ -318,6 +346,10 @@ public static class UiTooltips
         float gap = compact ? MathF.Round(2f * scale) : MathF.Round(0.01f * widgetHeight);
         float wrap = Math.Max(1, widgetWidth - 2 * offset);
         float widest = Widest(lines, measure, wrap, offset);
+
+        bool hasIcon = iconSize is { X: > 0f, Y: > 0f };
+        float maxIconHeight = MathF.Round(56f * scale);
+        if (hasIcon) widest = MathF.Max(widest, maxIconHeight + 2 * offset);
 
         float width = kind switch
         {
@@ -330,8 +362,10 @@ public static class UiTooltips
         // The text is drawn in the final inner width, which wraps it again: measure the rows once more at that width so the heights match the
         // drawing.
         float inner = Math.Max(1, width - 2 * offset);
+        float iconHeight = hasIcon ? MathF.Round(iconSize.Y * MathF.Min(inner / iconSize.X, maxIconHeight / iconSize.Y)) : 0f;
+        float headerHeight = iconHeight > 0f ? iconHeight + MathF.Round(6f * scale) : 0f;
         var rows = new List<TooltipRow>(lines.Count);
-        float y = margin;
+        float y = margin + headerHeight;
         for (int i = 0; i < lines.Count; i++)
         {
             float keyHeight = measure(lines[i].Key, inner).Y;
@@ -341,7 +375,7 @@ public static class UiTooltips
             y += height + gap;
         }
 
-        float bottom = lines.Count == 0 ? margin : y - gap;
+        float bottom = lines.Count == 0 ? margin + iconHeight : y - gap;
         float panelHeight = bottom + margin;
 
         // Fixed: the anchor keeps its height unless the rows (plus the anchor's part outside the box) need more (ToolTipFixed::vfunc_9).
@@ -355,7 +389,8 @@ public static class UiTooltips
         x = Math.Clamp(x, 0, Math.Max(0, screenWidth - width));
         top = Math.Clamp(top, 0, Math.Max(0, screenHeight - panelHeight));
         var placedRows = rows.Select(r => new TooltipRow(new(x + r.Area.X, top + r.Area.Y, r.Area.Width, r.Area.Height))).ToArray();
-        return new(new(x, top, width, panelHeight), placedRows, offset);
+        var iconArea = iconHeight > 0f ? new UiRect(x + offset, top + margin, inner, iconHeight) : default;
+        return new(new(x, top, width, panelHeight), placedRows, offset) { IconArea = iconArea };
     }
 
     /// <summary>
@@ -421,6 +456,21 @@ public static class UiTooltips
         }
 
         return (x, top);
+    }
+
+    /// <summary>
+    /// Places two tooltips as one side-by-side block (the first on the left, the second on the right) by the same side and obstacle rules as a
+    /// single tooltip of their combined bounds; returns the block's top-left corner.
+    /// </summary>
+    internal static (float X, float Top) PlacePair(TooltipKind kind, UiRect? anchor, Vector2 pointer, float firstWidth, float secondWidth,
+        float height, int screenWidth, int screenHeight, float gap, IReadOnlyList<UiRect>? avoidRects)
+    {
+        float width = firstWidth + secondWidth;
+        var (x, top) = kind == TooltipKind.Floating && avoidRects is { Count: > 0 }
+            ? PlaceAvoidingObstacles(anchor, pointer, width, height, screenWidth, screenHeight, gap, avoidRects)
+            : Place(kind, anchor, pointer, width, height, screenWidth);
+
+        return (Math.Clamp(x, 0, Math.Max(0, screenWidth - width)), Math.Clamp(top, 0, Math.Max(0, screenHeight - height)));
     }
 
     /// <summary>

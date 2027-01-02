@@ -22,6 +22,11 @@ internal sealed class ZoneCharacters : IDisposable
     internal Dictionary<int, List<CharacterSnapshot>> Lists { get; } = [];
 
     /// <summary>
+    /// Scratch union of character, spatial and departing zones for the parallel encode.
+    /// </summary>
+    internal HashSet<int> Keys { get; } = [];
+
+    /// <summary>
     /// Groups the public characters in one pass, leaving out the masked ones.
     /// </summary>
     internal static ZoneCharacters Group(ReplicationParts parts, StealthMasks masks)
@@ -34,7 +39,7 @@ internal sealed class ZoneCharacters : IDisposable
         for (int i = 0; i < characters.Count; i++)
         {
             var c = characters[i];
-            if (filterMasked && StealthMasks.IsMasked(c)) continue;
+            if (filterMasked && masks.IsMasked(c)) continue;
 
             int key = ZoneKeys.KeyAt(c.Position.X, c.Position.Z);
             if (!groups.Lists.TryGetValue(key, out var list))
@@ -64,6 +69,7 @@ internal sealed class ZoneCharacters : IDisposable
         }
 
         Lists.Clear();
-        s_idle = this;
+        Keys.Clear();
+        if (Keys.Capacity <= 8192) s_idle = this;
     }
 }

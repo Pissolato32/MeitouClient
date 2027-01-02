@@ -20,23 +20,65 @@ public sealed record LevelBuildingState(string Key, int Site, int Owner, bool De
 /// A placed town of the world as the interface names it (<see cref="WorldSnapshot.Sites"/>, <see cref="LevelBuildingState.Site"/> is its place in
 /// the list).
 /// </summary>
-/// <param name="Id">The TOWN record's string id.</param>
+/// <param name="Id">The TOWN record's string id; "" for one the level editor took off the map (<see cref="Data.Gameplay.TownData.Removed"/>).</param>
 /// <param name="Name">The town's name (its replacement's when it has one).</param>
 /// <param name="Position">Where the town is.</param>
 /// <param name="Secret">The town is <c>secret</c>: its owner is not shown before it is explored.</param>
-public readonly record struct SiteView(string Id, string Name, System.Numerics.Vector3 Position, bool Secret);
+public readonly record struct SiteView(string Id, string Name, System.Numerics.Vector3 Position, bool Secret)
+{
+    /// <summary>
+    /// Live multiplier for the build exclusion radius, including funded town extensions.
+    /// </summary>
+    public float RadiusMultiplier { get; init; }
+
+    /// <summary>
+    /// The TOWN record that took the town's place (<see cref="TownSite.Replacement"/>); null while it stands as its own (<see cref="Id"/>).
+    /// </summary>
+    public string? Replacement { get; init; }
+
+    /// <summary>
+    /// The FACTION record the town belongs to under its <see cref="Replacement"/>, which may name none and leave it the one before, or the one a code
+    /// mod's claim gave it (<see cref="TownSite.Claim"/>); null for none and for a town neither replaced nor claimed.
+    /// </summary>
+    public string? Faction { get; init; }
+
+    /// <summary>
+    /// Resolve the replica's town record, its replacement's when it has one, with the server's current build and interaction radius.
+    /// </summary>
+    internal Data.Gameplay.TownData? Resolve(Data.GameDatabase db)
+    {
+        if (TownOf(db, Id) is not { } town) return null;
+
+        if (ReplacementIn(db) is { } taken) town = TownSite.WithReplacement(town, taken);
+        else if (Faction is { } claimant) town = town with { Faction = claimant };
+        return RadiusMultiplier > 0 ? town with { TownRadiusMult = RadiusMultiplier } : town;
+    }
+
+    /// <summary>
+    /// The <see cref="Replacement"/> from the game data with the town's <see cref="Faction"/>, for <see cref="PopulationData.SetReplacement"/>;
+    /// null for none.
+    /// </summary>
+    internal Data.Gameplay.TownData? ReplacementIn(Data.GameDatabase db) =>
+        Replacement is { } id && TownOf(db, id) is { } town ? town with { Faction = Faction } : null;
+
+    /// <summary>
+    /// The TOWN record <paramref name="id"/>; null when the game data has none.
+    /// </summary>
+    static Data.Gameplay.TownData? TownOf(Data.GameDatabase db, string id) =>
+        db.Find(id) is { Type: Data.Fcs.FcsRecordType.Town } record ? Data.Gameplay.TownData.From(record) : null;
+}
 
 /// <summary>
 /// The level buildings' state of a world as its publish shows it: made again when what it is made from changes (the towns' building lists, the
-/// towns' factions, the loaded save's states), the same list otherwise.
+/// towns' versions and factions, the loaded save's states), the same list otherwise.
 /// </summary>
 internal sealed class LevelViews(World world)
 {
     /// <summary>
-    /// What the list was made from: the population's building revision, the saved states, a hash of the towns' factions, the town buildings'
+    /// What the list was made from: the population's building revision, the saved states, the towns' versions, the town buildings'
     /// custom-names revision and their owners revision.
     /// </summary>
-    (PopulationData? Data, int Buildings, object? Saved, int SiteFactions, long CustomNames, long Owners) _made = (null, -1, null, 0, -1, -1);
+    (PopulationData? Data, int Buildings, object? Saved, int Towns, long CustomNames, long Owners) _made = (null, -1, null, -1, -1, -1);
 
     /// <summary>
     /// The list as last made.
@@ -65,25 +107,19 @@ internal sealed class LevelViews(World world)
     {
         if (data is null) return _states;
 
-        var made = (data, data.BuildingsRevision, (object?)world.Fixtures.Saved, SiteFactionsHash(data), world.Fixtures.CustomNamesRevision,
+        var made = (data, data.BuildingsRevision, (object?)world.Fixtures.Saved, data.SitesVersion, world.Fixtures.CustomNamesRevision,
             world.Fixtures.OwnersRevision);
         if (made == _made) return _states;
 
         _made = made;
         Revision++;
-        _sites = [.. data.Sites.Select(static s => new SiteView(s.Town.Id, s.Town.Name, s.Position, s.Town.IsSecret))];
+        _sites = [.. data.Sites.Select(static s => new SiteView(s.Town.Removed ? "" : s.Town.Id, s.Town.Name, s.Position, s.Town.IsSecret)
+        {
+            RadiusMultiplier = s.Town.TownRadiusMult,
+            Replacement = s.Replacement?.Id,
+            Faction = s.Replacement is null && s.Claim?.Faction is null ? null : s.Town.Faction,
+        })];
         return _states = Make(data);
-    }
-
-    /// <summary>
-    /// A number that changes when a town changes hands.
-    /// </summary>
-    static int SiteFactionsHash(PopulationData data)
-    {
-        var hash = new HashCode();
-        foreach (int faction in data.SiteFactions) hash.Add(faction);
-
-        return hash.ToHashCode();
     }
 
     /// <summary>

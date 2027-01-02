@@ -126,15 +126,16 @@ static class HeldItemTheft
         ClearsMarks(world, seat.Faction, site) ? StolenMark.None : PutMark(item, OwnerOf(world, seat, site));
 
     /// <summary>
-    /// Whether an item added to the storage at <paramref name="site"/> loses its stolen mark: a machine of the acting human
-    /// <paramref name="faction"/> that the original builds as a <c>ProductionBuilding</c>
+    /// Whether an item a character of the human <paramref name="faction"/> adds to the storage at <paramref name="site"/> loses its stolen mark: a
+    /// machine of any human faction, an ally's in clans too, that the original builds as a <c>ProductionBuilding</c>
     /// (<see cref="Data.Gameplay.Construction.MachineData.IsProductionBuilding"/>), so a resource storage such as a weapon or armour rack, not a
     /// general storage. The original clears the owner of an item added to such a building's inventory section (auto-add <c>FUN_14074c8b0</c>, a
     /// drag's drop <c>FUN_140715560</c>; <b>Verified</b> in the decompile: the holder's faction has <c>+0x250</c> set and its vfunc <c>0x2f8</c>
     /// cast is not null), whoever puts it there.
     /// </summary>
     internal static bool ClearsMarks(World world, PlayerFaction? faction, string site) =>
-        faction is not null && world.Machines.Find(site) is { Data.IsProductionBuilding: true } && OwnerOf(world, faction, site) == faction.Index;
+        faction is not null && world.Machines.Find(site) is { Data.IsProductionBuilding: true }
+        && world.Players.IsHuman(OwnerOf(world, faction, site));
 
     /// <summary>
     /// The held item leaves another faction's container or character for another owner: the pending crime of the move (a container: against its
@@ -192,17 +193,19 @@ static class HeldItemTheft
 
     /// <summary>
     /// The held item of <paramref name="seat"/> went to another owner out of its open loot: the body may be butchered (a death item) and the looting
-    /// seen. Gear an NPC wore is noted for the server's NPC redress (<see cref="Population.NpcRedress"/>).
+    /// seen, also for one that <paramref name="fell"/> to the ground when that loot is closed already. Gear an NPC wore is noted for the server's NPC
+    /// redress (<see cref="Population.NpcRedress"/>).
     /// </summary>
-    internal static void LeftLoot(World world, PlayerSeat seat, HeldItem held, bool death)
+    internal static void LeftLoot(World world, PlayerSeat seat, HeldItem held, bool death, bool fell = false)
     {
         var table = world.Characters;
         if (held.From.Holder == ItemHolder.Character && table.TryResolveNext(held.From.Character, out int v) && table.Cold(v) is { } victim
             && table.TryResolveNext(held.Actor, out int a) && table.Cold(a) is { } taker)
             Population.NpcRedress.Taken(world, taker, victim, held.Section);
 
-        if (held.From.Holder == ItemHolder.Character && world.SystemOf<Carrying.CarrySystem>() is { } carry && carry.OpenLoot(world, seat) is { } open
-                && open.Body == held.From.Character)
-            carry.TookHeld(world, seat, death);
+        if (held.From.Holder != ItemHolder.Character || world.SystemOf<Carrying.CarrySystem>() is not { } carry) return;
+
+        if (carry.OpenLoot(world, seat) is { } open && open.Body == held.From.Character) carry.TookHeld(world, seat, open.Looter, open.Body, death);
+        else if (fell) carry.TookHeld(world, seat, held.Actor, held.From.Character, death);
     }
 }

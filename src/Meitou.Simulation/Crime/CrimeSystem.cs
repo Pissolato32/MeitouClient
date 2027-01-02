@@ -69,7 +69,7 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
     /// <summary>
     /// Reused scratch list for nearby potential witnesses collected from <see cref="World.NextGrid"/> in <see cref="Witnesses"/>.
     /// </summary>
-    readonly List<int> _nearWitnesses = [];
+    readonly NearbyLookers _nearWitnesses = new();
 
     /// <summary>
     /// The faction relations the crime rules read.
@@ -85,8 +85,8 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
 
     /// <summary>
     /// Police-like (the game's <c>FUN_140599600</c>, <b>Verified</b>): never of a BANDIT-type faction; <c>NPC class</c> LAW_ENFORCEMENT anywhere;
-    /// MILITARY only while it stands in its squad's home town (<see cref="StandsInHomeTown"/>), so a town's soldier out in the wild and a squad with
-    /// no home town (an army on patrol, a noble's hunt) are not. The player's characters never are (engine choice).
+    /// MILITARY only while it stands in its squad's home town (<see cref="StandsInHomeTown"/>), so a town's soldier out in the wild is not, and a
+    /// roaming army or a noble's hunt is in the town it was given as home alone. The player's characters never are (engine choice).
     /// </summary>
     public bool IsPoliceLike(World world, CharacterCold c)
     {
@@ -95,8 +95,8 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
     }
 
     /// <summary>
-    /// The character's status town (<c>+0x88</c>) is set and is its squad's home town (Ownerships <c>+0x30</c>, <see cref="Ai.SquadTown.Home"/>, a
-    /// nest too): the test of the police-like soldier (<c>FUN_140599600</c>), of dialogue action 29 and of event 45. The one way to ask it; never
+    /// The character's status town (<c>+0x88</c>) is set and is its squad's home town (Ownerships <c>+0x30</c>, <see cref="Ai.SquadTown.OwnedHome"/>,
+    /// a nest too): the test of the police-like soldier (<c>FUN_140599600</c>), of dialogue action 29 and of event 45. The one way to ask it; never
     /// compare <see cref="Squad.Town"/> with a site. Without town data nobody has a status town: <b>engine</b> stand-in, any member of a town's own
     /// squad. Pure: safe in parallel phases.
     /// </summary>
@@ -105,8 +105,7 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
         if (c.SquadId < 0 || world.Squads.Find(c.SquadId) is not { } squad) return false;
         if (TownData(world) is not { } towns) return squad.TownOwn;
 
-        var home = SquadTown.Home(world, squad, squad.Ai);
-        return !home.IsNone && world.Characters.TryResolveNext(c.Id, out int slot)
+        return SquadTown.OwnedHome(world, squad) is { IsNone: false } home && world.Characters.TryResolveNext(c.Id, out int slot)
             && AiSystem.HeldStatusTown(towns, world, c, world.Characters.Next[slot].Position) == home;
     }
 
@@ -114,6 +113,91 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
     /// A faction regards another as friendly: the same, or allied (relation 50 or more), as the carry system reads the game's "regards as friendly".
     /// </summary>
     public bool Friendly(int a, int b) => a == b || (Relations.Knows(a) && Relations.Knows(b) && Relations.IsAlly(a, b));
+
+    /// <summary>
+    /// The home town of a police-like NPC guard standing in its own home town (<see cref="IsPoliceLike"/>, <see cref="SquadTown.OwnedHome"/>);
+    /// <see cref="CampaignTown.None"/> for everyone else or outside its home town. Pure: safe in parallel phases using <paramref name="at"/>.
+    /// </summary>
+    internal static CampaignTown GuardHomeTown(World world, FactionRelations relations, PopulationData? data, CharacterCold c, Vector3 at)
+    {
+        if (c.IsPlayer || c.SquadId < 0 || world.Players.IsPlayed(c.Faction) || !relations.Knows(c.Faction)) return CampaignTown.None;
+        if (relations.Record(c.Faction).FundamentalType == FundamentalType.Bandit) return CampaignTown.None;
+        if (c.NpcClass is not (FundamentalType.LawEnforcement or FundamentalType.Military)) return CampaignTown.None;
+        if (world.Squads.Find(c.SquadId) is not { } squad || SquadTown.OwnedHome(world, squad) is not { IsNone: false } home)
+            return CampaignTown.None;
+        if (data is null) return squad.TownOwn ? home : CampaignTown.None;
+
+        return AiSystem.HeldStatusTown(data, world, c, at) == home ? home : CampaignTown.None;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="squad"/> is a non-hostile, non-bandit, real resident shop of <paramref name="town"/> that
+    /// <paramref name="protectorFaction"/> protects under <see cref="World.TownProtectsShopsFix"/>: a housed non-fence trader squad living in
+    /// <paramref name="town"/> (such as Skeleton Doctors in Mongrel and United Cities or Tech Hunters shops in Shek/UC towns). Pure: safe in parallel
+    /// phases.
+    /// </summary>
+    internal static bool IsProtectedTownShop(World world, FactionRelations relations, PopulationData? data, Squad squad, CampaignTown town,
+        int protectorFaction)
+    {
+        if (!world.TownProtectsShopsFix || town.IsNone || squad.MovedOut) return false;
+
+        int faction = squad.Faction;
+        if (faction < 0 || faction == protectorFaction || world.Players.IsPlayed(faction)) return false;
+        if (!relations.Knows(faction) || !relations.Knows(protectorFaction) || relations.IsHostile(protectorFaction, faction)) return false;
+
+        var record = relations.Record(faction);
+        if (record.NotReal || record.FundamentalType == FundamentalType.Bandit) return false;
+        if (SquadTown.OwnedHome(world, squad) != town) return false;
+
+        return IsResidentShop(squad, data);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="squad"/> is a legitimate (non-fence) resident shop squad: its live <see cref="Squad.Shop"/> does not buy stolen goods,
+    /// or (when its shop is closed or not yet built) its <c>SQUAD_TEMPLATE</c> sets <c>is trader</c> and clears <c>buys stolen</c>. Excludes homeless
+    /// roaming squads.
+    /// </summary>
+    static bool IsResidentShop(Squad squad, PopulationData? data)
+    {
+        if (squad.HomeBuilding is null && !squad.TownOwn) return false;
+        if (squad.Shop is { } shop) return !shop.Terms.BuysStolen;
+        if (data?.Db.Find(squad.TemplateId) is not { } template) return false;
+
+        return template.GetBool("is trader") && !template.GetBool("buys stolen");
+    }
+
+    /// <summary>
+    /// Whether <paramref name="character"/> belongs to a protected resident shop of <paramref name="town"/> (<see cref="IsProtectedTownShop"/>).
+    /// Pure: safe in parallel phases.
+    /// </summary>
+    internal static bool TownProtectsCharacter(World world, FactionRelations relations, PopulationData? data, CharacterCold character,
+        CampaignTown town, int protectorFaction) =>
+        character.SquadId >= 0 && world.Squads.Find(character.SquadId) is { } squad
+            && IsProtectedTownShop(world, relations, data, squad, town, protectorFaction);
+
+    /// <summary>
+    /// Whether a town guard in slot <paramref name="guard"/> (<paramref name="gc"/>) protects the victim of pending crime <paramref name="p"/>
+    /// under <see cref="World.TownProtectsShopsFix"/>: the guard stands in its own home town and the crime's victim character (or robbed holder's
+    /// resident squad) is a protected resident shop of that town.
+    /// </summary>
+    bool GuardProtectsCrime(World world, int guard, CharacterCold gc, PendingCrime p, CharacterCold? victim = null)
+    {
+        if (!world.TownProtectsShopsFix) return false;
+
+        var towns = TownData(world);
+        var town = GuardHomeTown(world, Relations, towns, gc, world.Characters.Next[guard].Position);
+        if (town.IsNone) return false;
+
+        if (victim is null && !p.Victim.IsNone && world.Characters.TryResolveNext(p.Victim, out int v)) victim = world.Characters.Cold(v);
+        var squad = victim is { SquadId: >= 0 } ? world.Squads.Find(victim.SquadId) : null;
+        if (squad is null && p.VictimHolder is { Length: > 0 } holder)
+        {
+            string building = world.Fixtures.Find(holder)?.Building ?? holder;
+            squad = ResidentSquad(world, building);
+        }
+
+        return squad is not null && IsProtectedTownShop(world, Relations, towns, squad, town, gc.Faction);
+    }
 
     /// <summary>
     /// The bounty <paramref name="faction"/> has on the character (0: none), paid out already or not: the plain amount
@@ -418,7 +502,7 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
     {
         var entry = (c.Bounties ??= new BountyLedger()).Get(key, name);
         entry.Amount = (int)Math.Min(int.MaxValue, (long)entry.Amount + amount);
-        entry.RaisedTick = world.Tick;
+        entry.RaisedTick = world.ClockTick;
         return entry;
     }
 
@@ -528,7 +612,7 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
     {
         var table = world.Characters;
         var next = table.Next;
-        double hoursPerTick = world.TickSeconds * 11.0 / 1200.0;
+        double hoursPerTick = world.Settings.TickSeconds * 11.0 / 1200.0;
         if (_crimeCollectedTick == world.Tick && _crimeCollectEvery == every)
         {
             _crimeCollectedTick = -1;
@@ -705,9 +789,6 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
     /// through a full spot meter (<see cref="Spotted"/>). A witness that is the crime's victim keeps the culprit on its threats list for the sweep's
     /// period <paramref name="every"/>, until the next sweep renews it.
     /// </summary>
-    /// <summary>
-    /// Searches nearby lookers around <paramref name="culprit"/> for witnesses of a pending crime, kidnapping, carried slave or premises entry.
-    /// </summary>
     void Witnesses(World world, int culprit, CharacterCold c, bool carrying, bool premises, float seconds, int every)
     {
         var table = world.Characters;
@@ -720,10 +801,7 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
         CharacterCold? body = carrying && table.TryResolveNext(c.Carrying, out bodySlot) ? table.Cold(bodySlot) : null;
         var memory = premises ? world.SystemOf<Dialogue.DialogueSystem>()?.Memory : null;
         float maxRange = Settings.Sight * MathF.Max(1, table.MaxVisionRangeMult);
-        var near = _nearWitnesses;
-        near.Clear();
-        world.NextGrid().QueryWithin(at.X, at.Z, maxRange, ref near, static (int slot, ref List<int> dst) => dst.Add(slot));
-        near.Sort();
+        var near = _nearWitnesses.Find(world, at, maxRange);
         for (int k = 0; k < near.Count; k++)
         {
             int w = near[k];
@@ -789,8 +867,8 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
         bool friendly = RegardsFriendly(world, w, culprit);
         if (friendly && vf != wf) return;
 
-        bool cares = Friendly(wf, vf);
         var victim = table.TryResolveNext(p.Victim, out int v) ? table.Cold(v) : null;
+        bool cares = Friendly(wf, vf) || GuardProtectsCrime(world, w, wc, p, victim);
 
         // Player-faction witness (SensoryData::assessCrimes, Verified): before the per-crime switch, a non-friendly, non-down culprit wronging the
         // player's own faction goes on the witness's threats list (SensoryData::notifyCriminalThreat).
@@ -943,7 +1021,7 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
     /// <summary>
     /// Whether the looker in slot <paramref name="w"/> calls the character in slot <paramref name="t"/> a trespasser (<c>FUN_140852350</c>,
     /// <b>Verified</b>): never outdoors or in premises nobody lives in (<see cref="PremisesOf"/>), never when the looker regards it as friendly
-    /// (slot 126) or it is an animal (the access pass tested next is never given, docs/game/economy.md 11.2). In the looker's own home
+    /// (slot 126), it is an animal or it holds a live access pass, whoever gave it (<see cref="CharacterCold.AccessPassUntil"/>). In the looker's own home
     /// (<see cref="Resident"/>), else in another's building: a police-like looker, residents whose faction does not regard the target's as an
     /// ally and whose leader does not regard the target as friendly; then when the residents have locked up, or the building is not public and the
     /// target has a slave state. No hour test there.
@@ -952,7 +1030,7 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
     {
         var table = world.Characters;
         if (PremisesOf(world, t) is not { } house || table.Cold(w) is not { } wc || table.Cold(t) is not { } c) return false;
-        if (RegardsFriendly(world, w, t) || SquadRegistry.IsAnimal(c)) return false;
+        if (RegardsFriendly(world, w, t) || SquadRegistry.IsAnimal(c) || HoldsAccessPass(world, c)) return false;
         if (wc.SquadId >= 0 && world.Squads.Find(wc.SquadId) is { } squad && HomeKey(squad) == house.Key)
             return Resident(world, table.IdOf(w), squad, c, house);
 
@@ -962,16 +1040,22 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
     }
 
     /// <summary>
+    /// Whether the character's access pass is live (<c>hasAccessPass</c> <c>FUN_140851ae0</c>, <b>Verified</b>: the faction it is asked for is not
+    /// read).
+    /// </summary>
+    internal static bool HoldsAccessPass(World world, CharacterCold c) => c.AccessPassUntil > 0 && world.GameHours <= c.AccessPassUntil;
+
+    /// <summary>
     /// The resident case of <see cref="Trespasses"/>: not a target chained to the looker, nor one of the looker's home town (ownerships
-    /// <c>+0x30</c>, <see cref="Ai.SquadTown.Home"/>; none for both counts as the same) of NPC class LAW_ENFORCEMENT, MILITARY or DIPLOMAT; else
+    /// <c>+0x30</c>, <see cref="Ai.SquadTown.OwnedHome"/>; none for both counts as the same) of NPC class LAW_ENFORCEMENT, MILITARY or DIPLOMAT; else
     /// the residents have locked up and the home is not <see cref="Premises.Open"/>.
     /// </summary>
     static bool Resident(World world, CharacterId looker, Squad home, CharacterCold c, Premises house)
     {
         if (ChainedTo(world, looker, c)) return false;
 
-        var theirs = c.SquadId >= 0 && world.Squads.Find(c.SquadId) is { } q ? SquadTown.Home(world, q, q.Ai) : CampaignTown.None;
-        bool sameTown = SquadTown.Home(world, home, home.Ai) == theirs;
+        var theirs = c.SquadId >= 0 && world.Squads.Find(c.SquadId) is { } q ? SquadTown.OwnedHome(world, q) : CampaignTown.None;
+        bool sameTown = theirs is not null && SquadTown.OwnedHome(world, home) == theirs;
         if (sameTown && c.NpcClass is FundamentalType.LawEnforcement or FundamentalType.Military or FundamentalType.Diplomat) return false;
 
         return house.LockedUp && !house.Open(world.Hour);
@@ -1277,10 +1361,12 @@ public sealed partial class CrimeSystem(FactionRelations relations, CrimeSetting
         for (int c = 0; c < table.HighWater; c++)
         {
             if (c == i || !next[c].Alive || table.Cold(c) is not { Pending: { } p, Medical.Incapacitated: false } cc
-                || Friendly(cold.Faction, cc.Faction) || !Friendly(cold.Faction, p.VictimFaction))
+                || Friendly(cold.Faction, cc.Faction))
             {
                 continue;
             }
+
+            if (!Friendly(cold.Faction, p.VictimFaction) && !GuardProtectsCrime(world, i, cold, p)) continue;
 
             if (Vector3.DistanceSquared(next[c].Position, next[i].Position) > range * range || SuspectView(world, i, c, cc, range) <= 0) continue;
 

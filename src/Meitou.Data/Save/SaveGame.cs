@@ -31,6 +31,11 @@ public sealed class SaveGame
     /// </summary>
     public const string HouseMarketName = "meitou-house-market.json";
 
+    /// <summary>
+    /// Captured Clans state, owned by Simulation.
+    /// </summary>
+    public string? ClanProjects { get; set; }
+
     #region Views and loading
 
     /// <summary>
@@ -157,6 +162,11 @@ public sealed class SaveGame
     /// The bytes of <c>meitou-terrain.dat</c> (the terrain patches in force, <see cref="SaveTerrainPatches"/>); null when the save has none.
     /// </summary>
     public byte[]? TerrainPatches { get; set; }
+
+    /// <summary>
+    /// The bytes of <c>meitou-dead-ends.dat</c> (<see cref="SaveDeadEnds"/>); null when the save has none.
+    /// </summary>
+    public byte[]? DeadEnds { get; set; }
 
     /// <summary>
     /// The bytes of <c>meitou-maps.dat</c> (the map patches in force, <see cref="SaveMapPatches"/>); null when the save has none.
@@ -306,6 +316,7 @@ public sealed class SaveGame
         if (folder.Exists(SaveFolder.LootRecoveryName)) LootRecovery = folder.ReadAllBytes(SaveFolder.LootRecoveryName);
         if (folder.Exists(SaveFolder.LastingIdsName)) LastingIds = folder.ReadAllBytes(SaveFolder.LastingIdsName);
         if (folder.Exists(SaveFolder.TerrainPatchesName)) TerrainPatches = folder.ReadAllBytes(SaveFolder.TerrainPatchesName);
+        if (folder.Exists(SaveFolder.DeadEndsName)) DeadEnds = folder.ReadAllBytes(SaveFolder.DeadEndsName);
         if (folder.Exists(SaveFolder.MapPatchesName)) MapPatches = folder.ReadAllBytes(SaveFolder.MapPatchesName);
         Clans = SaveClans.Read(folder, Problems);
         HouseMarketFile.Read(folder, this);
@@ -411,8 +422,9 @@ public sealed class SaveGame
     {
         platoon.Characters.Clear();
         if (platoon.File is not { } file || platoon.Collection is not { } collection) return;
-        var byId = new Dictionary<string, FcsRecord>(StringComparer.Ordinal);
+        var byId = new Dictionary<string, FcsRecord>(file.Records.Count, StringComparer.Ordinal);
         foreach (var r in file.Records) byId[r.StringId] = r;
+        platoon.Characters.EnsureCapacity(collection.Instances.Count);
         foreach (var instance in collection.Instances)
         {
             var c = new SaveCharacter(platoon, instance);
@@ -470,7 +482,18 @@ public sealed class SaveGame
     /// <summary>
     /// A deep copy made directly in memory: nothing mutable is shared with the original.
     /// </summary>
-    public SaveGame Clone()
+    public SaveGame Clone() => Copy(Clans?.Clone());
+
+    /// <summary>
+    /// A detached base for the host's next capture. The clan sidecar keeps only the platoons and the rows the capture carries over.
+    /// The rest comes from the live world at the save boundary.
+    /// </summary>
+    public SaveGame CloneForCapture() => Copy(Clans?.CopyForCapture());
+
+    /// <summary>
+    /// Copies the original files and sidecars with the requested clan state.
+    /// </summary>
+    SaveGame Copy(SaveClans? clans)
     {
         var copy = new SaveGame(Quick.Copy());
         var platoonsById = new Dictionary<string, SavePlatoon>(copy.Platoons.Count, StringComparer.Ordinal);
@@ -479,7 +502,20 @@ public sealed class SaveGame
         {
             if (p.File is not null && platoonsById.TryGetValue(p.Record.StringId, out var q)) q.File = p.File.Copy();
         }
+        foreach (var q in copy.Platoons) BuildCharacters(q);
         foreach (var z in Zones.Values) copy.Zones[z.Coordinate] = new SaveZone(z.Coordinate, z.File.Copy());
+        CopySidecars(copy);
+        copy.Clans = clans;
+        copy.Problems.AddRange(Problems);
+
+        return copy;
+    }
+
+    /// <summary>
+    /// Copies the files outside the record trees and the clan sidecar.
+    /// </summary>
+    void CopySidecars(SaveGame copy)
+    {
         copy.Portraits = Portraits?.ToArray();
         foreach (var (id, bytes) in ModData) copy.ModData[id] = bytes.ToArray();
         copy.ModEnvironment = ModEnvironment?.ToArray();
@@ -489,8 +525,8 @@ public sealed class SaveGame
         copy.LootRecovery = LootRecovery?.ToArray();
         copy.LastingIds = LastingIds?.ToArray();
         copy.TerrainPatches = TerrainPatches?.ToArray();
+        copy.DeadEnds = DeadEnds?.ToArray();
         copy.MapPatches = MapPatches?.ToArray();
-        copy.Clans = Clans?.Clone();
         copy.HouseListings.AddRange(HouseListings);
         copy.HouseDeeds.AddRange(HouseDeeds);
         copy.HouseReclaims.AddRange(HouseReclaims);
@@ -504,9 +540,6 @@ public sealed class SaveGame
             ? upkeep with { Carries = new Dictionary<string, double>(upkeep.Carries, StringComparer.Ordinal) }
             : null;
         foreach (var (name, bytes) in RejectedFiles) copy.RejectedFiles[name] = bytes.ToArray();
-        copy.Reindex();
-        copy.Problems.AddRange(Problems);
-        return copy;
     }
 
     /// <summary>

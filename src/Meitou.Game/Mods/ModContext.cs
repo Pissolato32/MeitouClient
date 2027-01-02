@@ -43,7 +43,7 @@ public sealed class ModContext
     /// Made by the host for one mod before its <see cref="IMod.Initialize"/>; its random purpose comes from the manifest id.
     /// </summary>
     internal ModContext(LoadedMod mod, ModRegistry registry, GameDatabase data, PopulationData population, Func<World?> world,
-        IReadOnlyDictionary<string, string>? savedSettings = null, Func<Game.Host.ISessionView?>? session = null)
+        IReadOnlyDictionary<string, string>? savedSettings = null, Func<Game.Host.ISessionView?>? session = null, string? kenshiDataDir = null)
     {
         Mod = mod;
         this._registry = registry;
@@ -52,6 +52,7 @@ public sealed class ModContext
         this._savedSettings = savedSettings;
         Data = data;
         Population = population;
+        KenshiDataDir = kenshiDataDir;
         RngPurpose = (RngPurpose)(uint)(Rng.StableHash(mod.Manifest.Id) | 0x8000_0000UL);
     }
 
@@ -82,6 +83,11 @@ public sealed class ModContext
     /// The mod's folder (where its <c>.mod</c> file and code are).
     /// </summary>
     public string Folder => Mod.Info.Folder;
+
+    /// <summary>
+    /// Resolved read-only path to the active Kenshi installation's <c>data\</c> directory (null in headless or data-free tests).
+    /// </summary>
+    public string? KenshiDataDir { get; }
     /// <summary>
     /// The mod's code manifest.
     /// </summary>
@@ -609,6 +615,22 @@ public sealed class ModContext
     }
 
     /// <summary>
+    /// Keeps items of <paramref name="record"/> (an item record's string id) out of every bag, container and building storage but
+    /// <paramref name="holders"/> (their record ids; none: a character's own grid only) (docs/modding.md "Where an item may be kept"): a
+    /// character's own grid and worn slots and the ground still take it, and any holder another mod names for it takes it too. Every path in
+    /// follows it: a drag, a right click, a give, a pick-up, a loot, a buy, a hauler's or stasher's choice. Items already in another holder stay
+    /// until taken out. Claimed once <see cref="IMod.Initialize"/> returns, as the other registrations: a mod that throws claims nothing.
+    /// </summary>
+    public void KeepItemIn(string record, params IReadOnlyList<string> holders)
+    {
+        CheckOpen();
+        ArgumentNullException.ThrowIfNull(holders);
+        if (string.IsNullOrWhiteSpace(record)) throw new ArgumentException("Keeping an item needs its record id.", nameof(record));
+        if (holders.Any(string.IsNullOrWhiteSpace)) throw new ArgumentException("A holder needs a record id.", nameof(holders));
+        Pending.Keeping.Add((record, [.. holders]));
+    }
+
+    /// <summary>
     /// A job type of the mod's own (docs/modding.md "Mod jobs"): a task type number (<see cref="SimulationExtensions.FirstModCode"/> and up, so
     /// never a game task), which the mod puts in characters' job lists and runs itself. The jobs panel names it <paramref name="name"/>; a save keeps
     /// it in its place in the list under Meitou keys (the original's list never holds it), and a load puts it back while the type is registered.
@@ -946,6 +968,22 @@ public sealed class ModContext
     }
 
     /// <summary>
+    /// Registers a read-only JSON telemetry provider for dedicated-server status / web dashboard feeds (strictly read-only; never mutates simulation).
+    /// </summary>
+    public void AddTelemetryProvider(string key, Func<object?> snapshot)
+    {
+        CheckOpen();
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        string clean = key.Trim();
+        if (clean.Length > ModTelemetryRegistry.MaxKeyLength)
+            throw new ArgumentException($"Telemetry key exceeds {ModTelemetryRegistry.MaxKeyLength} characters.", nameof(key));
+
+        Pending.TelemetryProviders.Add((clean, snapshot));
+    }
+
+    /// <summary>
     /// The mod's hook in the game's lighting shaders (docs/modding.md "Lighting hooks"): its switch and the parameters its GLSL reads, set while
     /// the game runs. Null when the manifest declares no <c>lighting</c>, or the game left the hook out (its file is missing or does not pass
     /// the checks: the log says why).
@@ -1193,6 +1231,27 @@ public sealed class ModContext
         if (string.IsNullOrWhiteSpace(label))
             throw new ArgumentException("A debug command needs a label.", nameof(label));
         Pending.DebugCommands.Add(new ModDebugCommand(Id, label, hasField, run));
+    }
+
+    /// <summary>
+    /// A tutorial of the mod's in the Tutorials window (F1; docs/modding.md "Tutorials"): a row titled <paramref name="title"/> after the game's own
+    /// tutorials, paged through <paramref name="pages"/> in order. Both are written in English and shown through <see cref="Tr(string)"/> each time
+    /// they are drawn. Read-only: ACTIVATE stays off on its row, it never enters the tutorial panel or <c>__tutorials.data</c>. Open the window on
+    /// it with <see cref="ModInterface.OpenScreen"/> (<see cref="ModScreen.Tutorials"/>, its <see cref="ModTutorial.Row"/>). During
+    /// <see cref="IMod.Initialize"/>.
+    /// </summary>
+    public ModTutorial AddTutorial(string title, params string[] pages)
+    {
+        CheckOpen();
+        CheckNotServerOnly(nameof(AddTutorial));
+        ArgumentException.ThrowIfNullOrWhiteSpace(title);
+        ArgumentNullException.ThrowIfNull(pages);
+        if (pages.Length == 0 || pages.Any(string.IsNullOrWhiteSpace))
+            throw new ArgumentException("A tutorial needs at least one page, and no page may be blank.", nameof(pages));
+
+        var tutorial = new ModTutorial(Id, title, [.. pages], Tr);
+        Pending.Tutorials.Add(tutorial);
+        return tutorial;
     }
 
     /// <summary>

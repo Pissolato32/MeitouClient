@@ -311,7 +311,7 @@ public sealed partial class MedicalState
     }
 
     /// <summary>
-    /// Whether any leg part is amputated or crushed (no prosthetic fitted): such a character cannot leave a bed on its own (#3692).
+    /// Whether any leg part is amputated or crushed (no prosthetic fitted): such a character leaves a bed only on an order (#3692, #4313).
     /// </summary>
     public bool MissingLeg
     {
@@ -726,7 +726,8 @@ public sealed partial class MedicalState
 
     /// <summary>
     /// Puts the old body's limbs onto <paramref name="medical"/>'s rebuilt parts (<c>FUN_14064dd10</c>): stumps and crushed limbs stay so
-    /// (with stump flesh clamped to stump max HP), and fitted prosthetics keep their item, damage, wear and stun.
+    /// and are as healthy as the other new parts (the limb table setter <c>FUN_1400cfdd0</c> writes no flesh), so an untreated stump does not bleed
+    /// on the new body; fitted prosthetics keep their item, damage, wear and stun.
     /// </summary>
     internal static void CarryLimbs(ReadOnlySpan<HealthPart> previous, MedicalState medical)
     {
@@ -752,7 +753,7 @@ public sealed partial class MedicalState
             else if (old.Limb is LimbState.Stump or LimbState.Crushed)
             {
                 part.Limb = old.Limb;
-                if (old.Limb == LimbState.Stump) part.Flesh = MathF.Min(old.Flesh, part.MaxHp);
+                if (old.Limb == LimbState.Stump) part.Flesh = part.MaxHp;
             }
 
             part.WasDown = part.IsDown;
@@ -833,9 +834,10 @@ public sealed partial class MedicalState
     public const float StatPenaltyBelow = 2;
 
     /// <summary>
-    /// Whether an arm works (the medical object's arm bytes, set every tick by <c>FUN_140649320</c> through <c>FUN_140644450</c>, <b>Observed</b>;
-    /// docs/game/combat.md "Arms"): no part whose <c>collapse part</c> has the arm's bit (4 left, 2 right) is a stump or crushed, or collapses and is
-    /// down (flesh - stun + rig &lt; 0). A fitted prosthetic works.
+    /// Whether an arm works (the medical object's arm bytes, set every tick by <c>FUN_140649320</c> through <c>FUN_140644450</c>, <b>Verified</b>
+    /// disassembly <c>0x140644472</c>; docs/game/combat.md "Arms"): no part whose <c>collapse part</c> has the arm's bit (4 left, 2 right) is a stump
+    /// or crushed, has flesh - stun &lt; -<see cref="HealthPart.StoredMaxHp"/>, or collapses and is down (flesh - stun + rig &lt; 0). A fitted
+    /// prosthetic works.
     /// </summary>
     public bool ArmWorks(bool left)
     {
@@ -844,6 +846,7 @@ public sealed partial class MedicalState
         {
             if ((p.Template.CollapsePart & bit) == 0) continue;
             if (p.Limb is LimbState.Stump or LimbState.Crushed) return false;
+            if (p.Flesh - p.Stun < -p.StoredMaxHp) return false;
             if (p.Template.Collapses && p.IsDown) return false;
         }
         return true;
@@ -1195,12 +1198,20 @@ public sealed partial class MedicalState
     }
 
     /// <summary>
-    /// The KO time in seconds of character time: <c>knockout time base</c> (20) plus <see cref="KoTerms"/>; 0 at a blood capacity of 0. There the
+    /// Caps a knock-out duration in seconds to <paramref name="maxSeconds"/> when positive.
+    /// </summary>
+    internal static float CapKoSeconds(float seconds, float maxSeconds) =>
+        maxSeconds > 0 && seconds > maxSeconds ? maxSeconds : seconds;
+
+    /// <summary>
+    /// The KO time in seconds of character time: <c>knockout time base</c> (20) plus <see cref="KoTerms"/>, capped by
+    /// <see cref="MedicalContext.MaxKoSeconds"/> when positive; 0 at a blood capacity of 0. There the
     /// original's blood term is 0 / 0 (a living body's blood is then exactly 0: held at the capacity, below -0 it dies), so its timer is NaN, which the
     /// next medical update's <c>timer &gt; 0</c> test sets to 0 (<c>FUN_1406447d0</c> divides at <c>14064493f</c> unguarded, <c>FUN_140652000</c>
     /// zeroes at <c>140652470</c>; <b>Verified</b>, disassembly): the knock-out ends on that update, as a 0 here does.
     /// </summary>
-    public float KoTime(in MedicalContext ctx) => Capacity(ctx) == 0 ? 0 : ctx.Constants.KnockoutTimeBase + KoTerms(ctx);
+    public float KoTime(in MedicalContext ctx) =>
+        Capacity(ctx) == 0 ? 0 : CapKoSeconds(ctx.Constants.KnockoutTimeBase + KoTerms(ctx), ctx.MaxKoSeconds);
 
     #endregion
 }

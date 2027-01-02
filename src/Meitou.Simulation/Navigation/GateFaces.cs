@@ -98,11 +98,18 @@ internal static class GateFaces
     public static bool IsDoor(ZoneNavMesh m, int polygon) => m.Areas[polygon] == NavArea.Door;
 
     /// <summary>
+    /// The gate filter admits kept polygons outside doors.
+    /// </summary>
+    public static bool Passable(ZoneNavMesh mesh, int polygon) => mesh.Kept[polygon] && !IsDoor(mesh, polygon);
+
+    /// <summary>
     /// The closest face within <see cref="NearReach"/> of <paramref name="at"/> on every axis, door polygons left out.
     /// </summary>
     static bool TryFaceNear(NavWorld world, Vector3 at, out NavRef face)
     {
-        bool Door(NavRef r) => IsDoor(world.Mesh(r.Zone), r.Polygon);
-        return world.TryFindPolygon(at, NearReach, out face, out var snapped, Door) && MathF.Abs(snapped.Y - at.Y) <= NearReach;
+        if (!world.TryFindPolygon(at, NearReach, out face, skipDoors: true)) return false;
+
+        var snapped = NavWorld.ClosestPoint(world.Mesh(face.Zone), face.Polygon, at);
+        return MathF.Abs(snapped.Y - at.Y) <= NearReach;
     }
 }

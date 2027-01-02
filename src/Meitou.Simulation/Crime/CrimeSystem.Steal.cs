@@ -39,7 +39,7 @@ public sealed partial class CrimeSystem
     public XpService? Xp { get; set; }
     /// <summary>
     /// The theft rolls drawn so far (steal and fence), which vary each draw within a tick (<see cref="DrawCounter"/>). Hashed, not saved: a loaded
-    /// world counts from 0 again (engine).
+    /// world counts from 0 again (engine), with rolls of its own (<see cref="World.RollSeed"/>).
     /// </summary>
     ulong _theftDraws;
 
@@ -319,7 +319,7 @@ public sealed partial class CrimeSystem
     /// carries"), so it is the squad living there of that template (<see cref="Locks.FixtureRegistry.ResidentsTemplate"/>), the last made of them
     /// when several are. Null: none of that template lives there (nobody, or only housemates of another template).
     /// </summary>
-    static Factions.Squad? ResidentSquad(World world, string building)
+    internal static Factions.Squad? ResidentSquad(World world, string building)
     {
         Factions.Squad? resident = null;
         foreach (var squad in world.Squads.All)
@@ -547,7 +547,7 @@ public sealed partial class CrimeSystem
         var table = world.Characters;
         var c = table.Cold(thief)!;
         var thiefId = table.IdOf(thief);
-        ulong key = Rng.Hash(world.Seed, Rng.Key(thiefId) ^ salt, RngPurpose.Steal, DrawCounter(world));
+        ulong key = Rng.Hash(world.RollSeed, Rng.Key(thiefId) ^ salt, RngPurpose.Steal, DrawCounter(world));
         bool caught = w >= 0 && Rng.Float(key) > p;
         if (caught)
         {

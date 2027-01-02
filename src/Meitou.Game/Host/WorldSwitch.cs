@@ -100,6 +100,12 @@ sealed class WorldSwitch(Func<UserConfig, bool> setting, Action<UserConfig, bool
         w => w.FreedSlaveFix, (w, on) => w.FreedSlaveFix = on);
 
     /// <summary>
+    /// "Medics share out patients" (<see cref="UserConfig.FixMedicsPerPatient"/>, <see cref="World.MedicsPerPatientFix"/>).
+    /// </summary>
+    internal static readonly WorldSwitch MedicsPerPatient = new(c => c.FixMedicsPerPatient, (c, on) => c.FixMedicsPerPatient = on,
+        w => w.MedicsPerPatientFix, (w, on) => w.MedicsPerPatientFix = on);
+
+    /// <summary>
     /// "Sleepers stay in bed" (<see cref="UserConfig.FixSleepersStay"/>, <see cref="World.SleepersStayFix"/>).
     /// </summary>
     internal static readonly WorldSwitch SleepersStay = new(c => c.FixSleepersStay, (c, on) => c.FixSleepersStay = on,
@@ -148,6 +154,12 @@ sealed class WorldSwitch(Func<UserConfig, bool> setting, Action<UserConfig, bool
         w => w.RobotReplyFix, (w, on) => w.RobotReplyFix = on);
 
     /// <summary>
+    /// "Fogmen share prisoner poles" (<see cref="UserConfig.FixFogmenPoles"/>, <see cref="World.FogmenPolesFix"/>).
+    /// </summary>
+    internal static readonly WorldSwitch FogmenPoles = new(c => c.FixFogmenPoles, (c, on) => c.FixFogmenPoles = on,
+        w => w.FogmenPolesFix, (w, on) => w.FogmenPolesFix = on);
+
+    /// <summary>
     /// "Freed prisoners always thank you" (<see cref="UserConfig.FixFreedThanks"/>, <see cref="World.FreedThanksFix"/>).
     /// </summary>
     internal static readonly WorldSwitch FreedThanks = new(c => c.FixFreedThanks, (c, on) => c.FixFreedThanks = on,
@@ -158,6 +170,12 @@ sealed class WorldSwitch(Func<UserConfig, bool> setting, Action<UserConfig, bool
     /// </summary>
     internal static readonly WorldSwitch CaptiveLeader = new(c => c.FixCaptiveLeader, (c, on) => c.FixCaptiveLeader = on,
         w => w.CaptiveLeaderFix, (w, on) => w.CaptiveLeaderFix = on);
+
+    /// <summary>
+    /// "Regenerating squads keep survivors" (<see cref="UserConfig.FixRegenerateMembersOnly"/>, <see cref="World.RegenerateMembersOnlyFix"/>).
+    /// </summary>
+    internal static readonly WorldSwitch RegenerateMembersOnly = new(c => c.FixRegenerateMembersOnly, (c, on) => c.FixRegenerateMembersOnly = on,
+        w => w.RegenerateMembersOnlyFix, (w, on) => w.RegenerateMembersOnlyFix = on);
 
     /// <summary>
     /// "Steady slave hunger" (<see cref="UserConfig.FixHungerFloor"/>, <see cref="World.HungerFloorFix"/>).
@@ -202,6 +220,12 @@ sealed class WorldSwitch(Func<UserConfig, bool> setting, Action<UserConfig, bool
         w => w.LimbUnarmedDamageFix, (w, on) => w.LimbUnarmedDamageFix = on);
 
     /// <summary>
+    /// "Removing a prosthetic leg doesn't knock you out" (<see cref="UserConfig.FixProstheticLegKo"/>, <see cref="World.ProstheticLegKoFix"/>).
+    /// </summary>
+    internal static readonly WorldSwitch ProstheticLegKo = new(c => c.FixProstheticLegKo, (c, on) => c.FixProstheticLegKo = on,
+        w => w.ProstheticLegKoFix, (w, on) => w.ProstheticLegKoFix = on);
+
+    /// <summary>
     /// "Player dogs play near their squad and obey Hold" (<see cref="UserConfig.FixDogPlayLeash"/>, <see cref="World.DogPlayLeashFix"/>).
     /// </summary>
     internal static readonly WorldSwitch DogPlayLeash = new(c => c.FixDogPlayLeash, (c, on) => c.FixDogPlayLeash = on,
@@ -212,6 +236,18 @@ sealed class WorldSwitch(Func<UserConfig, bool> setting, Action<UserConfig, bool
     /// </summary>
     internal static readonly WorldSwitch LeftoverSkip = new(c => c.FixLeftoverSkip, (c, on) => c.FixLeftoverSkip = on,
         w => w.LeftoverSkipFix, (w, on) => w.LeftoverSkipFix = on);
+
+    /// <summary>
+    /// "Town guards protect resident shops" (<see cref="UserConfig.FixTownProtectsShops"/>, <see cref="World.TownProtectsShopsFix"/>).
+    /// </summary>
+    internal static readonly WorldSwitch TownProtectsShops = new(c => c.FixTownProtectsShops, (c, on) => c.FixTownProtectsShops = on,
+        w => w.TownProtectsShopsFix, (w, on) => w.TownProtectsShopsFix = on);
+
+    /// <summary>
+    /// "Raids wait outside outer gates" (<see cref="UserConfig.FixRaidGate"/>, <see cref="World.RaidGateFix"/>).
+    /// </summary>
+    internal static readonly WorldSwitch RaidGate = new(c => c.FixRaidGate, (c, on) => c.FixRaidGate = on,
+        w => w.RaidGateFix, (w, on) => w.RaidGateFix = on);
 
     /// <summary>
     /// "Talk across shop counters" (<see cref="UserConfig.CounterTalk"/>, <see cref="World.CounterTalk"/>).
@@ -250,6 +286,12 @@ sealed class WorldSwitch(Func<UserConfig, bool> setting, Action<UserConfig, bool
         w => w.StockBuildings, (w, on) => w.StockBuildings = on);
 
     /// <summary>
+    /// "Trader backpacks in shops" (<see cref="UserConfig.TraderBackpacksInShops"/>, <see cref="World.TraderBackpacksInShops"/>).
+    /// </summary>
+    internal static readonly WorldSwitch TraderBackpacksInShops = new(c => c.TraderBackpacksInShops, (c, on) => c.TraderBackpacksInShops = on,
+        w => w.TraderBackpacksInShops, (w, on) => w.TraderBackpacksInShops = on);
+
+    /// <summary>
     /// The Advanced setting for retaining group speed in combat.
     /// </summary>
     internal static readonly WorldSwitch KeepGroupSpeedInCombat = new(c => c.KeepGroupSpeedInCombat, (c, on) => c.KeepGroupSpeedInCombat = on,
@@ -285,12 +327,15 @@ sealed class WorldSwitch(Func<UserConfig, bool> setting, Action<UserConfig, bool
     internal static readonly WorldSwitch[] All =
     [
         BenchFacing, SeatBeds, BedNodes, WokenCarry, KidnapRescue, FollowerDefence, PrisonPose, CagedAnimals, BagSearch, CaptiveLeader,
-        PickUpTheft, MissingMaterials, FetchAll, KeepMaterials, CoveredUpgrade, FreedSlaves,
-        SleepersStay, RepairBeds, ResearchOrder, AnimalStayClose, AnimalBed, RelaxWithLeader, TalkOverStarter, RobotReply, FreedThanks, HungerFloor, ShopRestockClear,
-        SlaveSale, StealthKoRetaliation, HungryRobotsEat, FullBagStoreEat, LimbUnarmedDamage, DogPlayLeash, LeftoverSkip, CounterTalk,
+        PickUpTheft, MissingMaterials, FetchAll, KeepMaterials, CoveredUpgrade, FreedSlaves, MedicsPerPatient,
+        SleepersStay, RepairBeds, ResearchOrder, AnimalStayClose, AnimalBed, RelaxWithLeader, TalkOverStarter, RobotReply, FogmenPoles,
+        FreedThanks, RegenerateMembersOnly, HungerFloor, ShopRestockClear,
+        SlaveSale, StealthKoRetaliation, HungryRobotsEat, FullBagStoreEat, LimbUnarmedDamage, ProstheticLegKo, DogPlayLeash, LeftoverSkip, TownProtectsShops,
+        RaidGate,
+        CounterTalk,
         AnimalsEatLimbs, KeepGroupSpeedInCombat,
         TakeIntoBackpack, DropFromLoot, RotateItems, FullHaulLoads,
-        CarryUnstoredOutput, CopperDrills, StockBuildings, Luckyren,
+        CarryUnstoredOutput, CopperDrills, StockBuildings, TraderBackpacksInShops, Luckyren,
     ];
 
     /// <summary>

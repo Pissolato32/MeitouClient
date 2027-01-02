@@ -90,9 +90,14 @@ public sealed partial class World
     internal Replication.FactionPartCache FactionParts { get; } = new();
 
     /// <summary>
+    /// Reusable grouping of the seats requesting each character during replication.
+    /// </summary>
+    internal Replication.SeatFillIndex SeatFills { get; } = new();
+
+    /// <summary>
     /// Applies the interface's commands between ticks while paused, without advancing time or running simulation phases:
-    /// selection, order toggles, job lists, crafting and research queues, squads, inventory, open-shop transactions, building settings,
-    /// the terrain and map patches (<see cref="Ground.SetTerrainPatch"/>, <see cref="Ground.SetMapPatch"/>), the script mods' changes
+    /// selection, order toggles, job lists, crafting and research queues, squads, inventory, open-shop transactions, shop counters and barter,
+    /// building and town settings, the terrain and map patches (<see cref="Ground.SetTerrainPatch"/>, <see cref="Ground.SetMapPatch"/>), the script mods' changes
     /// (<see cref="Scripting.ScriptCommand"/>), the Stop order and every order (<see cref="OrderCommand"/>: each goes into
     /// its characters' queues through the one order path, <see cref="PlayerOrders.Give"/>, and sets their tasks; nobody moves or fights until
     /// the next tick), the commands marked <see cref="IPausedCommand"/> while a system takes them (<see cref="IPausedCommandHandler"/>), and the host's
@@ -155,6 +160,7 @@ public sealed partial class World
             TakeTerrain(due);
             RunPausedInputs(due);
             Decisions.Run(this, paused: true);   // addOrder replans at once: the order queues' fronts
+            Players.Exchange.SyncDeals(this);    // goods moved between ticks take back a barter's approvals too
         }
         finally
         {
@@ -167,6 +173,7 @@ public sealed partial class World
         ActionLog?.Observe(this);
         foreach (var trade in _systems.OfType<Trading.TradeSystem>()) trade.RefreshView(this);
         foreach (var talk in _systems.OfType<Dialogue.DialogueSystem>()) talk.RefreshView(this);
+        _production?.RefreshPanels(this);
         PublishPaused();
     }
 
@@ -260,7 +267,8 @@ public sealed partial class World
             or Production.MoveResearch
             or Items.CloseContainer or Locks.BuyBuilding or Construction.UpgradeSite or Construction.DowngradeSite or Construction.SetBuildingPublic
             or Construction.SetSitePublicUse or Construction.SetSiteAccessTier or Construction.SetTownAllyBuildAccess
-            or Production.SetStoragePriority or Production.SetStorageShopStock
+            or Construction.RenameTown or Construction.SetTownPublic or Construction.SetTownTradeVisibility
+            or Production.SetStoragePriority or Production.SetStorageShopStock or Production.SetMachinePower or Production.IncinerateFurnace
             or InspectCommand or InspectBuildingCommand or ShowInventoryCommand or Items.HeldCommand or Items.QuickMoveItem or Items.ReadMapItem
             or Items.SetItemDye
             or Items.SetSlotHidden
@@ -272,11 +280,14 @@ public sealed partial class World
             or Dialogue.EndConversation or Dialogue.ConfirmCharacterTrade or Dialogue.CloseCharacterTrade
             or Construction.PlaceBuildings or Construction.CancelSite or Construction.ConfirmDismantle or Construction.PauseSite
             or Construction.DismantleStashCommand
-            or Construction.RenameSite or Trading.SetShopSign or Construction.MoveBuilding
+            or Construction.RenameSite or Trading.SetShopSign or Trading.ExchangeCommand or Trading.ShopOrderCommand
+            or Construction.MoveBuilding or Construction.DebugMoveBuilding
             or Construction.DebugPlacePlayerBuildings or Construction.DebugRemovePlayerBuilding
             or Editing.EditCharacter or Editing.FinishCreation or Editing.InPlayEditorOpened
-            or Locks.ToggleDoorsOrder or Locks.ToggleDoorLocksOrder or DebugGiveItem or DebugPlaceItem or DebugAnimalAge
+            or Locks.ToggleDoorsOrder or Locks.ToggleDoorLocksOrder or DebugGiveItem or DebugPlaceItem or DebugAnimalAge or DebugStripItems
+            or DebugPlaceBuilding or DebugClearBuilding or DebugSetRoads
             or Ground.SetTerrainPatch or Ground.RemoveTerrainPatch or Ground.SetMapPatch or Ground.RemoveMapPatch or Ground.SetMapOrigin
+            or Ground.DebugSetMapFeatureZones or Ground.DebugSetFogVolumes
             or Scripting.ScriptCommand;
 
     /// <summary>
@@ -300,8 +311,8 @@ public sealed partial class World
     /// </summary>
     void DispatchPausedInputs(IReadOnlyList<SimCommand> due)
     {
-        // The population takes only the host's session commands and the debug spawns here: the rest of its inputs (towns, roamers, the wild) waits
-        // for a tick.
+        // The population takes only the host's session commands, the debug spawns, the shop counters' and barters' menus and the shop signs here:
+        // the rest of its inputs (towns, roamers, the wild) waits for a tick.
         foreach (var population in _systems.OfType<Population.PopulationSystem>()) population.ApplySessionCommands(this, due);
 
         // The systems that take these commands: every order's owner, and the others' handlers.
@@ -346,7 +357,7 @@ public sealed partial class World
         var holders = _storageHolders ??= new(this);
         if (Settings.Server is null) return Machines.Published(this, _production.Items, shown, holders);
 
-        return ShownMachines(_publicMachines = Machines.Published(this, _production.Items, [], holders), shown);
+        return ShownMachines(_publicMachines = Machines.Published(this, _production.Items, [], holders), shown, viewer.Faction);
     }
 
     /// <summary>
@@ -365,9 +376,12 @@ public sealed partial class World
     /// <summary>
     /// <paramref name="neutral"/> with the storages of the machines of the sites <paramref name="shown"/> filled in; the same list when none is
     /// shown. A shown view is kept apart from the neutral one's cache (<see cref="Production.Machine.ShownView"/>) and made again only when a value
-    /// it shows changed, so the seats that show one storage, and the sends that find it unchanged, get the same view.
+    /// it shows changed, so the seats that show one storage, and the sends that find it unchanged, get the same view. A storage rented out to another
+    /// faction than <paramref name="faction"/>, the viewer's, stays neutral: what a tenant keeps there is not its landlord's to see
+    /// (<see cref="Construction.InnRentals.IsBlockedFor"/>).
     /// </summary>
-    internal IReadOnlyList<Production.MachineSnapshot> ShownMachines(IReadOnlyList<Production.MachineSnapshot> neutral, IReadOnlyList<string> shown)
+    internal IReadOnlyList<Production.MachineSnapshot> ShownMachines(IReadOnlyList<Production.MachineSnapshot> neutral, IReadOnlyList<string> shown,
+        int faction)
     {
         if (shown.Count == 0 || _production is null) return neutral;
 
@@ -377,7 +391,7 @@ public sealed partial class World
 
         for (int s = 0; s < shown.Count; s++)
         {
-            if (Machines.Find(shown[s]) is not { } m) continue;
+            if (Machines.Find(shown[s]) is not { } m || Players.InnRentals.IsBlockedFor(m.Site, faction)) continue;
             int i = m.ListIndex;
             if ((uint)i >= (uint)all.Count || (uint)i >= (uint)neutral.Count) continue;
 

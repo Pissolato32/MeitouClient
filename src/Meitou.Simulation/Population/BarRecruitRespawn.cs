@@ -27,6 +27,10 @@ internal sealed class BarRecruitRespawn(PopulationSystem population, PopulationD
     /// </summary>
     readonly Dictionary<string, bool> _hasUnique = new(StringComparer.Ordinal);
     /// <summary>
+    /// Cached <see cref="IsMercenary"/> by squad template (immutable game data).
+    /// </summary>
+    readonly Dictionary<string, bool> _mercenary = new(StringComparer.Ordinal);
+    /// <summary>
     /// The bar squad templates read so far, by record id (immutable game data).
     /// </summary>
     readonly Dictionary<string, SquadTemplate> _templates = new(StringComparer.Ordinal);
@@ -89,14 +93,15 @@ internal sealed class BarRecruitRespawn(PopulationSystem population, PopulationD
 
     /// <summary>
     /// Stamps unhired generic bar recruits in <paramref name="site"/> on first sight and despawns any that remain unhired and idle after
-    /// <paramref name="despawnHours"/> game hours so their slot opens for replenishment.
+    /// <paramref name="despawnHours"/> game hours so their slot opens for replenishment. One with a player's character near waits, so nobody
+    /// vanishes before a player's eyes or out of a talk.
     /// </summary>
     void DespawnExpired(World world, TownSite site, List<RecordLink> barEntries, double despawnHours)
     {
         Dictionary<string, SquadTemplate>? generic = null;
         foreach (var entry in barEntries)
         {
-            if (data.Db.Find(entry.Id) is not { } record || !IsGenericBarTemplate(record)) continue;
+            if (data.Db.Find(entry.Id) is not { } record || !IsGenericBarTemplate(record) || IsMercenary(record)) continue;
 
             (generic ??= new(StringComparer.Ordinal))[record.StringId] = TemplateOf(record);
         }
@@ -114,7 +119,7 @@ internal sealed class BarRecruitRespawn(PopulationSystem population, PopulationD
                 var id = squad.Members[m];
                 if (!table.TryResolveNext(id, out int slot) || !table.Next[slot].Alive) continue;
                 if (table.Cold(slot) is not { IsPlayer: false, DiedTick: < 0 } cold) continue;
-                if (!IsGenericRecruit(cold, squad, template, squad.Leader == id)) continue;
+                if (!IsGenericRecruit(cold, squad, template, cold.Role == (int)SquadRole.Leader)) continue;
 
                 if (cold.BarRecruitSince < 0)
                 {
@@ -124,6 +129,7 @@ internal sealed class BarRecruitRespawn(PopulationSystem population, PopulationD
 
                 if (world.GameHours - cold.BarRecruitSince < despawnHours) continue;
                 if (!NpcRedress.Ready(cold) || !cold.Carrying.IsNone) continue;
+                if (PopulationSystem.PlayerNear(world, table.Next[slot].Position, NpcRedress.NearRange)) continue;
 
                 population.DespawnBarRecruit(world, site.Index, squad, id, PlatoonOf(site.Index, squad.Id));
                 despawned++;
@@ -140,9 +146,21 @@ internal sealed class BarRecruitRespawn(PopulationSystem population, PopulationD
     bool IsGenericRecruit(CharacterCold cold, Squad squad, SquadTemplate template, bool isLeader)
     {
         if (data.Db.Find(cold.RecordId) is not { } record || UniqueCharacters.IsUnique(record)) return false;
-        if (template.NumRandomChars > 0 && template.ChooseFrom.Count > 0 && !template.ChooseFrom.Any(e => e.Id == cold.RecordId)) return false;
+        if (PicksFromChooseFrom(template) && !template.ChooseFrom.Any(e => e.Id == cold.RecordId)) return false;
 
         return CanRecruit(cold.RecordId, squad.TemplateId, isLeader);
+    }
+
+    /// <summary>
+    /// Whether squad template <paramref name="record"/> is a mercenary band: its leader's talk hires the whole squad for a time
+    /// (<see cref="Data.Gameplay.Dialogue.DialogueSet.OffersContract"/>).
+    /// </summary>
+    bool IsMercenary(GameRecord record)
+    {
+        if (_mercenary.TryGetValue(record.StringId, out bool cached)) return cached;
+
+        return _mercenary[record.StringId] = TemplateOf(record).Leader is { } leader
+            && data.Dialogue.SetFor(leader.Id, record.StringId, true, false, false).OffersContract();
     }
 
     /// <summary>
@@ -215,7 +233,7 @@ internal sealed class BarRecruitRespawn(PopulationSystem population, PopulationD
     {
         var hired = new List<Squad>();
         var template = TemplateOf(record);
-        if (template.NumRandomChars <= 0 || template.ChooseFrom.Count == 0) return hired;
+        if (!PicksFromChooseFrom(template)) return hired;
 
         foreach (var squad in living)
         {
@@ -311,6 +329,7 @@ internal sealed class BarRecruitRespawn(PopulationSystem population, PopulationD
     void Replenish(World world, TownSite site, List<Shortage> missing)
     {
         int spawned = 0;
+        int attempt = 0;
         foreach (var (record, needed, hired) in missing)
         {
             var template = TemplateOf(record);
@@ -318,7 +337,7 @@ internal sealed class BarRecruitRespawn(PopulationSystem population, PopulationD
 
             for (int k = 0; k < needed; k++)
             {
-                ulong key = Rng.Mix(SeedSalts.BarSquad ^ (ulong)world.Tick ^ (ulong)site.Index << 20 ^ (uint)spawned);
+                ulong key = Rng.Mix(SeedSalts.BarSquad ^ (ulong)world.Tick ^ (ulong)site.Index << 20 ^ (uint)attempt++);
                 if (population.SpawnBarSquad(world, site, template, key) is not null) spawned++;
             }
         }
@@ -359,9 +378,14 @@ internal sealed class BarRecruitRespawn(PopulationSystem population, PopulationD
     bool HasCharacters(GameRecord record)
     {
         var template = TemplateOf(record);
-        return template.Leader is not null || template.Squad.Count > 0 || template.Squad2.Count > 0
-            || template.NumRandomChars > 0 && template.ChooseFrom.Count > 0;
+        return template.Leader is not null || template.Squad.Count > 0 || template.Squad2.Count > 0 || PicksFromChooseFrom(template);
     }
+
+    /// <summary>
+    /// Whether <paramref name="template"/> picks any character from its <c>choosefrom list</c> (a positive minimum or maximum random char count).
+    /// </summary>
+    static bool PicksFromChooseFrom(SquadTemplate template) =>
+        template.ChooseFrom.Count > 0 && (template.NumRandomChars > 0 || template.NumRandomCharsMax > 0);
 
     /// <summary>
     /// Whether squad template <paramref name="record"/> names any unique character or animal in its leader, squad, squad2, animals or animals2

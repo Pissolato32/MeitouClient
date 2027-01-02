@@ -184,6 +184,7 @@ public static class WorldShift
         if (cold.CentreOfMovement is { } cm) cold.CentreOfMovement = cm + delta3;
         if (cold.PursuitGoal != Vector3.Zero) cold.PursuitGoal += delta3;
         if (cold.BlockedAt != Vector2.Zero) cold.BlockedAt += deltaXz;
+        cold.NearEnd = default;
         if (cold.GivenUpGoal != Vector2.Zero) cold.GivenUpGoal += deltaXz;
         if (cold.DoorWay is { } dw) cold.DoorWay = (dw.Goal + deltaXz, dw.Mode);
         if (cold.DoorSpot is { } ds) cold.DoorSpot = ds + delta3;
@@ -197,6 +198,7 @@ public static class WorldShift
         foreach (var sq in world.Squads.All)
         {
             sq.HomeCentre += deltaXz;
+            if (sq.PatrolOrigin is { } origin) sq.PatrolOrigin = origin + deltaXz;
             if (sq.PatrolPoint is { } pp) sq.PatrolPoint = pp + deltaXz;
         }
     }
@@ -211,6 +213,7 @@ public static class WorldShift
             if (!shiftUnloaded && p.State != PlatoonState.Loaded) continue;
 
             p.Position += deltaXz;
+            if (p.Saved is { PatrolOrigin: { } origin } saved) saved.PatrolOrigin = origin + deltaXz;
             if (p.Point is { } pt) p.Point = pt + deltaXz;
             if (p.CampaignGoal is { } cg) p.CampaignGoal = cg + deltaXz;
             if (p.RouteGoal is { } rg) p.RouteGoal = rg + deltaXz;
