@@ -10,7 +10,7 @@ public class MedicTriageTests
 {
     const int ChestIx = 1;
 
-    static Simulation.Bodies.MedicalState Hurt()
+    static global::Meitou.Simulation.Bodies.MedicalState Hurt()
     {
         var body = Healthy();
         var head = body.Parts[HeadIx];
@@ -53,6 +53,6 @@ public class MedicTriageTests
 
         Assert.Equal(10f, body.Parts[HeadIx].Bandage);
         Assert.Equal(0f, body.Parts[ChestIx].Bandage);
-        Assert.False(Simulation.Bodies.BodyOptions.Default.MedicTriage);
+        Assert.False(global::Meitou.Simulation.Bodies.BodyOptions.Default.MedicTriage);
     }
 }
