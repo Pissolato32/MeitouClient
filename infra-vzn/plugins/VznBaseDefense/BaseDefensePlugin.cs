@@ -120,7 +120,7 @@ sealed class BaseDefenseSystem : ICombatHitObserver, ICrimeObserver, IBountyPaym
         _daily[outpostNumber] = (day, bookedToday + amount);
         Console.WriteLine(
             $"vzn-base-defense: bounty booked attacker={attacker.Name}({hit.Attacker}) faction={attacker.Faction} " +
-            $"bookingFaction={bookingFaction} amount={amount} ledgerTotal={booked} outpost={outpostNumber} " +
+            $"bookingFaction={bookingFaction}({crime.Factions.NameOf(bookingFaction)}) amount={amount} ledgerTotal={booked} outpost={outpostNumber} " +
             $"ownerFaction={victim.Faction} ownerMoneyAfter={owner.Money}");
     }
 
