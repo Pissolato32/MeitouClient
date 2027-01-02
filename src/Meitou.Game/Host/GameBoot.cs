@@ -373,6 +373,21 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
             : new();
 
     /// <summary>
+    /// The world's body options at boot: the config's rates, with a <c>--medic-triage</c> launch option overriding the world setting.
+    /// </summary>
+    BodyOptions BootBodies()
+    {
+        var bodies = BodyRates.Apply(host.Config, StartDifficulty().ApplyTo(BodyOptions.Default with
+        {
+            Dismemberment = host.Saves.Gameplay.Dismemberment,
+            Decapitation = host.Config.Decapitation,
+            AdvancedRagdolls = host.Config.AdvancedRagdolls,
+        }), includeLimits: !host.GameOptions.Server);
+        if (host.GameOptions.MedicTriage is { } triage) bodies.MedicTriage = triage;
+        return bodies;
+    }
+
+    /// <summary>
     /// The world's content as this scene loads it: its levels and the renderer's layouts, the body settings, and the nav zones reported to the host.
     /// </summary>
     WorldBootOptions BootOptions(GameDatabase gameDb, GroundHeights heights, WorldLevelData? levels) =>
@@ -380,12 +395,7 @@ sealed class GameBoot(GameHost host, NewGameStart? start) : IDisposable
         {
             Levels = levels,
             Layouts = host.Scene.Objects?.Layouts,
-            Bodies = BodyRates.Apply(host.Config, StartDifficulty().ApplyTo(BodyOptions.Default with
-            {
-                Dismemberment = host.Saves.Gameplay.Dismemberment,
-                Decapitation = host.Config.Decapitation,
-                AdvancedRagdolls = host.Config.AdvancedRagdolls,
-            }), includeLimits: !host.GameOptions.Server),
+            Bodies = BootBodies(),
             ZoneReady = ready => host.NavStreamer.NoteZoneReady(ready.Zone),
         };
 

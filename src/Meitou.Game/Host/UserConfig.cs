@@ -979,6 +979,13 @@ sealed class UserConfig
     [WorldSetting]
     public float HealingRate { get; set; } = 1;
     /// <summary>
+    /// First aid bandages vital parts first, worst treated percentage first, instead of part order (Meitou; off, as in the game;
+    /// <see cref="Simulation.Bodies.BodyOptions.MedicTriage"/>). A server sets it with <c>--medic-triage on</c> or the
+    /// <c>medicTriage</c> key of <c>meitou.server.json</c>.
+    /// </summary>
+    [WorldSetting]
+    public bool MedicTriage { get; set; }
+    /// <summary>
     /// The Healing rate slider's range (<see cref="HealingRate"/>): a quarter to ten times the game's.
     /// </summary>
     public const float MinHealingRate = 0.25f, MaxHealingRate = 10;

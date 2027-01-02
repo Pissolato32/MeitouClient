@@ -18,6 +18,7 @@ static class BodyRates
         options.SquadSkillXp = SkillXp.Rates(config.SquadSkillXp);
         options.OthersXp = config.OthersXp;
         options.HealingRate = config.HealingRate;
+        options.MedicTriage = config.MedicTriage;
         options.BedHealRate = config.BedHealRate;
         options.BedrollHealRate = config.BedrollHealRate;
 

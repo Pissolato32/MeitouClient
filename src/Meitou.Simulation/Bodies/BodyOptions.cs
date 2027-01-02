@@ -90,6 +90,13 @@ public sealed record BodyOptions
     public float HealingRate { get; set; } = 1;
 
     /// <summary>
+    /// Meitou (off, the original's part order): first aid bandages the vital parts first, worst treated percentage first, before the limbs
+    /// (<see cref="MedicalState.Bandage(float, bool?, Meitou.Data.Gameplay.Bodies.RaceData, bool, out int)"/>). Settable, as
+    /// <see cref="Dismemberment"/>.
+    /// </summary>
+    public bool MedicTriage { get; set; }
+
+    /// <summary>
     /// Meitou (Advanced settings "Bed healing"; 1, as in the game): what a raised bed's (BF_BED, <c>sleepinbed</c>) healing bonus is multiplied by
     /// (<see cref="World.BedHealRate"/>). Settable, as <see cref="Dismemberment"/>.
     /// </summary>

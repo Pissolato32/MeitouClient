@@ -386,6 +386,12 @@ sealed class GameOptions
     public bool? FreeOrphanedSlaves { get; set; }
 
     /// <summary>
+    /// First aid triage (<c>--medic-triage</c>): vital parts first, worst treated percentage first (null: the world setting
+    /// <c>medicTriage</c>, off by default).
+    /// </summary>
+    public bool? MedicTriage { get; set; }
+
+    /// <summary>
     /// Repair broken NPC town gates after this many game hours (<c>--npc-gate-repair</c>; null follows mode, 0 disables).
     /// </summary>
     public float? NpcGateRepair { get; set; }
@@ -1964,6 +1970,9 @@ sealed class GameOptions
                 break;
             case "--free-orphaned-slaves":
                 g.FreeOrphanedSlaves = ParseOnOff(Next(), a);
+                break;
+            case "--medic-triage":
+                g.MedicTriage = ParseOnOff(Next(), a);
                 break;
             case "--npc-gate-repair":
                 g.NpcGateRepair = ParseRespawnHours(Next(), a);
