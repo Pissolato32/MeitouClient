@@ -38,20 +38,28 @@ public sealed partial class MedicalState
     /// hours a 100 HP part would take 2 to 33 game hours to bandage; the medic XP function takes seconds too). Returns the total bandaged.
     /// </summary>
     public float Treat(float dt, float skill, float kitQuality, bool robotKit, in MedicalContext ctx, out int touched) =>
-        Bandage(TreatmentRate(ctx.Constants, skill, kitQuality, robotKit) * dt, robotKit, ctx.Race, out touched);
+        Bandage(TreatmentRate(ctx.Constants, skill, kitQuality, robotKit) * dt, robotKit, ctx.Race, ctx.Options.MedicTriage, out touched);
 
     /// <summary>
     /// Gives <paramref name="amount"/> to the bandaged pool of the first part with room that the kit type treats (null: no kit, any part), moving on
     /// only when a part fills (see <see cref="Treat"/>), and reassesses the collapse (<see cref="_reassessed"/>). A dead patient takes nothing.
     /// </summary>
-    public float Bandage(float amount, bool? robotKit, RaceData race, out int touched)
+    public float Bandage(float amount, bool? robotKit, RaceData race, out int touched) =>
+        Bandage(amount, robotKit, race, false, out touched);
+
+    /// <summary>
+    /// As <see cref="Bandage(float, bool?, RaceData, out int)"/>, with <paramref name="triage"/> (Meitou, <see cref="BodyOptions.MedicTriage"/>):
+    /// the vital parts the kit treats go first, ordered by treated percentage ((flesh + bandage) / maximum) ascending, then the rest in part
+    /// order, so a limited kit reaches a critical chest before a lightly hurt head. Off: part order, as the original.
+    /// </summary>
+    public float Bandage(float amount, bool? robotKit, RaceData race, bool triage, out int touched)
     {
         touched = 0;
         if (Dead || amount <= 0) return 0;
 
         _reassessed = true;
         float total = 0;
-        foreach (var p in _parts)
+        foreach (var p in triage ? TriageOrder(robotKit, race) : _parts)
         {
             if (robotKit is { } robot && p.IsRobotic(race) != robot) continue;
             float room = p.MaxHp - p.Flesh - p.Bandage;
@@ -64,6 +72,35 @@ public sealed partial class MedicalState
         }
         return total;
     }
+
+    /// <summary>
+    /// The parts in triage order (<see cref="BodyOptions.MedicTriage"/>): the vital parts the kit type treats, worst treated percentage first
+    /// (part order breaks ties), then every other part in part order. The bandaging loop skips what the kit does not treat, as without triage.
+    /// </summary>
+    IEnumerable<HealthPart> TriageOrder(bool? robotKit, RaceData race)
+    {
+        var vitals = new List<(HealthPart Part, int Index)>();
+        for (int i = 0; i < _parts.Length; i++)
+        {
+            var p = _parts[i];
+            if (p.IsVital && (robotKit is not { } robot || p.IsRobotic(race) == robot)) vitals.Add((p, i));
+        }
+
+        vitals.Sort((a, b) =>
+        {
+            int byPct = TreatedPct(a.Part).CompareTo(TreatedPct(b.Part));
+            return byPct != 0 ? byPct : a.Index.CompareTo(b.Index);
+        });
+
+        foreach (var (part, _) in vitals) yield return part;
+        foreach (var p in _parts)
+            if (!p.IsVital) yield return p;
+    }
+
+    /// <summary>
+    /// A part's treated percentage as a fraction: (flesh + bandage) / maximum, the triage ordering key.
+    /// </summary>
+    static float TreatedPct(HealthPart p) => p.MaxHp > 0 ? (p.Flesh + p.Bandage) / p.MaxHp : 1;
 
     /// <summary>
     /// One update of closing a wound (<c>FUN_14064d800</c>), which first aid does before any bandaging: the newest wound's strength falls by <c>medic

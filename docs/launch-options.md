@@ -111,6 +111,7 @@ Parsed in `src/Meitou.Game/Host/GameOptions.cs` and `Program.cs`. Any flags not 
 | `--npc-prosthetics <hours>` | 0-2400 | `72` in Clans, `0` in Co-op | With `--server`: fit prosthetics to NPCs with missing limbs ([town recovery](simulation.md#town-recovery)). |
 | `--npc-return-home <hours>` | 0-2400 | `24` in Clans, `0` in Co-op | With `--server`: return stranded town residents after inactivity ([town recovery](simulation.md#town-recovery)). |
 | `--prisoner-decay <hours>` | 0-2400 | `12` in Clans, `0` in Co-op | With `--server`: remove dead NPC prisoners from cages ([town recovery](simulation.md#town-recovery)). |
+| `--medic-triage <on/off>` | on, off | `off` | With `--server`: first aid bandages vital parts first, worst treated percentage first, instead of part order. |
 | `--free-orphaned-slaves <on/off>` | on, off | `on` in Clans, `off` in Co-op | With `--server`: free NPC slaves when their entire captor squad dies ([town recovery](simulation.md#town-recovery)). |
 | `--npc-gate-repair <hours>` | 0-2400 | `24` in Clans, `0` in Co-op | With `--server`: automatically repair broken or damaged NPC town gates after that many game hours ([infrastructure maintenance](simulation.md#infrastructure-maintenance)). |
 | `--npc-door-repair <on\|off>` | `on`, `off` | `on` in Clans, `off` in Co-op | With `--server`: repair destroyed or damaged non-gate NPC doors overnight at 03:00 game time ([infrastructure maintenance](simulation.md#infrastructure-maintenance)). |

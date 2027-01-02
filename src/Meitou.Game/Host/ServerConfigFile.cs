@@ -64,7 +64,7 @@ static class ServerConfigFile
         ("--npc-prosthetics", true),
         ("--npc-return-home", true),
         ("--prisoner-decay", true),
-        ("--free-orphaned-slaves", true),
+        ("--free-orphaned-slaves", true), ("--medic-triage", true),
         ("--npc-gate-repair", true),
         ("--npc-door-repair", true),
         ("--npc-building-repair", true),
@@ -295,7 +295,7 @@ static class ServerConfigFile
     {
         string option = entry.Option;
 
-        bool onOff = option is "--free-orphaned-slaves" or "--slowshift" or "--adaptive-send-rate" or "--admin-pause-key"
+        bool onOff = option is "--free-orphaned-slaves" or "--medic-triage" or "--slowshift" or "--adaptive-send-rate" or "--admin-pause-key"
             or "--npc-door-repair" or "--remove-empty-outposts" or "--local-raid-spawns" or "--no-offline-break-ins"
             or "--nav-background-rebuild";
         if (onOff && value is JsonValue toggle && toggle.TryGetValue(out bool enabled))
